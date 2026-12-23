@@ -58,7 +58,10 @@ export function adoptPeripheral(owner: LaneOwner, key: string): BlengPeripheral 
   }
 
   try {
-    return wrapPeripheral(owner.central.adoptPeripheral(key), owner.isAvailable)
+    return wrapPeripheral(
+      owner.central.adoptPeripheral(key),
+      owner.isObservationOpen ?? owner.isAvailable,
+    )
   } catch (error) {
     throw new BlengOperationError(toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE))
   }
@@ -75,7 +78,7 @@ export function beginAdoptPlatform(
   try {
     const adoption = owner.central.beginAdoptPlatform(platformId)
     return wrapOperation(adoption, ADAPTER_BRIDGE_MESSAGE, (peripheral) =>
-      wrapPeripheral(peripheral, owner.isAvailable),
+      wrapPeripheral(peripheral, owner.isObservationOpen ?? owner.isAvailable),
     )
   } catch (error) {
     throw new BlengOperationError(toFfiFailure(error, ADAPTER_BRIDGE_MESSAGE))

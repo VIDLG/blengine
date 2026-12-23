@@ -328,12 +328,9 @@ impl Daemon {
                 .as_ref()
                 .filter(|active| active.owner_lease_id == lease.lease_id)
                 .map(|active| active.session);
-            let overflowed = owned_session
-                .map(|session| Self::complete_scan_locked(&mut state, session))
-                .unwrap_or_default();
             let expired = !lease.connected();
             let teardown = Teardown::from(lease);
-            (owned_session, overflowed, teardown, expired)
+            (owned_session, Vec::new(), teardown, expired)
         };
         if expired {
             self.log(
@@ -400,11 +397,11 @@ impl Daemon {
                     continue;
                 }
                 let (session, overflowed) = daemon.release_now(&id, token);
-                if session.is_some() || !overflowed.is_empty() {
+                if (session.is_some() || !overflowed.is_empty()) && !daemon.is_shutting_down() {
                     let worker = Arc::clone(&daemon);
                     daemon.spawn_tracked(async move {
                         if let Some(session) = session {
-                            worker.stop_scan_best_effort(session).await;
+                            worker.stop_scan_and_wait(session).await;
                         }
                         worker.handle_overflow(overflowed).await;
                     });

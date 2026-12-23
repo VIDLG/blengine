@@ -62,6 +62,7 @@ class AndroidBluetoothPermissionScope:
         self.sticky_error: BaseException | None = None
         self.cleanup_errors: list[str] = []
         self.prepared = False
+        self._started = False
         self.finished = False
         self.controller.document.update(
             scope="android-bluetooth-permissions",
@@ -146,6 +147,7 @@ class AndroidBluetoothPermissionScope:
             error = RuntimeError("refusing existing permission-scope evidence")
             self._primary_failure(error, publish=False)
             raise error
+        self._started = True
         try:
             # Root proof is explicit and is never replaced by shell fallback.
             self.controller.require_root()
@@ -176,6 +178,10 @@ class AndroidBluetoothPermissionScope:
         if self.finished:
             return ["Android Bluetooth permission scope already finished"]
         self.finished = True
+        if not self._started:
+            # prep() either never ran or refused an existing evidence file/symlink; never
+            # touch or overwrite that path during cleanup.
+            return []
         errors: list[str] = []
         if primary_error is not None:
             self._primary_failure(primary_error)

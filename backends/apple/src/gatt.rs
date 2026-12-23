@@ -92,17 +92,40 @@ pub(crate) fn drive_io(state: &mut State, connection_id: ConnectionId, events: &
             &operation,
             IoOperation::Write { command, .. } if write_type_is_without_response(command)
         );
-        if without_response && !unsafe { peripheral.as_ref().canSendWriteWithoutResponse() } {
-            let command = operation.command_id();
-            if let Some(connection) = state.connection_mut(connection_id) {
-                connection.io.requeue_front(operation);
-                connection.waiting_for_capacity = true;
-            }
-            state.arm_watchdog(connection_id, WatchdogKind::WriteCapacity(command));
-            return;
-        }
-
         if without_response {
+            if let IoOperation::Write { command, .. } = &operation {
+                let max_len = unsafe {
+                    peripheral
+                        .as_ref()
+                        .maximumWriteValueLengthForType(CBCharacteristicWriteType::WithoutResponse)
+                };
+                if command.value.len() > max_len {
+                    events.push(command_completed(
+                        command.command_id,
+                        Some(mapper::event_error(
+                            bleng_core::BleErrorCategory::Protocol,
+                            None,
+                            &format!(
+                                "write without response payload ({} bytes) exceeds CoreBluetooth maximum ({max_len} bytes)",
+                                command.value.len()
+                            ),
+                        )),
+                    ));
+                    if let Some(connection) = state.connection_mut(connection_id) {
+                        connection.waiting_for_capacity = false;
+                    }
+                    continue;
+                }
+            }
+            if !unsafe { peripheral.as_ref().canSendWriteWithoutResponse() } {
+                let command = operation.command_id();
+                if let Some(connection) = state.connection_mut(connection_id) {
+                    connection.io.requeue_front(operation);
+                    connection.waiting_for_capacity = true;
+                }
+                state.arm_watchdog(connection_id, WatchdogKind::WriteCapacity(command));
+                return;
+            }
             if let IoOperation::Write {
                 command,
                 characteristic,

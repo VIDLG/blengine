@@ -57,8 +57,10 @@ BLE business logic and zero JSON bridge serialization:
     initializes `BlengSeam.initialize(applicationContext)` once per process, installs the JSI host
     objects via `CallInvokerHolder`, and retires the active token on `invalidate()`.
 - **Pure SwiftPM iOS manifest**: ships `Package.swift` + `swiftpmConfig` (Swift Package Manager
-  autolinking for React Native 0.89+ over the `BlengFfiNative` binary target). CocoaPods
-  (`*.podspec`) has been removed.
+  autolinking for React Native 0.89+ over the `BlengFfiNative` binary target). CocoaPods delivery
+  is retired (`BlengReactNative.podspec` remains solely as a 14-line
+  `@react-native-community/cli-config-apple` 21.x autolinking discovery stub until upstream CLI
+  detects `Package.swift` directly).
 - **Mechanical API & failure parity**: `tools/abi/parity.py` (`pixi run just binding::api-parity`)
   verifies every callable capability and `BlengFailureInfo` (`domain`, `code`, `message`) projection
   against `@blengine/tauri-bleng` and `flutter_bleng`.
@@ -68,7 +70,7 @@ BLE business logic and zero JSON bridge serialization:
 | Platform | Prebuilt native artifact consumed | Local staging command |
 |---|---|---|
 | **Android** (minSdk 31) | `dev.blengine:bleng:0.5.1` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
-| **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just react-native::stage-apple-bleng` |
+| **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 On Apple, `backends/apple` (`bleng-backend-apple`, pure-Rust CoreBluetooth via `objc2`) is linked
 directly into `libbleng_ffi.a` and assembled by `Central.nativeApple`. On Android, `backends/android`
@@ -106,8 +108,9 @@ sequenceDiagram
     `BlengOperationError`). `snapshot` reports initial `state`, independent
     `scanAuthorization` and `connectionAuthorization`, and optional `name`; subsequent adapter
     transitions arrive exclusively on `central.beginAdapterObservation()`.
-  - `central.close()` reports logical `ownerClosed` separately from optional `{ failure }` so a
-    nonterminal busy state or cleanup error never masquerades as resource-zero.
+  - `central.close()` returns `Promise<void>` and rejects with `BlengOperationError` on cleanup
+    failure while `central.isClosed` reports whether logical closure completed, so a nonterminal
+    busy state or cleanup error never masquerades as resource-zero.
 
 ## Capability & observation summary
 
@@ -138,10 +141,10 @@ pixi run just react-native::formal-host-test         # Jest UI & state-machine s
 pixi run just react-native::quickstart-typecheck     # typecheck runnable quickstart against package source
 pixi run just react-native::quickstart-compile       # verify Babel + React Compiler transform on quickstart
 pixi run just react-native::api-site-check           # validate TypeDoc public API graph with zero warnings
-pixi run just react-native::formal-host-android-minify # R8 release APK build + 30/30 BlengSeam JNI audit
+pixi run just react-native::formal-host-android-minify # R8 release APK build + 33/33 BlengSeam JNI audit
 pixi run just react-native::formal-host-ios-build    # stage BlengFfi + SwiftPM parse + Simulator Xcode build
 ```
 
-For physical Android and iPhone 18-scene RF execution (`formal-host-{android,ios}-managed-sequence`),
+For physical Android and iPhone 18-scene RF execution (`just rf::sequence rn {android,ios}`),
 see [`tests/consumers/react-native-bleng/README.md`](../../tests/consumers/react-native-bleng/README.md)
 and [`docs/testing/mobile-scene-lanes.md`](../../docs/testing/mobile-scene-lanes.md).

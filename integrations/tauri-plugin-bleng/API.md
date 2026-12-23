@@ -141,7 +141,7 @@ flowchart LR
 |---|---|---|
 | **capability** | `beginConnect`, `beginReadCharacteristic`, `beginBond` | `wait(ms)` consumes one terminal result; retry after `bleng.timeout`, or request `cancel()` while pending |
 | **cursor** (lane) | `beginScan`, `beginSubscription`, `adapterNext`, `connectionEnd` | `nextEvent(ms)` / the pull itself, one pull at a time |
-| **retained** | `connectionEnd`, `awaitGattInvalidated`, `bondNext` | repeated waits can read a retained fact |
+| **retained** | `connectionEnd`, `awaitGattInvalidated` | repeated waits can read a retained fact |
 
 Every `begin*()` **submits** and resolves with `{ operation }` (or with a lane that carries the
 same `operation`). It never waits, and it never means the BLE operation succeeded:
@@ -182,7 +182,7 @@ silently.
 
 - `begin_scan` → `wait_scan_started` (the confirmed session, and the cursor) → `scan_next` /
   `scan_next_batch`
-- `begin_scan_stop` — stop the live scan; the lane's `ended` is still a pull
+- `begin_scan_stop` — stop the live scan (exposed both as `scan.beginStop()` and top-level `beginStopScan(session?)`); the lane's `ended` is still a pull
 - `detach_scan` — detach the window's local scan observation lane without stopping native scanning
 
 **Connect**
@@ -259,7 +259,7 @@ const stop = await bleng.watchEnd(connection, (end) => {
 });
 ```
 
-**Deduplicating repeated scan advertisements.** Even with `allow_duplicates: false` (default), the
+**Deduplicating repeated scan advertisements.** Even with `allowDuplicates: false` (default), the
 scan lane can legitimately deliver more than one `"advertisement"` item for the same peer: the Rust
 backend coalesces identical, RSSI-only, and subset repeats (up to 4,096 peers per session), while
 forwarding `SCAN_RSP` enrichments (such as `name`, `serviceData`, or `manufacturerData`), dynamic
@@ -506,14 +506,15 @@ The `default`, `read-only` and `admin` presets include it.
 ```ts
 const bond = await bleng.beginBond(connection, "123456");   // pin is Android-only, never logged
 for (;;) {
-  const step = await bond.nextState(60_000);               // { state, ended }
-  if (step.ended) break;
+  const step = await bond.nextState(60_000);               // { kind: "state", state, ended } | { kind: "ended" }
+  if (step.kind === "ended" || step.ended) break;
 }
 const { state } = await bond.wait(60_000);                 // 'bonded'
 ```
 
-- `nextState` is observation only; the terminal receipt stays on `wait`. A lane that ends or fails
-  is a typed failure (`bond.ended` / `bond.failed`) and the caller stops pulling.
+- `nextState` is observation only; the terminal receipt stays on `wait`. Normal completion returns
+  `{ kind: "ended" }`; abnormal lane ends reject with a typed failure (`delivery.start_failed`,
+  `bond_progress.overflow`, `bond_progress.owner_retired`, or `ble`) and the caller stops pulling.
 - `beginRemoveBond` reports the platform's `none` state.
 - Apple has no public API to initiate bonding, so both directions are refused there.
 
@@ -657,7 +658,8 @@ export const isIdle = isBlengTimeout;
 
 - iOS: the app needs `NSBluetoothAlwaysUsageDescription`; a background subscription needs
   `UIBackgroundModes: bluetooth-central`.
-- Android: `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` (API 31+) or location permission on older
-  releases; a background subscription needs a `connectedDevice` foreground service.
-- This plugin shows no permission UI and asks for no permission: the host app declares, requests
-  and explains them.
+- Android (`minSdk = 31`): requires `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT` (API 31+); a background
+  subscription needs a `connectedDevice` foreground service.
+- `checkPermissions()` reads the current OS runtime authorization without prompting, and
+  `requestPermissions()` raises Android's runtime permission dialog on demand; permission rationale
+  UI and manifest declarations remain host-owned.

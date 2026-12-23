@@ -4,6 +4,7 @@ import {
   describeMtu,
   describePhy,
   describeValue,
+  isValidWsToken,
   requestIdError,
   scanSession,
   type ClientRequest,
@@ -140,6 +141,22 @@ function pushLog(state: DaemonState, text: string): LogLine[] {
   return log.length > MAX_LOG ? log.slice(log.length - MAX_LOG) : log;
 }
 
+export function ownGet<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+  if (!record || typeof key !== "string" || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  return record[key];
+}
+
+function ownSet<T>(record: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function emptyView(connection: string): ConnectionView {
   return { connection, gattSession: null, services: [], subscriptions: {}, values: {} };
 }
@@ -159,7 +176,7 @@ function withView(
   connection: string,
   update: (view: ConnectionView) => ConnectionView,
 ): DaemonState {
-  const view = state.connections[connection];
+  const view = ownGet(state.connections, connection);
   if (!view) return state;
   return {
     ...state,
@@ -203,7 +220,7 @@ export function transportLost(state: DaemonState): DaemonState {
 export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
   if (state.phase === "stopped") return state;
   if ("connection" in frame && frame.type !== "connected") {
-    const view = state.connections[frame.connection];
+    const view = ownGet(state.connections, frame.connection);
     if (frame.type === "gatt") {
       if (!acceptsGatt(view ?? { gattSession: null }, frame.session)) return state;
     } else if ("session" in frame && view?.gattSession !== frame.session &&
@@ -212,9 +229,9 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       return state;
     }
     if (frame.type === "subscribed" &&
-        !newerResourceId(frame.subscription, view?.subscriptions[frame.characteristic])) return state;
+        !newerResourceId(frame.subscription, ownGet(view?.subscriptions, frame.characteristic))) return state;
     if (frame.type === "notification" &&
-        (!frame.subscription || view?.subscriptions[frame.characteristic] !== frame.subscription)) return state;
+        (!frame.subscription || ownGet(view?.subscriptions, frame.characteristic) !== frame.subscription)) return state;
     if (!view) {
       if (state.ownershipKnown) return state;
       if (frame.type === "disconnected" || frame.type === "connectionEnded") {
@@ -250,7 +267,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         else byLink.set(record.connection, [record]);
       }
       for (const id of restored) {
-        const existing = state.connections[id] ?? emptyView(id);
+        const existing = ownGet(state.connections, id) ?? emptyView(id);
         const records = byLink.get(id) ?? [];
         let view: ConnectionView = { ...existing, subscriptions: {} };
         let accepted = false;
@@ -259,17 +276,17 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
             if (!acceptsGatt(view, record.session)) continue;
             if (view.gattSession !== record.session) view = clearGatt(view, { gattSession: record.session });
           }
-          const prior = view.subscriptions[record.characteristic] ??
-            (existing.gattSession === record.session ? existing.subscriptions[record.characteristic] : undefined);
-          if (newerResourceId(record.subscription, prior)) view.subscriptions[record.characteristic] = record.subscription;
-          else if (prior) view.subscriptions[record.characteristic] = prior;
+          const prior = ownGet(view.subscriptions, record.characteristic) ??
+            (existing.gattSession === record.session ? ownGet(existing.subscriptions, record.characteristic) : undefined);
+          if (newerResourceId(record.subscription, prior)) ownSet(view.subscriptions, record.characteristic, record.subscription);
+          else if (prior) ownSet(view.subscriptions, record.characteristic, prior);
           accepted = true;
         }
         // An empty snapshot retires subscriptions. A snapshot from an older session cannot.
-        connections[id] = records.length > 0 && !accepted ? existing : view;
+        ownSet(connections, id, records.length > 0 && !accepted ? existing : view);
       }
       const activeConnection =
-        state.activeConnection && connections[state.activeConnection]
+        state.activeConnection && ownGet(connections, state.activeConnection)
           ? state.activeConnection
           : (restored[0] ?? null);
       return {
@@ -286,7 +303,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         connections,
         activeConnection,
         note:
-          restored.some((id) => !state.connections[id])
+          restored.some((id) => !ownGet(state.connections, id))
             ? `reattached to connection ${restored.join(", ")} — discover GATT again`
             : state.note,
       };
@@ -363,7 +380,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         ownershipKnown: true,
         connections: {
           ...state.connections,
-          [frame.connection]: state.connections[frame.connection] ?? emptyView(frame.connection),
+          [frame.connection]: ownGet(state.connections, frame.connection) ?? emptyView(frame.connection),
         },
         activeConnection: frame.connection,
         log: pushLog(state, `connected: ${frame.connection}`),
@@ -489,7 +506,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
     case "gattInvalidated":
     case "gattCacheRefreshed":
       // A retained invalidation can precede the refresh receipt for the same database.
-      if (state.connections[frame.connection]?.invalidatedThrough !== undefined) return state;
+      if (ownGet(state.connections, frame.connection)?.invalidatedThrough !== undefined) return state;
       return {
         ...withView(state, frame.connection, clearGatt),
         log: pushLog(state, frame.type === "gattInvalidated"
@@ -567,7 +584,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       // words are rendered from one field, not re-parsed from the message.
       if (frame.lostGattObservation) {
         const { connection, session } = frame.lostGattObservation;
-        if (state.connections[connection]?.gattSession !== session) return state;
+        if (ownGet(state.connections, connection)?.gattSession !== session) return state;
         return {
           ...withView(state, connection, (view) => ({
             ...clearGatt(view, { gattSession: null, unverifiedSession: session }),
@@ -618,13 +635,25 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
 }
 
 function readToken(): string | null {
+  const key = "bleng.ws-token";
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
   const token = params.get("token");
-  if (token) {
+  if (token !== null) {
     // Keep the token out of the address bar, history and later navigations.
     history.replaceState(null, "", location.pathname);
+    if (isValidWsToken(token)) {
+      sessionStorage.setItem(key, token);
+      return token;
+    }
+    sessionStorage.removeItem(key);
+    return null;
   }
-  return token;
+  const stored = sessionStorage.getItem(key);
+  if (stored !== null && !isValidWsToken(stored)) {
+    sessionStorage.removeItem(key);
+    return null;
+  }
+  return stored;
 }
 
 function readClientId(): string {
@@ -729,7 +758,7 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
 
   const select = useCallback((connection: string) => {
     setState((current) =>
-      current.connections[connection]
+      ownGet(current.connections, connection)
         ? { ...current, activeConnection: connection }
         : current,
     );

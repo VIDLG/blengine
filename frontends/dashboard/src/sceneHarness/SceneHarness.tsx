@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Ids, WORKBENCH_PAGES } from "@blengine/scene-contract";
 import type { AdapterView } from "@blengine/tauri-bleng";
 import {
@@ -70,6 +70,7 @@ function SnapshotCard(props: { snapshot: AdapterView; prefix?: string }) {
 
 export function SceneHarness(props: { client?: TauriBlengClient }) {
   const [controller] = useState(() => new SceneHarnessController(props.client));
+  useEffect(() => () => controller.dispose(), [controller]);
   const snap = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,

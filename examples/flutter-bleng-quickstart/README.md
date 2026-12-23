@@ -33,6 +33,5 @@ pixi run just flutter::apps-test
 ```
 
 To build and launch on a real platform target, stage the corresponding native binary first:
-- **macOS**: `pixi run just flutter::macos-bleng-build`, then `flutter run -d macos`
+- **macOS & iOS (SwiftPM static XCFramework)**: `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple`, then `flutter run -d macos` (or for iOS, open `ios/Runner.xcodeproj` with your local development team / run `flutter build ios --simulator --no-codesign`)
 - **Android**: `pixi run just ffi::android-bleng-build`, then `flutter run -d <device>`
-- **iOS**: `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple`, then open `ios/Runner.xcodeproj` (configure your local development team) or run `flutter build ios --simulator --no-codesign`

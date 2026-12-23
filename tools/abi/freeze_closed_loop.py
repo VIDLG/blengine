@@ -298,13 +298,22 @@ def _load_config(
             "`artifacts_from_files` must be an object of label -> path strings"
         )
     known = {step.key for step in STEPS}
+    offline_keys = {step.key for step in STEPS if step.kind == "offline"}
     unknown = set(skip) - known
     if unknown:
         raise ValueError(f"`skip` names unknown steps: {sorted(unknown)}")
+    skipped_offline = set(skip) & offline_keys
+    if skipped_offline:
+        raise ValueError(f"offline steps cannot be skipped: {sorted(skipped_offline)}")
     # A key in `steps` that is not a real step would silently never run.
     unknown_steps = set(steps) - known
     if unknown_steps:
         raise ValueError(f"`steps` names unknown steps: {sorted(unknown_steps)}")
+    overridden_offline = set(steps) & offline_keys
+    if overridden_offline:
+        raise ValueError(
+            f"offline steps cannot be overridden in `steps`: {sorted(overridden_offline)}"
+        )
     return steps, set(skip), artifacts, from_files
 
 
@@ -434,7 +443,16 @@ def run(
     """Dry-run (default) or execute the closed loop from a config. Fails closed."""
     try:
         steps, skip, artifacts, from_files = _load_config(config)
-        skip |= set(extra_skip or [])
+        extra = set(extra_skip or [])
+        known = {step.key for step in STEPS}
+        offline_keys = {step.key for step in STEPS if step.kind == "offline"}
+        if extra - known:
+            raise ValueError(f"`--skip` names unknown steps: {sorted(extra - known)}")
+        if extra & offline_keys:
+            raise ValueError(
+                f"offline steps cannot be skipped: {sorted(extra & offline_keys)}"
+            )
+        skip |= extra
         resolved = resolve(steps, skip)
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
         print(f"config error: {error}", file=sys.stderr)

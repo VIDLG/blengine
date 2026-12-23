@@ -339,6 +339,121 @@ class IosCandidateTests(unittest.TestCase):
             owner.install_and_launch()
         self.assertNotIn(["process", "terminate"], [c[3:5] for c in self.commands])
 
+    def test_known_foreign_installed_app_sharing_basename_is_ignored_on_release_and_cleanup(
+        self,
+    ) -> None:
+        # Real iPhones often host multiple Flutter apps whose executable basename is `Runner`.
+        # When CoreDevice's installed inventory attributes another process to a distinct bundle's
+        # `.app/` directory, neither pre-install release nor post-termination verification may
+        # confuse it with our bundle or terminate it.
+        foreign_app = (
+            "file:///private/var/containers/Bundle/Application/"
+            "99999999-2222-4333-8444-555555555555/ForeignHost.app/"
+        )
+        foreign_row = {
+            "processIdentifier": 901,
+            "executable": foreign_app + self.executable,
+        }
+        self.installed_apps = [
+            {"bundleIdentifier": self.bundle, "url": self.installed},
+            {"bundleIdentifier": "dev.example.other-host", "url": foreign_app},
+        ]
+        self.rows = [
+            {"processIdentifier": 77, "executable": self.installed + self.executable},
+            foreign_row,
+        ]
+        self.phone = IosRadioLease(
+            self.device,
+            self.run_id,
+            self.root / "foreign-sibling-phone.json",
+            lock_root=self.root / "foreign-sibling-locks",
+            scope=SCAN_OBSERVATION_SCOPE,
+        )
+        self.phone.acquire()
+        owner = self.owner(attempt=self.root / "foreign-sibling", release_running=True)
+
+        def hook(action, document):
+            if action == ("install", "app"):
+                self.installed_apps = [
+                    {"bundleIdentifier": self.bundle, "url": self.installed},
+                    {"bundleIdentifier": "dev.example.other-host", "url": foreign_app},
+                ]
+            elif action == ("process", "launch"):
+                self.rows.append(foreign_row)
+
+        self.hook = hook
+        owner.install_and_launch()
+        owner.bind_native(require_owner=lambda: None)
+        # Only our stale PID 77 was terminated before install; foreign PID 901 stayed untouched.
+        terminate_pids = [
+            int(c[c.index("--pid") + 1])
+            for c in self.commands
+            if c[3:5] == ["process", "terminate"]
+        ]
+        self.assertEqual(terminate_pids, [77])
+        self.assertIn(foreign_row, self.rows)
+
+        # Finalize with release_retained=True: terminates our launched PID 321, queries fresh
+        # installed apps to verify PID 901 belongs to the foreign bundle, and releases cleanly.
+        self.command_deadline = 210.0
+        errors = self.phone.finish_observation(
+            None,
+            finalize_owned=lambda: owner.finalize(
+                None, deadline=self.command_deadline, release_retained=True
+            ),
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(self.phone.document["status"], "released")
+        self.assertEqual(self.rows, [foreign_row])
+        terminate_pids = [
+            int(c[c.index("--pid") + 1])
+            for c in self.commands
+            if c[3:5] == ["process", "terminate"]
+        ]
+        self.assertEqual(terminate_pids, [77, 321])
+
+    def test_unattributable_basename_collision_still_quarantines_during_cleanup(
+        self,
+    ) -> None:
+        owner, _ = self.leased_candidate(name="cleanup-unknown-basename")
+
+        def hook(action, document):
+            if action == ("process", "terminate"):
+                self.rows = [
+                    {
+                        "processIdentifier": 902,
+                        "executable": "file:///Other.app/" + self.executable,
+                    }
+                ]
+
+        self.hook = hook
+        errors = self.finish_candidate(owner, ValueError("primary"))
+        self.assertTrue(errors)
+        self.assertEqual(self.phone.document["status"], "quarantined")
+
+    def test_foreign_dir_process_claiming_our_bundle_id_is_never_ignored(
+        self,
+    ) -> None:
+        foreign_app = (
+            "file:///private/var/containers/Bundle/Application/"
+            "99999999-2222-4333-8444-555555555555/ForeignHost.app/"
+        )
+        self.installed_apps = [
+            {"bundleIdentifier": self.bundle, "url": self.installed},
+            {"bundleIdentifier": "dev.example.other-host", "url": foreign_app},
+        ]
+        self.rows = [
+            {
+                "processIdentifier": 903,
+                "bundleIdentifier": self.bundle,
+                "executable": foreign_app + self.executable,
+            }
+        ]
+        owner = self.owner(attempt=self.root / "spoofed-bundle", release_running=True)
+        with self.assertRaisesRegex(RuntimeError, "refusing release"):
+            owner.install_and_launch()
+        self.assertNotIn(["process", "terminate"], [c[3:5] for c in self.commands])
+
     def test_release_rejects_multiple_processes_even_inside_the_same_bundle(
         self,
     ) -> None:
@@ -940,3 +1055,168 @@ class IosCandidateTests(unittest.TestCase):
             owner.install_and_launch()
         self.assertIn("lease lost", " ".join(caught.exception.__notes__))
         self.assertEqual(len(self.commands), 1)
+
+    def test_pre_install_takeover_refusal_releases_phone_lease_as_no_launch(
+        self,
+    ) -> None:
+        self.installed_apps = [{"bundleIdentifier": self.bundle, "url": self.installed}]
+        self.rows = [
+            {"processIdentifier": 77, "executable": self.installed + self.executable}
+        ]
+        self.phone = IosRadioLease(
+            self.device,
+            self.run_id,
+            self.root / "pre-install-refusal-phone.json",
+            lock_root=self.root / "pre-install-refusal-locks",
+            scope=SCAN_OBSERVATION_SCOPE,
+        )
+        self.phone.acquire()
+        owner = self.owner(attempt=self.root / "pre-install-refusal")
+        with self.assertRaisesRegex(RuntimeError, "already running") as caught:
+            owner.install_and_launch()
+        errors = self.finish_candidate(owner, caught.exception)
+        self.assertEqual(errors, [])
+        self.assertEqual(self.phone.document["status"], "released")
+        self.assertFalse(self.phone.lock.exists())
+        evidence = json.loads(
+            (self.root / "pre-install-refusal/finalization/result.json").read_bytes()
+        )
+        self.assertEqual(evidence["action"], "no-launch")
+        self.assertEqual(evidence["status"], "passed")
+
+    def test_empty_apps_retry_runs_once_across_multiple_basename_matches(self) -> None:
+        # When CoreDevice returns an empty apps inventory and multiple running processes
+        # share our executable basename, retrying `device info apps` must run once per
+        # `_running_pids` pass rather than colliding on the retry receipt filename.
+        self.installed_apps = []
+        self.rows = [
+            {
+                "processIdentifier": 71,
+                "executable": "file:///First.app/" + self.executable,
+            },
+            {
+                "processIdentifier": 72,
+                "executable": "file:///Second.app/" + self.executable,
+            },
+        ]
+        owner = self.owner(attempt=self.root / "empty-apps-retry", release_running=True)
+        with self.assertRaisesRegex(RuntimeError, "refusing release"):
+            owner.install_and_launch()
+        app_queries = [c for c in self.commands if c[3:5] == ["info", "apps"]]
+        self.assertEqual(len(app_queries), 3)
+
+    def test_malformed_foreign_app_url_is_skipped_in_installed_inventory(self) -> None:
+        self.installed_apps = [
+            {"bundleIdentifier": self.bundle, "url": self.installed},
+            {
+                "bundleIdentifier": "dev.example.broken-url",
+                "url": "file:///private/var/containers/../Escape.app/",
+            },
+        ]
+        self.rows = []
+        owner = self.owner(attempt=self.root / "malformed-foreign")
+        owner.install_and_launch()
+        self.assertEqual(sum(c[3:5] == ["process", "launch"] for c in self.commands), 1)
+
+    def test_identity_check_scenario_budget_expiry_does_not_poison_cleanup(
+        self,
+    ) -> None:
+        owner, checkpoint = self.leased_candidate()
+        # A per-scene deadline below DEVICECTL_MIN_TIMEOUT must raise
+        # _ScenarioDeadlineExceeded without poisoning self._failure so finalize()
+        # can still terminate the owned App cleanly under its cleanup budget.
+        with self.assertRaises(TimeoutError):
+            checkpoint(deadline=self.clock + 1.0)
+        errors = self.finish_candidate(owner, TimeoutError("scene budget exhausted"))
+        self.assertEqual(errors, [])
+        self.assertEqual(self.phone.document["status"], "released")
+        self.assertFalse(self.phone.lock.exists())
+
+    def test_empty_apps_retry_resolves_own_bundle_and_earlier_older_build_rows(
+        self,
+    ) -> None:
+        # Case 1: initial apps query flakes empty, while runningProcesses names our bundle.
+        # Retrying apps must populate old_directory so release_running terminates cleanly.
+        self.installed_apps = []
+        self.rows = [
+            {
+                "processIdentifier": 77,
+                "bundleIdentifier": self.bundle,
+                "executable": self.installed + self.executable,
+            }
+        ]
+        app_queries = 0
+
+        def recover_own(action, document):
+            nonlocal app_queries
+            if action == ("info", "apps"):
+                app_queries += 1
+                if app_queries == 2:
+                    document["result"]["apps"] = [
+                        {"bundleIdentifier": self.bundle, "url": self.installed}
+                    ]
+            elif action == ("process", "terminate"):
+                self.rows = []
+
+        self.hook = recover_own
+        owner = self.owner(attempt=self.root / "retry-own-bundle", release_running=True)
+        owner.install_and_launch()
+        # 2 queries on pre-install (empty + retry 1) + 1 post-terminate + 1 post-install.
+        self.assertEqual(app_queries, 4)
+        self.assertTrue(
+            (
+                self.root / "retry-own-bundle/01-before-install-apps-retry-1.json"
+            ).is_file()
+        )
+        self.assertEqual(
+            sum(c[3:5] == ["process", "terminate"] for c in self.commands), 1
+        )
+
+        # Case 2: row 0 is an older build of our bundle (different executable basename, no
+        # bundleIdentifier) and row 1 is a foreign app sharing self.executable. After retry
+        # populates old_directory + foreign_directories, row 0 must still be detected!
+        foreign_app = (
+            "file:///private/var/containers/Bundle/Application/"
+            "99999999-2222-4333-8444-555555555555/ForeignHost.app/"
+        )
+        self.installed_apps = []
+        self.rows = [
+            {"processIdentifier": 88, "executable": self.installed + "LegacyHost"},
+            {"processIdentifier": 99, "executable": foreign_app + self.executable},
+        ]
+        self.commands.clear()
+        app_queries = 0
+
+        def recover_both(action, document):
+            nonlocal app_queries
+            if action == ("info", "apps"):
+                app_queries += 1
+                if app_queries == 2:
+                    document["result"]["apps"] = [
+                        {"bundleIdentifier": self.bundle, "url": self.installed},
+                        {"bundleIdentifier": "dev.example.other", "url": foreign_app},
+                    ]
+
+        self.hook = recover_both
+        owner2 = self.owner(attempt=self.root / "retry-older-row")
+        with self.assertRaisesRegex(RuntimeError, "already running"):
+            owner2.install_and_launch()
+
+    def test_identity_check_subprocess_timeout_at_scenario_budget_does_not_poison_cleanup(
+        self,
+    ) -> None:
+        owner, checkpoint = self.leased_candidate()
+
+        def expire_on_devicectl(action, document):
+            if action == ("info", "processes"):
+                self.clock += 10.0
+                raise subprocess.TimeoutExpired("devicectl", 6.0)
+
+        self.hook = expire_on_devicectl
+        with self.assertRaises(TimeoutError):
+            checkpoint(deadline=self.clock + 6.0)
+        self.hook = None
+        errors = self.finish_candidate(owner, TimeoutError("scene budget exhausted"))
+        self.assertEqual(errors, [])
+        self.assertEqual(self.phone.document["status"], "released")
+        self.assertFalse(self.phone.lock.exists())

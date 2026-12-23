@@ -187,9 +187,66 @@ void main() {
       expect((next as BlengScanEnded).end.reason, BlengEndReason.ownerClosed);
       expect(fake.pullCalls, 0);
     });
+
+    test('preserves buffered explicit scan terminal after owner closes', () async {
+      var available = true;
+      final fake = _FakeScan(<ffi.ForeignScanBatch>[
+        ffi.ForeignScanBatch(
+          advertisements: <ffi.ForeignScanAdvertisement>[
+            ffi.ForeignScanAdvertisement(
+              peripheral: _FakePeripheral('k-buf', 'DK-A'),
+              localName: 'DK-A',
+              advertisedServices: const <core.BluetoothUuid>[],
+              manufacturerData: const <ManufacturerData>[],
+              serviceData: const <core.ServiceData>[],
+              rssi: -48,
+              connectable: true,
+            ),
+          ],
+          ended: ffi.ForeignScanEnd(
+            reason: ffi.ForeignScanEndReason.overflow,
+            failure: null,
+          ),
+        ),
+      ]);
+      final scan = BlengScan(fake, () => available);
+      final first = await scan.nextEvent(const Duration(seconds: 1));
+      expect(first, isA<BlengScanAdvertisement>());
+      available = false;
+
+      final terminal = await scan.nextEvent(const Duration(seconds: 1));
+      expect(terminal, isA<BlengScanEnded>());
+      expect(
+        (terminal as BlengScanEnded).end.reason,
+        BlengEndReason.overflowed,
+      );
+      expect(fake.pullCalls, 1);
+    });
   });
 
   group('BlengSubscription batching and detach', () {
+    test('preserves buffered explicit subscription terminal after owner closes', () async {
+      var available = true;
+      final fake = _FakeNotifications(<ffi.ForeignNotificationBatch>[
+        ffi.ForeignNotificationBatch(
+          values: <Uint8List>[Uint8List.fromList(<int>[0x11])],
+          ended: ffi.ForeignNotificationEndReason.overflow,
+        ),
+      ]);
+      final sub = BlengSubscription(fake, () => available);
+      final first = await sub.nextEvent(const Duration(seconds: 1));
+      expect(first, isA<BlengSubscriptionValue>());
+      available = false;
+
+      final terminal = await sub.nextEvent(const Duration(seconds: 1));
+      expect(terminal, isA<BlengSubscriptionEnded>());
+      expect(
+        (terminal as BlengSubscriptionEnded).end.reason,
+        BlengEndReason.overflowed,
+      );
+      expect(fake.pullCalls, 1);
+    });
+
     test('drains buffered values then ended from one batch', () async {
       final fake = _FakeNotifications(<ffi.ForeignNotificationBatch>[
         ffi.ForeignNotificationBatch(

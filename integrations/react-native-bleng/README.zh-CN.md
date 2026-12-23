@@ -45,7 +45,7 @@ flowchart TD
 - **极薄原生挂载与引擎销毁回收层**：
   - **iOS（`ios/NativeBlengBridge.mm`）**：Objective-C++ TurboModule，负责向 Hermes 注册两个生成模块并将 `hold`/`retire` 直接转发给镜像 C 接口（`bleng_central_retain` / `bleng_central_retire`）；其析构函数在 RN 宿主销毁时自动触发当前会话退役。
   - **Android（`android/.../NativeBlengBridgeModule.kt` + `cpp/bleng_bridge.cpp`）**：标准单层 Android Library 模块（支持 RN CLI 直接 Autolinking），加载 `libbleng_ffi.so`、单进程一次性调用 `BlengSeam.initialize(applicationContext)`、通过 `CallInvokerHolder` 安装 JSI 对象，并在 `invalidate()` 时执行会话退役。
-- **SwiftPM（React Native >= 0.89）**：以 `Package.swift` + `swiftpmConfig`（基于 `BlengFfiNative` 二进制目标的 SwiftPM 自动链接）作为唯一 iOS 集成路径；已彻底移除 CocoaPods（`*.podspec`）。
+- **SwiftPM（React Native >= 0.89）**：以 `Package.swift` + `swiftpmConfig`（基于 `BlengFfiNative` 二进制目标的 SwiftPM 自动链接）作为唯一 iOS 集成路径；CocoaPods 交付已退役（`BlengReactNative.podspec` 仅保留 14 行用于 `@react-native-community/cli-config-apple` 21.x 自动链接发现占位，待上游 CLI 直接识别 `Package.swift` 后移除）。
 - **多端 API 与错误码机械对齐**：由 `tools/abi/parity.py`（`pixi run just binding::api-parity`）机械校验本包与 `@blengine/tauri-bleng`、`flutter_bleng` 的公开能力集合及 `BlengFailureInfo`（`domain`、`code`、`message`）错误码投影一致。
 
 ## 各平台原生交付物与本地准备
@@ -53,7 +53,7 @@ flowchart TD
 | 平台 | 消费的预编译原生产物 | 本地构建与准备命令 |
 |---|---|---|
 | **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.5.1` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
-| **iOS**（SwiftPM） | `BlengFfiNative.xcframework` 二进制目标（`.work/staged/apple-bleng`） | `pixi run just react-native::stage-apple-bleng` |
+| **iOS**（SwiftPM） | `BlengFfiNative.xcframework` 二进制目标（`.work/staged/apple-bleng`） | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 Apple 端将纯 Rust CoreBluetooth 后端 `backends/apple`（`objc2`）直接静态编译进 `libbleng_ffi.a`，由 `Central.nativeApple` 进程内装配；Android 端将 `backends/android` 与 `BlengSeam.java` 统一打包在单一 `dev.blengine:bleng` AAR 中，由 `Central.nativeAndroid` 装配。
 
@@ -78,7 +78,7 @@ sequenceDiagram
 - **Token 隔离的多槽位保留表**：进程级 Rust 保留注册表按单调递增 `owner_id` 追踪每个存活 `Central`。引擎销毁触发 `retire(token_1)` 时在 10 秒预算内精确排空旧实例；旧引擎迟到的重复销毁回调无法误关新引擎创建的 `owner_id = 2`。
 - **时间点初始化快照与诚实关闭语义**：
   - `central.initialize()` 直接返回初始 `BlengAdapterSnapshot`（失败抛出 `BlengOperationError`）。`snapshot` 仅反映初始化瞬间的 `state`、相互独立的 `scanAuthorization` / `connectionAuthorization` 与可选 `name`；后续蓝牙开关或权限变化统一通过 `central.beginAdapterObservation()` 拉取。
-  - `central.close()` 将逻辑关闭标志 `ownerClosed` 与可选清理错误 `failure` 分离报告，繁忙拒绝或清理超时绝不会伪装成原生资源已归零。
+  - `central.close()` 返回 `Promise<void>`，清理失败时以 `BlengOperationError` 拒绝，同时可通过 `central.isClosed` 区分逻辑关闭是否已完成，避免繁忙拒绝或清理超时伪装成原生资源归零。
 
 ## 核心能力与观察流模型摘要
 
@@ -108,8 +108,8 @@ pixi run just react-native::formal-host-test           # Jest 组件与状态机
 pixi run just react-native::quickstart-typecheck       # 针对包源码对 quickstart 示例执行类型检查
 pixi run just react-native::quickstart-compile         # 校验 quickstart 的 Babel + React Compiler 编译变换
 pixi run just react-native::api-site-check             # 零警告校验 TypeDoc 公开 API 文档图
-pixi run just react-native::formal-host-android-minify # 构建 R8 混淆 Release APK 并审计 30/30 个 BlengSeam JNI 方法
+pixi run just react-native::formal-host-android-minify # 构建 R8 混淆 Release APK 并审计 33/33 个 BlengSeam JNI 方法
 pixi run just react-native::formal-host-ios-build      # 准备 BlengFfi + 校验 Package.swift + iOS 模拟器构建
 ```
 
-物理 Android 手机与签名 iPhone 上的 18 场景真机射频序列（`formal-host-{android,ios}-managed-sequence`）请参见 [`tests/consumers/react-native-bleng/README.zh-CN.md`](../../tests/consumers/react-native-bleng/README.zh-CN.md) 与 [`docs/testing/mobile-scene-lanes.zh-CN.md`](../../docs/testing/mobile-scene-lanes.zh-CN.md)。
+物理 Android 手机与签名 iPhone 上的 18 场景真机射频序列（`just rf::sequence rn {android,ios}`）请参见 [`tests/consumers/react-native-bleng/README.zh-CN.md`](../../tests/consumers/react-native-bleng/README.zh-CN.md) 与 [`docs/testing/mobile-scene-lanes.zh-CN.md`](../../docs/testing/mobile-scene-lanes.zh-CN.md)。

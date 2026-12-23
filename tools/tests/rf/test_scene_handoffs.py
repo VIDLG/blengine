@@ -488,3 +488,12 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
                 on_handoff=self.fail,
             )
         commands.assert_called_once()
+
+    def test_parse_background_payload_rejects_bool_and_non_finite_seconds(self):
+        from tools.platform.handoff_bridge import parse_background_payload
+
+        self.assertEqual(parse_background_payload('{"seconds": true}').seconds, 3.0)
+        self.assertEqual(parse_background_payload('{"seconds": false}').seconds, 3.0)
+        self.assertEqual(parse_background_payload('{"seconds": 1e400}').seconds, 3.0)
+        self.assertEqual(parse_background_payload('{"seconds": -5}').seconds, 3.0)
+        self.assertEqual(parse_background_payload('{"seconds": 7.5}').seconds, 7.5)

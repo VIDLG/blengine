@@ -268,7 +268,7 @@ impl Daemon {
                     let (scans, overflowed) = daemon.evict(vec![(owner, lease_id)]);
                     drop(claim);
                     for scan in scans {
-                        daemon.stop_scan_best_effort(scan).await;
+                        daemon.stop_scan_and_wait(scan).await;
                     }
                     daemon.handle_overflow(overflowed).await;
                 }

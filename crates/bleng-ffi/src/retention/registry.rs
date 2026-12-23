@@ -52,17 +52,34 @@ impl<T> Registry<T> {
         }
     }
 
-    /// Retains `value` under a fresh non-wrapping token unless an identical value (`same`) is
-    /// already retained, in which case its existing token is returned without replacing or
-    /// retiring any other retained value.
-    pub(super) fn retain_unique(&self, value: T, same: impl Fn(&T, &T) -> bool) -> i64 {
+    /// Retains `value` under a fresh non-wrapping token only if `allow(&value)` holds while the
+    /// registry lock is held. Returns `None` when rejected so closed/retiring owners cannot slip
+    /// into the registry across a concurrent shutdown.
+    pub(super) fn retain_unique_if(
+        &self,
+        value: T,
+        same: impl Fn(&T, &T) -> bool,
+        allow: impl FnOnce(&T) -> bool,
+    ) -> Option<i64> {
         let mut slots = self.slots();
+        if !allow(&value) {
+            return None;
+        }
         if let Some((&token, _)) = slots.iter().find(|(_, current)| same(current, &value)) {
-            return token;
+            return Some(token);
         }
         let token = self.allocate_token();
         slots.insert(token, value);
-        token
+        Some(token)
+    }
+
+    /// Retains `value` under a fresh non-wrapping token unless an identical value (`same`) is
+    /// already retained, in which case its existing token is returned without replacing or
+    /// retiring any other retained value.
+    #[cfg(test)]
+    pub(super) fn retain_unique(&self, value: T, same: impl Fn(&T, &T) -> bool) -> i64 {
+        self.retain_unique_if(value, same, |_| true)
+            .expect("unconditional retain_unique always allows")
     }
 
     fn allocate_token(&self) -> i64 {

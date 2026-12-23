@@ -276,9 +276,9 @@ impl State {
         let mut bond_pins = Vec::new();
         for (address, mut pending) in self.pending_bonds.drain() {
             pending.watchdog.disarm(timers.as_ref(), pending.connection);
-            if matches!(pending.kind, BondRequestKind::Create) {
-                bond_pins.push((address, pending.pin_token));
-            }
+            // Advance the Java bond token floor for both Create and Remove so any delayed
+            // `createBond` / `removeBond` JNI call from a disposed backend cannot execute late.
+            bond_pins.push((address, pending.pin_token));
         }
         self.scan_start = None;
         let _ = self.scans.reset();
@@ -452,6 +452,7 @@ impl State {
                     + usize::from(link.pending_discovery.is_some())
                     + usize::from(link.orphan_discovery.is_some())
                     + usize::from(link.orphan.is_some())
+                    + usize::from(link.refreshing_gatt)
                     // The lane already counts a subscription while it is being submitted.
                     + link.notification_work.values().filter(|phase| !matches!(phase, crate::io::NotificationPhase::Submitting)).count()
             })

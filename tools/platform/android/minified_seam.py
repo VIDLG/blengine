@@ -124,6 +124,12 @@ def main() -> int:
 
     name = java_class_name(surface)
     wanted = declared_methods(surface)
+    if not wanted:
+        print(
+            f"minified_seam=failed class={name} reason=no-declared-methods",
+            flush=True,
+        )
+        return 1
     dump = apk_dump(apk, dexdump)
     present = methods_in(dump, name)
 

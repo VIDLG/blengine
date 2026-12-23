@@ -12,6 +12,49 @@ mod gatt;
 #[path = "retirement_tests.rs"]
 mod retirement;
 
+impl Daemon {
+    fn open_lease(
+        self: &Arc<Self>,
+        tx: &mpsc::Sender<ServerFrame>,
+    ) -> Result<(String, u64, u64, Arc<CloseFlag>), ServeError> {
+        let session_token = self.allocate_session_token();
+        let close = Arc::new(CloseFlag::new());
+        let (id, lease_id) =
+            self.attach_or_open_lease(session_token, &close, tx, None)
+                .map_err(|err| match err {
+                    session::LeaseAttachError::Identity(d)
+                    | session::LeaseAttachError::Capacity(d) => ServeError::Socket(d),
+                })?;
+        Ok((id, lease_id, session_token, close))
+    }
+
+    fn reattach(
+        self: &Arc<Self>,
+        current: &mut String,
+        lease_id: u64,
+        session_token: u64,
+        close: &Arc<CloseFlag>,
+        tx: &mpsc::Sender<ServerFrame>,
+        requested: &str,
+    ) -> Result<u64, String> {
+        if requested == current.as_str() {
+            return Ok(lease_id);
+        }
+        let temporary = current.clone();
+        self.lock_state().leases.remove(temporary.as_str());
+        match self.attach_or_open_lease(session_token, close, tx, Some(requested)) {
+            Ok((id, attached_lease_id)) => {
+                *current = id;
+                Ok(attached_lease_id)
+            }
+            Err(
+                session::LeaseAttachError::Identity(detail)
+                | session::LeaseAttachError::Capacity(detail),
+            ) => Err(detail),
+        }
+    }
+}
+
 /// The in-memory backend, injected the same way a foreign platform host injects its own.
 fn fake() -> OwnerSource {
     OwnerSource::backend(
@@ -1599,6 +1642,7 @@ struct ControllableFakeBackend {
     reject_cancel: StdMutex<Option<tokio::sync::oneshot::Sender<bleng_core::CommandId>>>,
     disposal_error: StdMutex<Option<BackendError>>,
     residual_resources: StdMutex<Vec<(String, u64)>>,
+    dispose_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl ControllableFakeBackend {
@@ -1623,7 +1667,13 @@ impl ControllableFakeBackend {
             reject_cancel: StdMutex::new(None),
             disposal_error: StdMutex::new(None),
             residual_resources: StdMutex::new(Vec::new()),
+            dispose_calls: Default::default(),
         })
+    }
+
+    fn dispose_count(&self) -> usize {
+        self.dispose_calls
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn hold_next_disconnect(
@@ -1862,6 +1912,8 @@ impl BleBackend for ControllableFakeBackend {
     }
 
     fn dispose(&self) -> Result<(), BackendError> {
+        self.dispose_calls
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         *self.ingress.lock().unwrap() = None;
         self.parked_auto_connects.lock().unwrap().clear();
         *self.parked_scan_start.lock().unwrap() = None;
@@ -2761,7 +2813,7 @@ async fn check_grace_churn(rounds: usize) {
     .unwrap();
     let (tx, _rx) = mpsc::channel(1);
     let (id, lease_id, mut token, _) = daemon.open_lease(&tx).unwrap();
-    let baseline = daemon.tasks.lock().unwrap().len();
+    let baseline = daemon.tasks.lock().unwrap().handles.len();
     for _ in 0..rounds {
         daemon.begin_grace(&id, lease_id, token);
         let (mut current, temporary, next_token, close) = daemon.open_lease(&tx).unwrap();
@@ -2779,7 +2831,7 @@ async fn check_grace_churn(rounds: usize) {
     }
     tokio::task::yield_now().await;
     assert_eq!(
-        daemon.tasks.lock().unwrap().len(),
+        daemon.tasks.lock().unwrap().handles.len(),
         baseline,
         "reattach retained background tasks"
     );
@@ -2821,12 +2873,9 @@ async fn reattach_before_hello_blocks_scan_events_done_and_send_to_lease() {
         lease.hello_completed = true;
         lease.observing = true;
         lease.owner = true;
-        state.scan = Some(ActiveScan {
-            session: scan_session,
-            owner: id.clone(),
-            owner_lease_id: lease_id,
-            owner_label: lease.public_label(),
-        });
+        let (active, _, _, _) =
+            ActiveScan::new(scan_session, id.clone(), lease_id, lease.public_label());
+        state.scan = Some(active);
     }
 
     // Disconnect abruptly into grace, then reattach with a fresh channel BEFORE `send_hello`.
@@ -2959,12 +3008,13 @@ async fn scan_start_lost_race_stops_losing_scan_even_if_dispatch_dropped() {
     // Simulate another lease winning the race and filling `tx` so `send_frame(Busy).await` blocks.
     {
         let mut state = daemon.lock_state();
-        state.scan = Some(ActiveScan {
-            session: ScanSessionId { value: 999 },
-            owner: "other".to_owned(),
-            owner_lease_id: 999,
-            owner_label: "lease-999".to_owned(),
-        });
+        let (active, _, _, _) = ActiveScan::new(
+            ScanSessionId { value: 999 },
+            "other".to_owned(),
+            999,
+            "lease-999".to_owned(),
+        );
+        state.scan = Some(active);
     }
     tx.try_send(ServerFrame::Bye).expect("fill tx queue");
 
@@ -3200,4 +3250,146 @@ async fn dropping_scan_start_after_backend_completion_still_reaps_physical_scan(
     }
 
     daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn dropped_serve_once_shuts_down_bleng_and_breaks_daemon_cycle() {
+    let socket = socket_path("drop-serve-once");
+    let backend = ControllableFakeBackend::new();
+    let task = tokio::spawn({
+        let backend = Arc::clone(&backend) as Arc<dyn BleBackend>;
+        let socket = socket.clone();
+        async move {
+            serve_once_with_options(
+                OwnerSource::backend(backend, "fake"),
+                &socket,
+                ServeOptions {
+                    grace: Duration::from_millis(200),
+                    queue_capacity: 16,
+                    verbose: false,
+                },
+            )
+            .await
+        }
+    });
+    wait_for_socket(&socket).await;
+
+    // Aborting the server task must run `DaemonDropGuard` and dispose the backend instead of
+    // leaking an `Arc<Daemon>` reference cycle.
+    task.abort();
+    let _ = task.await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while backend.dispose_count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "dropping serve_once_with_options did not dispose backend"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(backend.dispose_count(), 1);
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn reattaching_grace_lease_at_capacity_does_not_evict_itself() {
+    let socket = socket_path("reattach-at-cap");
+    let server = spawn_server(
+        &socket,
+        ServeOptions {
+            grace: Duration::from_secs(30),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await;
+    wait_for_socket(&socket).await;
+
+    // Open `first` with a live connection, then drop it into grace so it is the oldest grace
+    // lease in the table (the exact eviction victim if connect allocated a temp lease pre-Hello).
+    let mut first = Conn::open(&socket).await;
+    let first_id = hello_client_id(&first.hello(None).await);
+    first
+        .send(&ClientRequest::Connect {
+            request_id: None,
+            peripheral: "1".to_owned(),
+            auto_connect: false,
+            timeout_ms: None,
+        })
+        .await;
+    let first_conn = match first.recv().await {
+        ServerFrame::Connected { connection, .. } => connection,
+        other => panic!("expected connected, got {other:?}"),
+    };
+    drop(first);
+
+    // Fill the remaining `MAX_TOTAL_LEASES - 1` slots with grace leases (dropping each carrier
+    // immediately so we stay well within `MAX_CONCURRENT_SESSIONS`).
+    for _ in 1..MAX_TOTAL_LEASES {
+        let mut c = Conn::open(&socket).await;
+        let _ = hello_client_id(&c.hello(None).await);
+        drop(c);
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    // Reattaching `first_id` at `MAX_TOTAL_LEASES` capacity must reuse its grace slot in-place
+    // rather than allocating a temp lease on connect and evicting `first_id` before `Hello`.
+    let mut rejoined = Conn::open(&socket).await;
+    match rejoined.hello(Some(&first_id)).await {
+        ServerFrame::Hello {
+            client_id,
+            connections,
+            ..
+        } => {
+            assert_eq!(client_id, first_id);
+            assert_eq!(
+                connections,
+                vec![first_conn],
+                "grace lease must be reattached with its connection, not self-evicted"
+            );
+        }
+        other => panic!("expected reattached Hello, got {other:?}"),
+    }
+
+    drop(rejoined);
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn spawn_tracked_after_abort_refuses_new_tasks_and_allows_backend_disposal() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    daemon.begin_shutdown();
+    daemon.abort_tracked_tasks();
+
+    // After `abort_tracked_tasks()` marks `TrackedTasks::closed = true`, any late `spawn_tracked`
+    // carrying `Arc<Daemon>` must drop its future immediately instead of resurrecting a reference
+    // cycle that prevents `Bleng::drop` and backend disposal.
+    let late = Arc::clone(&daemon);
+    daemon.spawn_tracked(async move {
+        let _pin = late;
+        std::future::pending::<()>().await;
+    });
+    drop(daemon);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while backend.dispose_count() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "late spawn_tracked leaked Arc<Daemon> and prevented backend disposal"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(backend.dispose_count(), 1);
 }

@@ -18,5 +18,6 @@ work-report:
     python -m tools.clean_work report
 
 # Clean stale `.work/` runs (pass `--include-orphans`, `--include-cargo-target`, `--keep-runs N`).
+[positional-arguments]
 work-clean *args:
-    python -m tools.clean_work apply {{ args }}
+    python -m tools.clean_work apply "$@"

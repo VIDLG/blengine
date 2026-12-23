@@ -11,8 +11,37 @@
 //! cannot unwind a Rust panic. Every body therefore runs inside [`Delegate::guarded`], which
 //! contains the panic, logs it, and fails closed through `shared::fail_closed_after_panic`.
 
+use std::cell::Cell;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
+
+thread_local! {
+    static IN_DELEGATE_QUEUE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+pub(crate) fn in_delegate_queue_for(controller: &Arc<Controller>) -> bool {
+    let target = Arc::as_ptr(controller) as usize;
+    IN_DELEGATE_QUEUE.with(|current| current.get() == Some(target))
+}
+
+pub(crate) struct DelegateQueueGuard(Option<usize>);
+
+impl DelegateQueueGuard {
+    pub(crate) fn enter_ptr(controller_ptr: *const Controller) -> Self {
+        let prev = IN_DELEGATE_QUEUE.with(|slot| slot.replace(Some(controller_ptr as usize)));
+        Self(prev)
+    }
+
+    pub(crate) fn enter(controller: &Arc<Controller>) -> Self {
+        Self::enter_ptr(Arc::as_ptr(controller))
+    }
+}
+
+impl Drop for DelegateQueueGuard {
+    fn drop(&mut self) {
+        IN_DELEGATE_QUEUE.with(|slot| slot.set(self.0));
+    }
+}
 
 use bleng_core::{AdvertisementObservation, BleEvent, ConnectionId, PeripheralId};
 use objc2::rc::Retained;
@@ -534,6 +563,7 @@ impl Delegate {
         peripheral: Option<&CBPeripheral>,
         body: impl FnOnce(),
     ) {
+        let _queue_guard = DelegateQueueGuard::enter_ptr(self.ivars().as_ptr());
         let Err(payload) = panic::catch_unwind(AssertUnwindSafe(body)) else {
             return;
         };

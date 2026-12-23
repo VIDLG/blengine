@@ -37,6 +37,7 @@ resolves with the clean value/event (or rejects with `BlengOperationError`).
 - [Companion presence](#companion-presence)
 - [GATT](#gatt)
 - [MTU](#mtu)
+- [Connection PHY](#connection-phy)
 - [Connection priority](#connection-priority)
 - [Bonding](#bonding)
 - [GATT cache refresh](#gatt-cache-refresh)

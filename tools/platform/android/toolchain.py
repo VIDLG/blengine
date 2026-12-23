@@ -156,7 +156,12 @@ def android_executable() -> Path:
     return Path(executable).resolve()
 
 
-def _run_output(command: list[str], *, timeout: float = 30) -> tuple[int, str]:
+def _run_output(
+    command: list[str],
+    *,
+    timeout: float = 30,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str]:
     # Android CLI may leave a metrics uploader holding inherited stdout/stderr.
     # Regular files let us wait for the probe itself, not those background pipes.
     with (
@@ -169,6 +174,7 @@ def _run_output(command: list[str], *, timeout: float = 30) -> tuple[int, str]:
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=stderr,
+                env=env,
                 check=False,
                 timeout=timeout,
             )
@@ -319,19 +325,9 @@ def _avd_names(environment: dict[str, str]) -> set[str]:
 
 
 def _run_output_with_environment(
-    command: list[str], environment: dict[str, str]
+    command: list[str], environment: dict[str, str], *, timeout: float = 30
 ) -> tuple[int, str]:
-    result = subprocess.run(
-        command,
-        env=environment,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    output = "\n".join(
-        part.strip() for part in (result.stdout, result.stderr) if part.strip()
-    )
-    return result.returncode, output
+    return _run_output(command, timeout=timeout, env=environment)
 
 
 def create_avd() -> None:

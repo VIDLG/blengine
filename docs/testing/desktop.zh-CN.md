@@ -39,7 +39,7 @@ flowchart LR
 
 ## 2. 共享 Dashboard 与浏览器 E2E 门禁
 
-守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v11。v10 可能忽略 `requestId`，误取消其他连接。
+守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v12。旧版本可能忽略 `requestId` 或缺少 PHY 命令并误取消其他连接。
 混用版本必须在 `hello` 握手时失败，不允许降级。公共 BLE ABI 不变。重连期间在套接字打开前点击连接，
 应既不发送请求，也不在 `hello` 后留下挂起的连接尝试。
 
@@ -73,7 +73,7 @@ Dashboard 在 WebSocket 和 Tauri 上都独立跟踪每次尝试。`cancelResult
 | 命令 | 验证的契约边界 |
 |---|---|
 | `tauri::assets-stale` / `tauri::icon-check` / `tauri::bundle-check` | 核验两套前端资源（`frontends/dashboard` 与 `examples/tauri-quickstart/ui`）内容新鲜度、确定性窗口图标（`.png`/`.icns`），以及两个应用的 13 项打包不变量（Bundle ID、版本号、蓝牙权限文案、非空 `frontendDist`、无内联脚本 CSP）。 |
-| `tauri::plugin-check` / `plugin-test` / `plugin-lint` | 同时编译生产形态（无 `dev-fake-backend`）与开发测试形态的 `tauri-plugin-bleng`，在 `tauri::test::MockRuntime` 下覆盖全部 41 条命令与 ACL 权限集。 |
+| `tauri::plugin-check` / `plugin-test` / `plugin-lint` | 同时编译生产形态（无 `dev-fake-backend`）与开发测试形态的 `tauri-plugin-bleng`，在 `tauri::test::MockRuntime` 下覆盖全部 47 条命令与 ACL 权限集。 |
 | `tauri::workbench-test` / `window-verify` / `quickstart-window-verify` | 验证单 Owner 初始化/关闭互斥契约，并扫描编译产物断言静态前端资源已通过 `custom-protocol` 真实嵌入二进制。 |
 | `tauri::mobile-check <target>` / `quickstart-mobile-check <target>` | 对插件、工作台与快速开始执行 `aarch64-apple-ios` 和 `aarch64-linux-android` 交叉编译检查。 |
 | `tauri::scene <name>` / `tauri::scenes` | 在真实 macOS 窗口中基于 `fake` 后端自动执行单条或全部 **20 条声明式场景**（`scan`、`scan-filter`、`cancel-connect`、`connect-failure`、`gatt`、`io`、`io-hex`、`notify`、`descriptor`、`link-facts`、`bonds`、`devices-query`、`devices-kinds`、`adopt`、`adopt-platform`、`auto-connect`、`disconnect`、`passive-disconnect`、`recovery`、`recovery-ten`），输出 `.work/desktop-scenes/<name>.json` 回执。 |
@@ -97,7 +97,7 @@ Dashboard 在 WebSocket 和 Tauri 上都独立跟踪每次尝试。`cancelResult
 
 轻量桌面冒烟将计划、宿主日志与回执保存在 `.work/desktop-radio/native-basic-<uuid>/`；缺失 CLI 或 manifest 摘要校验参数会在打开传输通道前直接失败。
 
-Tauri 在物理 Android 手机与签名 iPhone 上的 18 场景射频序列（`tauri::{android,ios}-managed-sequence`）请参见 [移动端 3×2 进程内射频场景链路](mobile-scene-lanes.zh-CN.md)。
+Tauri 在物理 Android 手机与签名 iPhone 上的 18 场景射频序列（`just rf::sequence tauri {android,ios}`）请参见 [移动端 3×2 进程内射频场景链路](mobile-scene-lanes.zh-CN.md)。
 
 ## macOS 蓝牙 TCC 权限归属规则
 

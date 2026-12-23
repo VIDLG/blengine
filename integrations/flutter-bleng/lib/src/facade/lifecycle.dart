@@ -1,7 +1,14 @@
+import 'dart:math';
+
 import 'package:flutter/services.dart';
 
 import '../generated/bleng_core.dart' as core;
 import 'errors.dart';
+
+// Unique per Dart isolate lifetime: preserved across Hot Reload, regenerated on Hot Restart so
+// native `BlengFlutterPlugin` can synchronously retire stale tokens left by a restarted isolate.
+final String _dartIsolateSessionId =
+    '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 31)}';
 
 /// Platform lifecycle hook for native bootstrap and process-level owner retention.
 ///
@@ -34,7 +41,10 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
   @override
   Future<void> ensureReady() async {
     try {
-      final ready = await _channel.invokeMethod<bool>('ensureReady');
+      final ready = await _channel.invokeMethod<bool>(
+        'ensureReady',
+        <String, Object?>{'isolateSession': _dartIsolateSessionId},
+      );
       if (ready != true) {
         throw const BlengOperationException(
           BlengFailureInfo(
@@ -70,7 +80,10 @@ class MethodChannelBlengLifecycleBridge implements BlengLifecycleBridge {
     try {
       final held = await _channel.invokeMethod<bool>(
         'hold',
-        <String, Object?>{'ownerId': ownerId.toString()},
+        <String, Object?>{
+          'ownerId': ownerId.toString(),
+          'isolateSession': _dartIsolateSessionId,
+        },
       );
       if (held != true) {
         throw const BlengOperationException(

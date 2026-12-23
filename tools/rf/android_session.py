@@ -260,7 +260,6 @@ def open_android_session(
             phone_guard=phone.require_owner,
             use_root=use_root,
         )
-        permission_scope.prep()
         candidate = AndroidCandidateOwner(
             apk=frozen,
             expected_sha256=apk_sha256,
@@ -278,7 +277,9 @@ def open_android_session(
             use_root=False,
             driver_runs_in_app_process=True,
         )
-        candidate.install_and_launch()
+        # Grant Bluetooth permissions after installing the APK (works on fresh phones
+        # where the package was not yet installed) and before cold-launching the activity.
+        candidate.install_and_launch(before_launch=permission_scope.prep)
     except BaseException as exc:
         for failure in _finish_phone(
             phone,

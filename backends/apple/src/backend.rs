@@ -49,6 +49,7 @@ pub struct AppleBackend {
     shared: Arc<Shared>,
     controller: Arc<Controller>,
     timers: TimerService,
+    dispose_gate: Mutex<()>,
 }
 
 pub(crate) struct Controller {
@@ -94,10 +95,27 @@ impl AppleBackend {
             shared,
             controller,
             timers,
+            dispose_gate: Mutex::new(()),
         })
     }
 
     fn dispose_inner(&self) -> Result<(), BackendError> {
+        // Serialize concurrent `dispose()` / `Drop` callers so no caller returns `Ok(())`
+        // (and attempts to acquire the process lease again) before timers, ObjC objects, and the
+        // serial CoreBluetooth delegate queue have completely drained. When re-entered from this
+        // backend's own delegate queue or watchdog thread while another thread holds `dispose_gate`
+        // to join/drain us, bail via `try_lock` to avoid an AB-BA self-deadlock.
+        let reentrant_worker = crate::delegate::in_delegate_queue_for(&self.controller)
+            || self.timers.is_current_thread();
+        let _dispose_gate = if reentrant_worker {
+            match self.dispose_gate.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            }
+        } else {
+            self.dispose_gate.lock().unwrap_or_else(|e| e.into_inner())
+        };
         // The native teardown is sent inside the same lock section that retires the state, like
         // every other CoreBluetooth message (see the crate's threading rule): a delegate callback
         // queued behind it observes `disposed` and an empty state, never a half-torn one. The
@@ -120,13 +138,15 @@ impl AppleBackend {
                 let manager = manager.as_ref();
                 if unsafe { manager.state() } == objc2_core_bluetooth::CBManagerState::PoweredOn {
                     unsafe { manager.stopScan() };
-                }
-                for connection in &connections {
-                    if let Some(peripheral) = peripherals
-                        .iter()
-                        .find(|entry| entry.id == connection.peripheral_id)
-                    {
-                        unsafe { manager.cancelPeripheralConnection(peripheral.native.as_ref()) };
+                    for connection in &connections {
+                        if let Some(peripheral) = peripherals
+                            .iter()
+                            .find(|entry| entry.id == connection.peripheral_id)
+                        {
+                            unsafe {
+                                manager.cancelPeripheralConnection(peripheral.native.as_ref())
+                            };
+                        }
                     }
                 }
                 unsafe { manager.setDelegate(None) };
@@ -136,17 +156,24 @@ impl AppleBackend {
             }
             Some((manager, state.delegate.take(), connections, peripherals))
         }) else {
-            // Another caller already claimed disposal; do not release the process lease early.
             return Ok(());
         };
         // Never join the watchdog thread under the lock: an expiry may be waiting for it.
         self.timers.shutdown();
         drop(retired);
-        self.controller
+        // Wait for any in-flight `initialize()` or `replace_if_needed()` holding `lease_guard`,
+        // extract the process lease locally, and keep it held until the serial CoreBluetooth
+        // delegate queue has drained every callback queued before `setDelegate(None)`.
+        let lease = self
+            .controller
             .lease
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        if !crate::delegate::in_delegate_queue_for(&self.controller) {
+            self.controller.queue.0.exec_sync(|| {});
+        }
+        drop(lease);
         Ok(())
     }
 }
@@ -340,6 +367,7 @@ impl Controller {
             let Some(controller) = weak.upgrade() else {
                 return;
             };
+            let _queue_guard = crate::delegate::DelegateQueueGuard::enter(&controller);
             let weak_worker = Arc::downgrade(&controller);
             let run = move || {
                 let Some(controller) = weak_worker.upgrade() else {
@@ -439,6 +467,10 @@ impl Controller {
                 let code = unsafe { restored_manager.state() };
                 let auth = unsafe { CBManager::authorization_class() };
                 state.manager = Some(NativeRetained(restored_manager));
+                // We kept the old manager rather than installing a replacement, so restore
+                // `Recovery::Queued` before folding its state: leaving `Recovery::AwaitingState`
+                // would suppress `was_known` and `recovering` checks on rollback.
+                state.recovery = Recovery::Queued;
                 drop(lease.take());
                 crate::connection::handle_adapter_state_change(state, code, auth, events)
             });
@@ -511,11 +543,13 @@ impl Controller {
         impl Drop for InitGuard<'_> {
             fn drop(&mut self) {
                 if self.active {
-                    self.shared.act(|state, _events| {
+                    let old_delegate = self.shared.act(|state, _events| {
                         state.initializing = false;
                         state.init_command = None;
                         state.deferred_init_state = None;
+                        state.delegate.take()
                     });
+                    drop(old_delegate);
                 }
             }
         }
@@ -929,6 +963,36 @@ impl AppleBackend {
                 None,
                 "the connection was retired during CoreBluetooth GATT activity",
             );
+            let powered_on = unsafe { manager.as_ref().state() }
+                == objc2_core_bluetooth::CBManagerState::PoweredOn;
+            if !powered_on {
+                // CoreBluetooth rejects `cancelPeripheralConnection:` when the manager is not
+                // powered on. Retire the link locally and quarantine the peer until a native
+                // terminal or manager replacement clears it, instead of arming a 30s watchdog.
+                unsafe { peripheral.as_ref().setDelegate(None) };
+                if let Some(mut connection) = state.quarantine_connection(command.connection_id) {
+                    if pending_connect && let Some(connect_cmd) = connection.connect_command {
+                        events.push(command_completed(
+                            connect_cmd,
+                            Some(mapper::cancelled_error(
+                                "the pending CoreBluetooth connect was cancelled by disconnect",
+                            )),
+                        ));
+                    }
+                    connection.retire_discovery(timers.as_ref(), &retirement, events);
+                    connection.retire_io(timers.as_ref(), &retirement, &retirement, events);
+                    connection.subscriptions.clear();
+                }
+                events.push(BleEvent::ConnectionStateChanged {
+                    command_id: Some(command.command_id),
+                    connection_id: command.connection_id,
+                    result: ConnectionStateResult::Ok {
+                        state: ConnectionState::Disconnected,
+                    },
+                });
+                events.push(command_completed(command.command_id, None));
+                return Ok(());
+            }
             if let Some(connection) = state.connection_mut(command.connection_id) {
                 connection.phase = ConnectionPhase::Disconnecting {
                     command: command.command_id,

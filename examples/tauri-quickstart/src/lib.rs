@@ -80,12 +80,17 @@ pub fn run(backend: Option<BackendChoice>) {
 
     app.run(|app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
-            // Releasing the owner is a contract, not best-effort: the snapshot proves the
-            // native resources reached zero, and a failure must be visible instead of
-            // swallowed by a closed window.
-            match tauri::async_runtime::block_on(tauri_plugin_bleng::shutdown(app)) {
-                Ok(snapshot) => tracing::info!("resources at exit: {snapshot:?}"),
-                Err(error) => tracing::error!("the owner did not retire cleanly: {error}"),
+            // Releasing the owner is a contract, not best-effort: bound the wait so a stalled
+            // native teardown cannot hang the main thread past the plugin's own exit budget.
+            let handle = app.clone();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            tauri::async_runtime::spawn(async move {
+                let _ = tx.send(tauri_plugin_bleng::shutdown(&handle).await);
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(Ok(snapshot)) => tracing::info!("resources at exit: {snapshot:?}"),
+                Ok(Err(error)) => tracing::error!("the owner did not retire cleanly: {error}"),
+                Err(_) => tracing::error!("the owner did not retire within 10s at exit"),
             }
         }
     });

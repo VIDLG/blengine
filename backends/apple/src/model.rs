@@ -652,6 +652,7 @@ impl State {
         // Forget both directions, not the monotonic counter. A newly retrieved CBPeripheral
         // with the same UUID must not become reachable via a pre-reset handle.
         self.restored.clear();
+        self.restored_scan = false;
         self.identities.clear();
         self.peripherals
             .drain()

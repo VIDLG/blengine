@@ -68,17 +68,16 @@ def _seal_scene(
         "protocol": "nrfix-gatt-v1",
         "scene": scene.name,
         "run_id": run_id,
+        "advertising_event": {"event": "advertising"},
         "closing_inspection": _idle() if closing is None else closing,
     }
     if host_actions is not None:
         fixture_document["host_actions"] = host_actions
-    elif peer_hold is not None:
-        resolution = (
-            "hold-release" if peer_hold.get("decision") == "commit" else "hold-reject"
-        )
+    else:
         fixture_document["host_actions"] = [
-            {"action": "hold-arm", "seq": 1},
-            {"action": resolution, "seq": 1},
+            {"action": phase.host}
+            for phase in driver.phases_for(scene)
+            if phase.host is not None
         ]
     bundle = evidence.publish_scene_bundle(
         scene_dir,
@@ -133,12 +132,14 @@ class MobileEvidenceChainTests(unittest.TestCase):
             self.root,
             scene_name="write-reject",
             peer_hold={
+                "seq": 1,
                 "operation": "write",
                 "role": "read-write",
                 "decision": "reject",
                 "held": {"event": "fault-held", "seq": 1},
                 "terminal": {
                     "event": "fault-completed",
+                    "seq": 1,
                     "outcome": 2,
                     "att_code": 14,
                 },
@@ -153,11 +154,17 @@ class MobileEvidenceChainTests(unittest.TestCase):
             bad_root,
             scene_name="write-reject",
             peer_hold={
+                "seq": 1,
                 "operation": "write",
                 "role": "read-write",
                 "decision": "reject",
                 "held": {"event": "fault-held", "seq": 1},
-                "terminal": {"event": "fault-completed", "outcome": 1, "att_code": 0},
+                "terminal": {
+                    "event": "fault-completed",
+                    "seq": 1,
+                    "outcome": 1,
+                    "att_code": 0,
+                },
             },
         )
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "outcome mismatch"):
@@ -168,12 +175,14 @@ class MobileEvidenceChainTests(unittest.TestCase):
             wrong_op_root,
             scene_name="ccc-disable-reject",
             peer_hold={
+                "seq": 1,
                 "operation": "write",
                 "role": "read-write",
                 "decision": "reject",
                 "held": {"event": "fault-held", "seq": 1},
                 "terminal": {
                     "event": "fault-completed",
+                    "seq": 1,
                     "outcome": 2,
                     "att_code": 14,
                 },
@@ -182,6 +191,29 @@ class MobileEvidenceChainTests(unittest.TestCase):
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "operation mismatch"):
             evidence.verify_scene_bundle(wrong_op_dir)
 
+        bad_seq_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        bad_seq_dir, _ = _seal_scene(
+            bad_seq_root,
+            scene_name="write-reject",
+            peer_hold={
+                "seq": 1,
+                "operation": "write",
+                "role": "read-write",
+                "decision": "reject",
+                "held": {"event": "fault-held", "seq": 1},
+                "terminal": {
+                    "event": "fault-completed",
+                    "seq": 2,
+                    "outcome": 2,
+                    "att_code": 14,
+                },
+            },
+        )
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "mismatched fault-completed"
+        ):
+            evidence.verify_scene_bundle(bad_seq_dir)
+
         missing_actions_root = Path(
             self.enterContext(tempfile.TemporaryDirectory())
         ).resolve()
@@ -189,12 +221,14 @@ class MobileEvidenceChainTests(unittest.TestCase):
             missing_actions_root,
             scene_name="write-reject",
             peer_hold={
+                "seq": 1,
                 "operation": "write",
                 "role": "read-write",
                 "decision": "reject",
                 "held": {"event": "fault-held", "seq": 1},
                 "terminal": {
                     "event": "fault-completed",
+                    "seq": 1,
                     "outcome": 2,
                     "att_code": 14,
                 },
@@ -210,9 +244,23 @@ class MobileEvidenceChainTests(unittest.TestCase):
         b_doc["artifacts"]["fixture"]["sha256"] = sha256_file(fx_path)
         b_path.write_text(json.dumps(b_doc), encoding="utf-8")
         with self.assertRaisesRegex(
-            evidence.ScanEvidenceError, "missing or invalid host_actions"
+            evidence.ScanEvidenceError, "fixture host_actions mismatch"
         ):
             evidence.verify_scene_bundle(missing_dir)
+
+        # Non-fault host-coordinated scenes also enforce exact ordered host_actions.
+        non_fault_root = Path(
+            self.enterContext(tempfile.TemporaryDirectory())
+        ).resolve()
+        non_fault_dir, _ = _seal_scene(
+            non_fault_root,
+            scene_name="notification",
+            host_actions=[],
+        )
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "fixture host_actions mismatch"
+        ):
+            evidence.verify_scene_bundle(non_fault_dir)
 
     def test_batched_session_verifies_children_and_rejects_drift_or_duplicates(
         self,
@@ -444,6 +492,125 @@ class MobileEvidenceChainTests(unittest.TestCase):
             )
             with self.assertRaises(evidence.ScanEvidenceError):
                 evidence.verify_session_bundle(sel_root)
+
+        # 6. Fault seq accepts int 1 and rejects bool/float (True == 1 / 1.0 == 1) in held/terminal events.
+        def _seal_write_reject(held_seq: object, terminal_seq: object) -> Path:
+            fault_root = Path(
+                self.enterContext(tempfile.TemporaryDirectory())
+            ).resolve()
+            f_dir, _ = _seal_scene(fault_root, scene_name="write-reject")
+            rec_path = f_dir / "driver" / "record.json"
+            rec_doc = json.loads(rec_path.read_text(encoding="utf-8"))
+            rec_doc["peer_hold"] = {
+                "operation": "write",
+                "role": "read-write",
+                "decision": "reject",
+                "seq": 1,
+                "held": {"event": "fault-held", "seq": held_seq},
+                "terminal": {
+                    "event": "fault-completed",
+                    "seq": terminal_seq,
+                    "outcome": evidence.FAULT_OUTCOME_CODE["reject"],
+                    "att_code": evidence.REJECT_ATT_RESULT,
+                },
+            }
+            rec_path.write_text(json.dumps(rec_doc), encoding="utf-8")
+            bundle_path = f_dir / "bundle.json"
+            b_doc = json.loads(bundle_path.read_text(encoding="utf-8"))
+            b_doc["artifacts"]["driver_record"]["sha256"] = sha256_file(rec_path)
+            bundle_path.write_text(json.dumps(b_doc), encoding="utf-8")
+            return f_dir
+
+        self.assertEqual(
+            evidence.verify_scene_bundle(_seal_write_reject(1, 1))["scene"],
+            "write-reject",
+        )
+        for bad_seq in (True, 1.0):
+            with self.assertRaisesRegex(evidence.ScanEvidenceError, "fault-held"):
+                evidence.verify_scene_bundle(_seal_write_reject(bad_seq, 1))
+            with self.assertRaisesRegex(evidence.ScanEvidenceError, "fault-completed"):
+                evidence.verify_scene_bundle(_seal_write_reject(1, bad_seq))
+
+        # 7. phone_release extra key or raw identifier keys fail closed; dangling session.json fails closed.
+        leak_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        l_dir, l_bundle = _seal_scene(leak_root, scene_name="scan")
+        evidence.publish_session_bundle(
+            leak_root,
+            session_id=SESSION_ID,
+            surface="rn",
+            platform="ios",
+            app_id="dev.blengine.test",
+            app_sha256=APP_SHA,
+            device_sha256=evidence.device_digest("TEST-PHONE-1"),
+            order=["scan"],
+            selection={"only": None, "scene": "scan", "tier": None},
+            preflight_inspection=_idle(),
+            postflight_inspection=_idle(),
+            children=[
+                {
+                    "scene": "scan",
+                    "run_id": l_bundle["run_id"],
+                    "path": l_dir.name,
+                    "bundle_sha256": sha256_file(l_dir / "bundle.json"),
+                    "verdict": "passed",
+                }
+            ],
+            phone_release={
+                "scope": evidence.IOS_SESSION_SCOPE,
+                "session_id": SESSION_ID,
+                "status": "released",
+                "cleanup_errors": [],
+            },
+        )
+        sess_path = leak_root / "session.json"
+        sess_doc = json.loads(sess_path.read_text(encoding="utf-8"))
+        sess_doc["phone_release"]["extra"] = "unexpected"
+        sess_path.write_text(json.dumps(sess_doc), encoding="utf-8")
+        with self.assertRaises(evidence.ScanEvidenceError):
+            evidence.verify_session_bundle(leak_root)
+
+        sess_doc["phone_release"].pop("extra")
+        sess_doc["serial"] = "RAW-JLINK-123"
+        sess_path.write_text(json.dumps(sess_doc), encoding="utf-8")
+        with self.assertRaises(evidence.ScanEvidenceError):
+            evidence.verify_session_bundle(leak_root)
+
+        # Dangling session.json symlink alongside a valid bundle.json must fail closed in verify_path.
+        (l_dir / "session.json").symlink_to(l_dir / "does-not-exist.json")
+        with self.assertRaises(evidence.ScanEvidenceError):
+            evidence.verify_path(l_dir)
+
+    def test_freeze_app_verifies_source_fingerprint_before_copytree(self) -> None:
+        import plistlib
+        import time
+
+        from tools.rf import ios_runner
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        src = root / "Host.app"
+        src.mkdir()
+        (src / "Info.plist").write_bytes(
+            plistlib.dumps(
+                {
+                    "CFBundleIdentifier": "dev.blengine.test",
+                    "CFBundleExecutable": "Host",
+                }
+            )
+        )
+        dst = root / "frozen.app"
+        with (
+            patch.object(ios_runner.shutil, "copytree") as copytree,
+            self.assertRaisesRegex(RuntimeError, "reviewed fingerprint"),
+        ):
+            ios_runner._freeze_app(src, dst, "0" * 64, time.monotonic() + 60)
+        copytree.assert_not_called()
+
+        # app_identity refuses symlinked Info.plist via evidence_io.read_small.
+        link_app = root / "Link.app"
+        link_app.mkdir()
+        (link_app / "Info.plist").symlink_to(src / "Info.plist")
+        with self.assertRaises(ValueError):
+            ios_runner.app_identity(link_app)
 
 
 if __name__ == "__main__":

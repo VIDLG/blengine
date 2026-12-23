@@ -4,6 +4,7 @@
 
 #include "bleng_ffi_anchor.h"
 
+extern void bleng_central_finalize_owner(void);
 extern void bleng_central_retain(void);
 extern void bleng_central_retire(void);
 extern void ffi_bleng_core_rust_future_cancel_f32(void);
@@ -354,6 +355,7 @@ extern void uniffi_bleng_ffi_fn_method_centralwrite_cancel(void);
 extern void uniffi_bleng_ffi_fn_method_centralwrite_wait(void);
 
 __attribute__((used)) static const void * const kBlengFfiSymbols[] = {
+    (const void *)&bleng_central_finalize_owner,
     (const void *)&bleng_central_retain,
     (const void *)&bleng_central_retire,
     (const void *)&ffi_bleng_core_rust_future_cancel_f32,

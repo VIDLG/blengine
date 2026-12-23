@@ -83,10 +83,13 @@ public final class BlengSeam {
         }
     }
 
-    /** Pending programmatic pairing PINs and monotonic high-water bond tokens per peer MAC. */
+    /** Pending programmatic pairing PINs and bounded monotonic bond tokens per peer MAC. */
     private static final Object BOND_PIN_LOCK = new Object();
+    private static final int MAX_BOND_TOKEN_ENTRIES = 256;
     private static final Map<String, PendingPin> pendingPins = new HashMap<>();
-    private static final Map<String, Long> latestBondTokens = new HashMap<>();
+    private static final java.util.LinkedHashMap<String, Long> latestBondTokens =
+            new java.util.LinkedHashMap<>(32, 0.75f, true);
+    private static long evictedBondTokenWatermark = 0L;
 
     private static final Object ADAPTER_LOCK = new Object();
     private static BroadcastReceiver adapterReceiver;
@@ -290,14 +293,27 @@ public final class BlengSeam {
         synchronized (SCAN_LOCK) {
             scanner = started;
             callback = forwarding;
-            try {
-                started.startScan(filters.isEmpty() ? null : filters, settings.build(), forwarding);
-            } catch (RuntimeException error) {
+        }
+        try {
+            started.startScan(filters.isEmpty() ? null : filters, settings.build(), forwarding);
+        } catch (RuntimeException error) {
+            synchronized (SCAN_LOCK) {
                 if (callback == forwarding) {
                     scanner = null;
                     callback = null;
                 }
-                throw error;
+            }
+            throw error;
+        }
+        boolean superseded;
+        synchronized (SCAN_LOCK) {
+            superseded = callback != forwarding;
+        }
+        if (superseded) {
+            try {
+                started.stopScan(forwarding);
+            } catch (IllegalStateException | SecurityException error) {
+                Log.w(TAG, "startScan superseded stopScan: " + error);
             }
         }
     }
@@ -325,16 +341,51 @@ public final class BlengSeam {
         }
     }
 
+    /** Stops whatever active framework scan callback is registered during backend disposal. */
+    public static void stopAnyScan() {
+        BluetoothLeScanner stopped;
+        ScanCallback forwarding;
+        synchronized (SCAN_LOCK) {
+            stopped = scanner;
+            forwarding = callback;
+            scanner = null;
+            callback = null;
+        }
+        if (stopped == null || forwarding == null) {
+            return;
+        }
+        try {
+            stopped.stopScan(forwarding);
+        } catch (IllegalStateException | SecurityException error) {
+            Log.w(TAG, "stopAnyScan: " + error);
+        }
+    }
+
     private static byte[] advertisementBytes(ScanResult result) {
         BluetoothDevice device = result.getDevice();
+        if (device == null) {
+            return null;
+        }
+        String rawAddress = device.getAddress();
+        if (rawAddress == null) {
+            return null;
+        }
         ScanRecord record = result.getScanRecord();
-        byte[] address = device.getAddress().getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] address = rawAddress.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         byte[] name =
                 record == null || record.getDeviceName() == null
                         ? null
                         : record.getDeviceName()
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        List<ParcelUuid> services = record == null ? null : record.getServiceUuids();
+        List<ParcelUuid> rawServices = record == null ? null : record.getServiceUuids();
+        List<java.util.UUID> services = new ArrayList<>();
+        if (rawServices != null) {
+            for (ParcelUuid service : rawServices) {
+                if (service != null && service.getUuid() != null) {
+                    services.add(service.getUuid());
+                }
+            }
+        }
         byte[] manufacturer = manufacturerEntries(record);
         byte[] serviceData = serviceDataEntries(record);
         final int flags =
@@ -352,11 +403,9 @@ public final class BlengSeam {
             }
             out.writeShort(result.getRssi());
             out.writeByte(flags);
-            out.writeShort(services == null ? 0 : services.size());
-            if (services != null) {
-                for (ParcelUuid service : services) {
-                    writeUuid(out, service.getUuid());
-                }
+            out.writeShort(services.size());
+            for (java.util.UUID service : services) {
+                writeUuid(out, service);
             }
             out.writeShort(manufacturer.length);
             out.write(manufacturer, 0, manufacturer.length);
@@ -369,7 +418,11 @@ public final class BlengSeam {
         if (result == null || result.getDevice() == null) {
             return;
         }
-        nativeScanResult(client, advertisementBytes(result));
+        byte[] encoded = advertisementBytes(result);
+        if (encoded == null) {
+            return;
+        }
+        nativeScanResult(client, encoded);
     }
 
     private static byte[] serviceDataEntries(ScanRecord record) {
@@ -380,7 +433,7 @@ public final class BlengSeam {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         java.nio.charset.Charset ascii = java.nio.charset.StandardCharsets.US_ASCII;
         for (Map.Entry<ParcelUuid, byte[]> entry : entries.entrySet()) {
-            if (entry.getKey() == null) {
+            if (entry.getKey() == null || entry.getKey().getUuid() == null) {
                 continue;
             }
             byte[] text = entry.getKey().getUuid().toString().getBytes(ascii);
@@ -440,7 +493,7 @@ public final class BlengSeam {
 
         @Override
         public void onBatchScanResults(List<ScanResult> results) {
-            if (!isActive()) {
+            if (!isActive() || results == null) {
                 return;
             }
             for (ScanResult result : results) {
@@ -535,6 +588,40 @@ public final class BlengSeam {
         closeGattHandle(gatt);
     }
 
+    /** Tears down every tracked framework GATT handle during backend disposal. */
+    public static void closeAllGatts() {
+        List<Long> keys = new ArrayList<>();
+        keys.addAll(bridges.keySet());
+        keys.addAll(gatts.keySet());
+        for (Long key : keys) {
+            if (key != null) {
+                closeGatt(key);
+            }
+        }
+    }
+
+    /** Waits for any in-flight callback on `bleng-android-gatt-cb` before releasing the lease. */
+    public static void drainGattCallbacks() {
+        Handler handler = gattCallbackHandler;
+        if (handler == null) {
+            return;
+        }
+        if (android.os.Looper.myLooper() == handler.getLooper()) {
+            return;
+        }
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        if (!handler.post(latch::countDown)) {
+            return;
+        }
+        try {
+            if (!latch.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                Log.w(TAG, "drainGattCallbacks timed out waiting for GATT callback handler");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static void closeGattHandle(BluetoothGatt gatt) {
         // Cleanup owns no command. Always attempt close even if disconnect is rejected.
         try {
@@ -595,30 +682,117 @@ public final class BlengSeam {
     public static boolean readCharacteristic(long connection, int instance) {
         BluetoothGatt gatt = gatts.get(connection);
         BluetoothGattCharacteristic characteristic =
-                gatt == null ? null : characteristic(connection, gatt, instance);
+                gatt == null ? null : characteristic(connection, instance);
         return characteristic != null && gatt.readCharacteristic(characteristic);
+    }
+
+    private static boolean runOnGattHandlerSync(java.util.concurrent.Callable<Boolean> task) {
+        Handler handler = gattCallbackHandler();
+        if (android.os.Looper.myLooper() == handler.getLooper()) {
+            try {
+                return Boolean.TRUE.equals(task.call());
+            } catch (RuntimeException error) {
+                throw error;
+            } catch (Exception error) {
+                throw new RuntimeException(error);
+            }
+        }
+        java.util.concurrent.atomic.AtomicBoolean claimed =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicBoolean result =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<RuntimeException> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        Runnable work =
+                () -> {
+                    if (!claimed.compareAndSet(false, true)) {
+                        return;
+                    }
+                    try {
+                        result.set(Boolean.TRUE.equals(task.call()));
+                    } catch (RuntimeException error) {
+                        failure.set(error);
+                    } catch (Exception error) {
+                        failure.set(new RuntimeException(error));
+                    } finally {
+                        latch.countDown();
+                    }
+                };
+        if (!handler.post(work)) {
+            return false;
+        }
+        boolean completed = false;
+        boolean interrupted = false;
+        try {
+            completed = latch.await(2, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            interrupted = true;
+        }
+        if (!completed) {
+            handler.removeCallbacks(work);
+            if (claimed.compareAndSet(false, true)) {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                } else {
+                    Log.w(TAG, "runOnGattHandlerSync timed out before GATT handler started work");
+                }
+                return false;
+            }
+            // Work already entered `task.call()` on `bleng-android-gatt-cb`; await completion
+            // uninterruptibly so Rust sees the true framework result instead of treating an
+            // already-dispatched write as synchronously refused.
+            while (true) {
+                try {
+                    latch.await();
+                    break;
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        RuntimeException thrown = failure.get();
+        if (thrown != null) {
+            throw thrown;
+        }
+        return result.get();
     }
 
     @SuppressWarnings("deprecation") // API < 33 fallback uses setValue + writeCharacteristic(c)
     public static boolean writeCharacteristic(
             long connection, int instance, byte[] value, boolean withoutResponse) {
-        BluetoothGatt gatt = gatts.get(connection);
-        BluetoothGattCharacteristic characteristic =
-                gatt == null ? null : characteristic(connection, gatt, instance);
-        if (characteristic == null) {
-            return false;
-        }
         int writeType =
                 withoutResponse
                         ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                         : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            BluetoothGatt gatt = gatts.get(connection);
+            BluetoothGattCharacteristic characteristic =
+                    gatt == null ? null : characteristic(connection, instance);
+            if (characteristic == null) {
+                return false;
+            }
             return gatt.writeCharacteristic(characteristic, value, writeType)
                     == BluetoothStatusCodes.SUCCESS;
         }
-        characteristic.setWriteType(writeType);
-        characteristic.setValue(value);
-        return gatt.writeCharacteristic(characteristic);
+        // On API < 33, `BluetoothGatt` mutates `characteristic.mValue` inside `onNotify` on
+        // `gattCallbackHandler`. Run legacy `setValue` + `writeCharacteristic` on the same
+        // handler so concurrent notifications and writes cannot race on `mValue`.
+        return runOnGattHandlerSync(
+                () -> {
+                    BluetoothGatt gatt = gatts.get(connection);
+                    BluetoothGattCharacteristic characteristic =
+                            gatt == null ? null : characteristic(connection, instance);
+                    if (characteristic == null) {
+                        return false;
+                    }
+                    characteristic.setWriteType(writeType);
+                    characteristic.setValue(value);
+                    return gatt.writeCharacteristic(characteristic);
+                });
     }
 
     public static boolean readRssi(long connection) {
@@ -652,8 +826,13 @@ public final class BlengSeam {
     public static boolean setCharacteristicNotification(
             long connection, int instance, boolean enable) {
         BluetoothGatt gatt = gatts.get(connection);
+        if (gatt == null) {
+            return false;
+        }
         BluetoothGattCharacteristic characteristic =
-                gatt == null ? null : characteristic(connection, gatt, instance);
+                enable
+                        ? characteristic(connection, instance)
+                        : characteristicForDisable(connection, gatt, instance);
         return characteristic != null && gatt.setCharacteristicNotification(characteristic, enable);
     }
 
@@ -669,27 +848,38 @@ public final class BlengSeam {
     @SuppressWarnings("deprecation") // API < 33 fallback uses setValue + writeDescriptor(d)
     public static boolean writeDescriptor(
             long connection, int instance, int descriptor, byte[] value) {
-        BluetoothGatt gatt = gatts.get(connection);
-        BluetoothGattDescriptor target =
-                gatt == null ? null : descriptor(connection, gatt, instance, descriptor);
-        if (target == null) {
-            return false;
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            BluetoothGatt gatt = gatts.get(connection);
+            BluetoothGattDescriptor target =
+                    gatt == null ? null : descriptor(connection, gatt, instance, descriptor);
+            if (target == null) {
+                return false;
+            }
             return gatt.writeDescriptor(target, value) == BluetoothStatusCodes.SUCCESS;
         }
-        target.setValue(value);
-        return gatt.writeDescriptor(target);
+        return runOnGattHandlerSync(
+                () -> {
+                    BluetoothGatt gatt = gatts.get(connection);
+                    BluetoothGattDescriptor target =
+                            gatt == null
+                                    ? null
+                                    : descriptor(connection, gatt, instance, descriptor);
+                    if (target == null) {
+                        return false;
+                    }
+                    target.setValue(value);
+                    return gatt.writeDescriptor(target);
+                });
     }
 
     private static BluetoothGattDescriptor descriptor(
             long connection, BluetoothGatt gatt, int instance, int index) {
-        BluetoothGattCharacteristic characteristic = characteristic(connection, gatt, instance);
+        BluetoothGattCharacteristic characteristic = characteristic(connection, instance);
         if (characteristic == null) {
             return null;
         }
         List<BluetoothGattDescriptor> list = characteristic.getDescriptors();
-        if (index < 0 || index >= list.size()) {
+        if (list == null || index < 0 || index >= list.size()) {
             return null;
         }
         return list.get(index);
@@ -935,6 +1125,23 @@ public final class BlengSeam {
         }
     }
 
+    private static void pruneLatestBondTokensLocked() {
+        if (latestBondTokens.size() <= MAX_BOND_TOKEN_ENTRIES) {
+            return;
+        }
+        java.util.Iterator<Map.Entry<String, Long>> it = latestBondTokens.entrySet().iterator();
+        while (latestBondTokens.size() > MAX_BOND_TOKEN_ENTRIES && it.hasNext()) {
+            Map.Entry<String, Long> entry = it.next();
+            if (pendingPins.containsKey(entry.getKey())) {
+                continue;
+            }
+            if (entry.getValue() > evictedBondTokenWatermark) {
+                evictedBondTokenWatermark = entry.getValue();
+            }
+            it.remove();
+        }
+    }
+
     public static void clearPendingPin(String address, long token) {
         String normalized = normalizeAddress(address);
         if (normalized == null) {
@@ -942,8 +1149,10 @@ public final class BlengSeam {
         }
         synchronized (BOND_PIN_LOCK) {
             Long prev = latestBondTokens.get(normalized);
-            if (prev == null || token > prev) {
+            long floor = prev != null ? prev : evictedBondTokenWatermark;
+            if (token > floor) {
                 latestBondTokens.put(normalized, token);
+                pruneLatestBondTokensLocked();
             }
             PendingPin existing = pendingPins.get(normalized);
             if (existing != null && existing.token == token) {
@@ -963,7 +1172,8 @@ public final class BlengSeam {
             if (normalized != null) {
                 synchronized (BOND_PIN_LOCK) {
                     Long latest = latestBondTokens.get(normalized);
-                    if (latest != null && latest >= token) {
+                    long floor = latest != null ? latest : evictedBondTokenWatermark;
+                    if (token <= floor) {
                         return false;
                     }
                     latestBondTokens.put(normalized, token);
@@ -974,6 +1184,7 @@ public final class BlengSeam {
                     if (pin != null) {
                         pendingPins.put(normalized, new PendingPin(token, pin.clone()));
                     }
+                    pruneLatestBondTokensLocked();
                 }
             }
             try {
@@ -995,10 +1206,26 @@ public final class BlengSeam {
     }
 
     @SuppressWarnings("deprecation") // removeBond is hidden on newer platforms only
-    public static boolean removeBond(Context context, String address) {
+    public static boolean removeBond(Context context, String address, long token) {
         BluetoothAdapter value = adapter(context);
         if (value == null) {
             return false;
+        }
+        String normalized = normalizeAddress(address);
+        if (normalized != null) {
+            synchronized (BOND_PIN_LOCK) {
+                Long latest = latestBondTokens.get(normalized);
+                long floor = latest != null ? latest : evictedBondTokenWatermark;
+                if (token <= floor) {
+                    return false;
+                }
+                latestBondTokens.put(normalized, token);
+                PendingPin existing = pendingPins.remove(normalized);
+                if (existing != null) {
+                    zeroPin(existing.pin);
+                }
+                pruneLatestBondTokensLocked();
+            }
         }
         try {
             BluetoothDevice device = value.getRemoteDevice(address);
@@ -1019,6 +1246,9 @@ public final class BlengSeam {
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context ignored, Intent intent) {
+                    if (intent == null) {
+                        return;
+                    }
                     String action = intent.getAction();
                     if (BluetoothDevice.ACTION_PAIRING_REQUEST.equals(action)) {
                         @SuppressWarnings("deprecation")
@@ -1059,7 +1289,7 @@ public final class BlengSeam {
                     BluetoothDevice device =
                             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
                     int state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1);
-                    if (device == null || state < 0) {
+                    if (device == null || state < 0 || device.getAddress() == null) {
                         return;
                     }
                     nativeBondState(device.getAddress(), state);
@@ -1115,7 +1345,8 @@ public final class BlengSeam {
             BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context ignored, Intent intent) {
-                    if (!BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())) {
+                    if (intent == null
+                            || !BluetoothAdapter.ACTION_STATE_CHANGED.equals(intent.getAction())) {
                         return;
                     }
                     int extraState =
@@ -1174,7 +1405,15 @@ public final class BlengSeam {
 
     private static byte[] topology(
             BluetoothGatt gatt, Map<Integer, BluetoothGattCharacteristic> cache) {
-        List<BluetoothGattService> services = gatt.getServices();
+        List<BluetoothGattService> rawServices = gatt.getServices();
+        List<BluetoothGattService> services = new ArrayList<>();
+        if (rawServices != null) {
+            for (BluetoothGattService service : rawServices) {
+                if (service != null && service.getUuid() != null) {
+                    services.add(service);
+                }
+            }
+        }
         byte[] encoded =
                 blob("topology", out -> {
                     out.writeShort(services.size());
@@ -1184,8 +1423,16 @@ public final class BlengSeam {
                                         ? 1
                                         : 0);
                         writeUuid(out, service.getUuid());
-                        List<BluetoothGattCharacteristic> characteristics =
+                        List<BluetoothGattCharacteristic> rawCharacteristics =
                                 service.getCharacteristics();
+                        List<BluetoothGattCharacteristic> characteristics = new ArrayList<>();
+                        if (rawCharacteristics != null) {
+                            for (BluetoothGattCharacteristic characteristic : rawCharacteristics) {
+                                if (characteristic != null && characteristic.getUuid() != null) {
+                                    characteristics.add(characteristic);
+                                }
+                            }
+                        }
                         out.writeShort(characteristics.size());
                         for (BluetoothGattCharacteristic characteristic : characteristics) {
                             // Rust rejects ambiguous instance IDs. Keep encoding the offending
@@ -1195,8 +1442,16 @@ public final class BlengSeam {
                             writeUuid(out, characteristic.getUuid());
                             out.writeShort(characteristic.getProperties());
                             out.writeInt(characteristic.getInstanceId());
-                            List<BluetoothGattDescriptor> descriptors =
+                            List<BluetoothGattDescriptor> rawDescriptors =
                                     characteristic.getDescriptors();
+                            List<BluetoothGattDescriptor> descriptors = new ArrayList<>();
+                            if (rawDescriptors != null) {
+                                for (BluetoothGattDescriptor descriptor : rawDescriptors) {
+                                    if (descriptor != null && descriptor.getUuid() != null) {
+                                        descriptors.add(descriptor);
+                                    }
+                                }
+                            }
                             out.writeShort(descriptors.size());
                             for (BluetoothGattDescriptor descriptor : descriptors) {
                                 writeUuid(out, descriptor.getUuid());
@@ -1223,6 +1478,9 @@ public final class BlengSeam {
             return -1;
         }
         List<BluetoothGattDescriptor> list = characteristic.getDescriptors();
+        if (list == null) {
+            return -1;
+        }
         for (int index = 0; index < list.size(); index++) {
             if (list.get(index) == descriptor) {
                 return index;
@@ -1231,23 +1489,45 @@ public final class BlengSeam {
         return -1;
     }
 
-    private static BluetoothGattCharacteristic characteristic(
-            long connection, BluetoothGatt gatt, int instance) {
+    /** Strict session-bound lookup; never falls back to stale or ambiguous `gatt.getServices()`. */
+    private static BluetoothGattCharacteristic characteristic(long connection, int instance) {
         Map<Integer, BluetoothGattCharacteristic> cached = characteristicCache.get(connection);
+        return cached == null ? null : cached.get(instance);
+    }
+
+    /**
+     * Best-effort cleanup lookup restricted strictly to `setCharacteristicNotification(..., false)`
+     * after `onServiceChanged` or `refreshGatt` cleared the topology cache.
+     */
+    private static BluetoothGattCharacteristic characteristicForDisable(
+            long connection, BluetoothGatt gatt, int instance) {
+        BluetoothGattCharacteristic cached = characteristic(connection, instance);
         if (cached != null) {
-            BluetoothGattCharacteristic hit = cached.get(instance);
-            if (hit != null) {
-                return hit;
-            }
+            return cached;
         }
-        for (BluetoothGattService service : gatt.getServices()) {
-            for (BluetoothGattCharacteristic characteristic : service.getCharacteristics()) {
-                if (characteristic.getInstanceId() == instance) {
-                    return characteristic;
+        List<BluetoothGattService> services = gatt.getServices();
+        if (services == null) {
+            return null;
+        }
+        BluetoothGattCharacteristic match = null;
+        for (BluetoothGattService service : services) {
+            if (service == null) {
+                continue;
+            }
+            List<BluetoothGattCharacteristic> characteristics = service.getCharacteristics();
+            if (characteristics == null) {
+                continue;
+            }
+            for (BluetoothGattCharacteristic characteristic : characteristics) {
+                if (characteristic != null && characteristic.getInstanceId() == instance) {
+                    if (match != null) {
+                        return null;
+                    }
+                    match = characteristic;
                 }
             }
         }
-        return null;
+        return match;
     }
 
     private static final class GattBridge extends BluetoothGattCallback {
@@ -1281,41 +1561,55 @@ public final class BlengSeam {
 
         @Override
         public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
-            attach(gatt);
-            nativeConnectionState(connection, status, newState);
+            try {
+                if (gatt == null) {
+                    return;
+                }
+                attach(gatt);
+                nativeConnectionState(connection, status, newState);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onConnectionStateChange failed", error);
+            }
         }
 
         @Override
         public void onServicesDiscovered(BluetoothGatt gatt, int status) {
-            DiscoveryAttempt attempt;
-            synchronized (TOPOLOGY_CACHE_LOCK) {
-                attempt = discoveries.get(connection);
-                if (attempt == null || gatts.get(connection) != gatt) {
+            try {
+                if (gatt == null) {
                     return;
                 }
-            }
-            Map<Integer, BluetoothGattCharacteristic> cache = new HashMap<>();
-            byte[] services = null;
-            if (status == BluetoothGatt.GATT_SUCCESS) {
-                try {
-                    services = topology(gatt, cache);
-                } catch (RuntimeException error) {
-                    Log.w(TAG, "cannot snapshot discovered services", error);
+                DiscoveryAttempt attempt;
+                synchronized (TOPOLOGY_CACHE_LOCK) {
+                    attempt = discoveries.get(connection);
+                    if (attempt == null || gatts.get(connection) != gatt) {
+                        return;
+                    }
                 }
-            }
-            boolean invalidated;
-            synchronized (TOPOLOGY_CACHE_LOCK) {
-                if (!discoveries.remove(connection, attempt) || gatts.get(connection) != gatt) {
-                    return;
+                Map<Integer, BluetoothGattCharacteristic> cache = new HashMap<>();
+                byte[] services = null;
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    try {
+                        services = topology(gatt, cache);
+                    } catch (RuntimeException error) {
+                        Log.w(TAG, "cannot snapshot discovered services", error);
+                    }
                 }
-                invalidated = attempt.invalidated;
-                if (invalidated) {
-                    services = null;
-                } else if (services != null && !cache.containsValue(null)) {
-                    characteristicCache.put(connection, cache);
+                boolean invalidated;
+                synchronized (TOPOLOGY_CACHE_LOCK) {
+                    if (!discoveries.remove(connection, attempt) || gatts.get(connection) != gatt) {
+                        return;
+                    }
+                    invalidated = attempt.invalidated;
+                    if (invalidated) {
+                        services = null;
+                    } else if (services != null && !cache.containsValue(null)) {
+                        characteristicCache.put(connection, cache);
+                    }
                 }
+                nativeServicesDiscovered(connection, status, services, invalidated);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onServicesDiscovered failed", error);
             }
-            nativeServicesDiscovered(connection, status, services, invalidated);
         }
 
         /**
@@ -1325,16 +1619,27 @@ public final class BlengSeam {
          */
         @Override
         public void onServiceChanged(BluetoothGatt gatt) {
-            invalidateTopologyCache(connection, false);
-            nativeServiceChanged(connection);
+            try {
+                invalidateTopologyCache(connection, false);
+                nativeServiceChanged(connection);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onServiceChanged failed", error);
+            }
         }
 
         @Override
         @SuppressWarnings("deprecation") // API < 33 callback overload
         public void onCharacteristicRead(
                 BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
-            nativeCharacteristicRead(
-                    connection, characteristic.getInstanceId(), status, characteristic.getValue());
+            try {
+                if (characteristic == null) {
+                    return;
+                }
+                nativeCharacteristicRead(
+                        connection, characteristic.getInstanceId(), status, characteristic.getValue());
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onCharacteristicRead(legacy) failed", error);
+            }
         }
 
         @Override
@@ -1343,95 +1648,153 @@ public final class BlengSeam {
                 BluetoothGattCharacteristic characteristic,
                 byte[] value,
                 int status) {
-            nativeCharacteristicRead(connection, characteristic.getInstanceId(), status, value);
+            try {
+                if (characteristic == null) {
+                    return;
+                }
+                nativeCharacteristicRead(connection, characteristic.getInstanceId(), status, value);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onCharacteristicRead failed", error);
+            }
         }
 
         @Override
         public void onCharacteristicWrite(
                 BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, int status) {
-            nativeCharacteristicWrite(connection, characteristic.getInstanceId(), status);
+            try {
+                if (characteristic == null) {
+                    return;
+                }
+                nativeCharacteristicWrite(connection, characteristic.getInstanceId(), status);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onCharacteristicWrite failed", error);
+            }
         }
 
         @Override
         public void onReadRemoteRssi(BluetoothGatt gatt, int rssi, int status) {
-            nativeRssi(connection, rssi, status);
+            try {
+                nativeRssi(connection, rssi, status);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onReadRemoteRssi failed", error);
+            }
         }
 
         @Override
         public void onMtuChanged(BluetoothGatt gatt, int mtu, int status) {
-            nativeMtu(connection, mtu, status);
+            try {
+                nativeMtu(connection, mtu, status);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onMtuChanged failed", error);
+            }
         }
 
         @Override
         public void onPhyRead(BluetoothGatt gatt, int txPhy, int rxPhy, int status) {
-            nativePhyRead(connection, txPhy, rxPhy, status);
+            try {
+                nativePhyRead(connection, txPhy, rxPhy, status);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onPhyRead failed", error);
+            }
         }
 
         @Override
         public void onPhyUpdate(BluetoothGatt gatt, int txPhy, int rxPhy, int status) {
-            nativePhyUpdate(connection, txPhy, rxPhy, status);
+            try {
+                nativePhyUpdate(connection, txPhy, rxPhy, status);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onPhyUpdate failed", error);
+            }
         }
 
         @Override
         @SuppressWarnings("deprecation") // API < 33 callback overload
         public void onDescriptorRead(
                 BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
-            BluetoothGattCharacteristic parent =
-                    descriptor == null ? null : descriptor.getCharacteristic();
-            if (parent == null) {
-                return;
+            try {
+                BluetoothGattCharacteristic parent =
+                        descriptor == null ? null : descriptor.getCharacteristic();
+                if (parent == null) {
+                    return;
+                }
+                nativeDescriptorRead(
+                        connection,
+                        parent.getInstanceId(),
+                        descriptorIndex(descriptor),
+                        status,
+                        descriptor.getValue());
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onDescriptorRead(legacy) failed", error);
             }
-            nativeDescriptorRead(
-                    connection,
-                    parent.getInstanceId(),
-                    descriptorIndex(descriptor),
-                    status,
-                    descriptor.getValue());
         }
 
         @Override
         public void onDescriptorRead(
                 BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status, byte[] value) {
-            BluetoothGattCharacteristic parent =
-                    descriptor == null ? null : descriptor.getCharacteristic();
-            if (parent == null) {
-                return;
+            try {
+                BluetoothGattCharacteristic parent =
+                        descriptor == null ? null : descriptor.getCharacteristic();
+                if (parent == null) {
+                    return;
+                }
+                nativeDescriptorRead(
+                        connection,
+                        parent.getInstanceId(),
+                        descriptorIndex(descriptor),
+                        status,
+                        value);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onDescriptorRead failed", error);
             }
-            nativeDescriptorRead(
-                    connection,
-                    parent.getInstanceId(),
-                    descriptorIndex(descriptor),
-                    status,
-                    value);
         }
 
         @Override
         public void onDescriptorWrite(
                 BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
-            BluetoothGattCharacteristic parent =
-                    descriptor == null ? null : descriptor.getCharacteristic();
-            if (parent == null) {
-                return;
+            try {
+                BluetoothGattCharacteristic parent =
+                        descriptor == null ? null : descriptor.getCharacteristic();
+                if (parent == null) {
+                    return;
+                }
+                nativeDescriptorWrite(
+                        connection,
+                        parent.getInstanceId(),
+                        descriptorIndex(descriptor),
+                        status);
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onDescriptorWrite failed", error);
             }
-            nativeDescriptorWrite(
-                    connection,
-                    parent.getInstanceId(),
-                    descriptorIndex(descriptor),
-                    status);
         }
 
         @Override
         @SuppressWarnings("deprecation") // API < 33 callback overload
         public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic value) {
-            onCharacteristicChanged(gatt, value, value.getValue());
+            try {
+                if (value == null) {
+                    return;
+                }
+                onCharacteristicChanged(gatt, value, value.getValue());
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onCharacteristicChanged(legacy) failed", error);
+            }
         }
 
         @Override
         public void onCharacteristicChanged(
                 BluetoothGatt gatt, BluetoothGattCharacteristic value, byte[] payload) {
-            Map<Integer, BluetoothGattCharacteristic> cache = characteristicCache.get(connection);
-            if (gatts.get(connection) == gatt && cache != null && cache.get(value.getInstanceId()) == value) {
-                nativeNotification(connection, value.getInstanceId(), payload);
+            try {
+                if (value == null) {
+                    return;
+                }
+                Map<Integer, BluetoothGattCharacteristic> cache = characteristicCache.get(connection);
+                if (gatts.get(connection) == gatt
+                        && cache != null
+                        && cache.get(value.getInstanceId()) == value) {
+                    nativeNotification(connection, value.getInstanceId(), payload);
+                }
+            } catch (RuntimeException error) {
+                Log.e(TAG, "onCharacteristicChanged failed", error);
             }
         }
     }

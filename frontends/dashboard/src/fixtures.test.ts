@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { PROTOCOL_VERSION, type ClientRequest, type ServerFrame } from "@/protocol";
+import { PROTOCOL_VERSION, isServerFrame, type ClientRequest, type ServerFrame } from "@/protocol";
 import { apply, initialState } from "@/useDaemon";
 
 /**
@@ -136,6 +136,7 @@ describe("the frame fixtures", () => {
 
   it.each(NAMES)("%s keeps the wire invariants", (name) => {
     const frame = fixture("frame", name) as ServerFrame;
+    expect(isServerFrame(frame)).toBe(true);
     walk(frame, name);
     if (frame.type === "hello") expect(frame.protocolVersion).toBe(PROTOCOL_VERSION);
   });

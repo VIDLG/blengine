@@ -225,7 +225,7 @@ class BlengEnd {
 | `central.beginDeviceQuery(kind, [serviceUuids])` | `BlengOperation<List<DeviceRecord>>` | 查询系统 `connected`、`bonded` 或 `companion` 设备列表。 |
 | `central.adoptPeripheral(String key)` | `BlengPeripheral` | 从当前会话已知 `key` 同步认领 `BlengPeripheral` 能力句柄，无需再次扫描即可直连。 |
 | `central.beginAdoptPlatform(String platformId)` | `BlengOperation<BlengPeripheral>` | 按 Apple `CBPeripheral` UUID 或 Android MAC 地址异步认领外设句柄。 |
-| `central.beginCompanionPresence()` | `BlengCompanionPresence` | 拉取游标 + `.events()` 流，监听 Android `CompanionDeviceService` 在场/离场事件。 |
+| `central.beginCompanionPresence()` | `BlengCompanionPresence` | 拉取游标 + `.events()` 流（产出密封事件 `BlengCompanionPresenceChanged` / `BlengCompanionPresenceEnded`），监听 Android `CompanionDeviceService` 在场/离场事件。 |
 
 ## 常见任务范式
 

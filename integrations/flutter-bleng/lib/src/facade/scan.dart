@@ -14,10 +14,15 @@ const int _scanBatchSize = 64;
 
 /// Owner capability handed to [submitScan].
 class ScanOwner {
-  const ScanOwner({required this.central, required this.isAvailable});
+  const ScanOwner({
+    required this.central,
+    required this.isAvailable,
+    this.isObservationOpen,
+  });
 
   final ffi.CentralInterface central;
   final bool Function() isAvailable;
+  final bool Function()? isObservationOpen;
 }
 
 /// Options and filters for [BlengCentral.beginScan].
@@ -108,7 +113,7 @@ BlengScan submitScan(ScanOwner owner, BlengScanOptions options) {
   }
   try {
     final scan = owner.central.beginScan(options: options.toCore());
-    return BlengScan(scan, owner.isAvailable);
+    return BlengScan(scan, owner.isObservationOpen ?? owner.isAvailable);
   } catch (error) {
     throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
   }
@@ -215,10 +220,10 @@ class BlengScan {
     _guard.acquire();
     try {
       if (!_isOwnerAvailable()) {
+        final terminal = _buffered.whereType<BlengScanEnded>().firstOrNull;
         _buffered.clear();
-        return const BlengScanEnded(
-          BlengEnd(reason: BlengEndReason.ownerClosed),
-        );
+        return terminal ??
+            const BlengScanEnded(BlengEnd(reason: BlengEndReason.ownerClosed));
       }
       if (_buffered.isNotEmpty) {
         return _buffered.removeFirst();
@@ -237,13 +242,13 @@ class BlengScan {
           ),
         );
       }
-      if (!_isOwnerAvailable()) {
-        _buffered.clear();
-        return const BlengScanEnded(
-          BlengEnd(reason: BlengEndReason.ownerClosed),
-        );
-      }
       final items = _toScanBatch(batch, _isOwnerAvailable);
+      if (!_isOwnerAvailable()) {
+        final terminal = items.whereType<BlengScanEnded>().firstOrNull;
+        _buffered.clear();
+        return terminal ??
+            const BlengScanEnded(BlengEnd(reason: BlengEndReason.ownerClosed));
+      }
       final first = items.first;
       for (var i = 1; i < items.length; i++) {
         _buffered.addLast(items[i]);

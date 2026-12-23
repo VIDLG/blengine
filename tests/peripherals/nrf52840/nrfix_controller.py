@@ -608,6 +608,11 @@ class NrfixGattController:
         buffered_done = self._pop_pending(
             lambda e: e.get("event") == "fault-completed" and e.get("seq") == seq
         )
+        if buffered_done is not None:
+            self._terminal = buffered_done
+            raise NativeFixtureError(
+                f"native GATT fault {seq} already completed before resolve-fault: {buffered_done}"
+            )
         command = {
             "op": "resolve-fault",
             "conn_id": target_conn,
@@ -615,15 +620,6 @@ class NrfixGattController:
             "decision": decision,
             "att_error_code": att_error_code if decision == "reject" else 0,
         }
-        if buffered_done is not None:
-            self._send(command)
-            self._wait_fresh_event(
-                lambda e: e.get("event") == "ack" and e.get("op") == "resolve-fault",
-                label="resolve-fault",
-                timeout=timeout,
-            )
-            self._terminal = buffered_done
-            return buffered_done
         completed = self._send_and_wait_ack_and_event(
             command,
             ack_predicate=lambda e: (

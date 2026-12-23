@@ -93,6 +93,8 @@ final class NativeProcessIdentityResponder {
     /// Serializes Darwin notification callbacks, timer polls, and responder log writes.
     private let queue = DispatchQueue(label: "dev.blengine.native-process-identity", qos: .utility)
     private var poller: DispatchSourceTimer?
+    private var lastAnsweredChallenge: String?
+    private var lastNoteReason: String?
 
     init(root: URL, runId: String, namespace: Namespace, context: NativeProcessIdentityContext) throws {
         guard NativeProcessIdentityFiles.isCanonicalUuid(runId),
@@ -212,6 +214,9 @@ final class NativeProcessIdentityResponder {
         guard let challenge = request["challenge"], NativeProcessIdentityFiles.isCanonicalUuid(challenge) else {
             note("challenge-invalid"); return
         }
+        if challenge == lastAnsweredChallenge {
+            return
+        }
         // Accept only canonical boot_id/challenge key order and literal UUIDs.
         // Semantic checks exclude whitespace within keys/values, so removing ASCII
         // JSON whitespace is safe. Sorted-key bytes reject duplicates and escaped
@@ -227,6 +232,8 @@ final class NativeProcessIdentityResponder {
         do {
             try response.write(to: root.appendingPathComponent("native-inspection.json"), options: .atomic)
             answered = true
+            lastAnsweredChallenge = challenge
+            lastNoteReason = nil
             note("challenged")
         } catch {
             note("write-failed")
@@ -263,6 +270,10 @@ final class NativeProcessIdentityResponder {
     /// the precondition that failed instead of leaving it to guesswork. Bounded so a long
     /// retry loop cannot grow it without limit.
     private func note(_ reason: String) {
+        if reason == lastNoteReason {
+            return
+        }
+        lastNoteReason = reason
         let url = root.appendingPathComponent("identity-responder.log")
         if let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int,
            size > 8192 {

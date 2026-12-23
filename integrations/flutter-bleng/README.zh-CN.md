@@ -85,7 +85,7 @@ pixi run just flutter::generated-check          # 在临时目录全新生成并
 ```sh
 pixi run just flutter::gate                      # 绑定无漂移校验 + 三个工程静态分析 + 全部单元/组件测试
 pixi run just flutter::macos-smoke               # macOS 真实 CoreBluetooth FFI 启动与 retain/retire 冒烟
-pixi run just flutter::consumer-android-minify   # 构建 R8 混淆 Release APK 并校验 BlengSeam 30/30 JNI 方法保留
+pixi run just flutter::consumer-android-minify   # 构建 R8 混淆 Release APK 并校验 BlengSeam 33/33 JNI 方法保留
 pixi run just flutter::consumer-ios-device-build # 从 blengine.local.toml 读取本地 Team ID 构建签名真机 Runner.app
 ```
 

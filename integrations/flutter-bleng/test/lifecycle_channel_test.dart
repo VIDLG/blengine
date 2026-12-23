@@ -34,11 +34,25 @@ void main() {
     await bridge.retire(12345);
     await bridge.retire(null);
 
-    expect(recorded, <List<Object?>>[
-      <Object?>['ensureReady', null],
-      <Object?>['hold', <Object?, Object?>{'ownerId': '12345'}],
-      <Object?>['retire', <Object?, Object?>{'ownerId': '12345'}],
-      <Object?>['retire', <Object?, Object?>{'ownerId': ''}],
+    expect(recorded.length, 4);
+    expect(recorded[0][0], 'ensureReady');
+    final ensureArgs = recorded[0][1] as Map<Object?, Object?>;
+    final isolateSession = ensureArgs['isolateSession'];
+    expect(isolateSession, isA<String>());
+    expect((isolateSession as String).isNotEmpty, isTrue);
+
+    expect(recorded[1][0], 'hold');
+    expect(recorded[1][1], <Object?, Object?>{
+      'ownerId': '12345',
+      'isolateSession': isolateSession,
+    });
+    expect(recorded[2], <Object?>[
+      'retire',
+      <Object?, Object?>{'ownerId': '12345'},
+    ]);
+    expect(recorded[3], <Object?>[
+      'retire',
+      <Object?, Object?>{'ownerId': ''},
     ]);
   });
 

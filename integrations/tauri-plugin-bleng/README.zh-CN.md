@@ -113,7 +113,7 @@ pub fn run(choice: tauri_plugin_bleng::BackendChoice) {
 |---|---|
 | `build.gradle.kts` | 直接引入 `backends/android/java` 作为源码目录，确保全仓只有一份 `BlengSeam.java` 定义 |
 | `BlengPlugin.kt` | 构造函数中执行 `BlengSeam.initialize(applicationContext)`，并通过 `@Permission` 注解由 Tauri 框架自动派生权限查询与弹窗请求，零自定义 JNI 业务桥 |
-| `consumer-rules.pro` | `-keep class dev.blengine.bleng.rust.BlengSeam { *; }`，防止 R8 Release 混淆裁剪 Rust 运行时反射调用的 28 个静态入口（由 `test_plugin_minify.py` 守护） |
+| `consumer-rules.pro` | `-keep class dev.blengine.bleng.rust.BlengSeam { *; }`，防止 R8 Release 混淆裁剪 Rust 运行时反射调用的 33 个静态入口（由 `test_plugin_minify.py` 守护） |
 | `AndroidManifest.xml` | 声明 Android 12+ 标准 `BLUETOOTH_SCAN`（`neverForLocation`）与 `BLUETOOTH_CONNECT` 权限 |
 
 ## 构建与离线门禁

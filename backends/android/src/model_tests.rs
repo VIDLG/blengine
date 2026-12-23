@@ -122,7 +122,7 @@ fn disposal_detaches_only_this_owners_clients_once_in_every_link_phase() {
 }
 
 #[test]
-fn disposal_collects_pending_create_bond_pin_tokens() {
+fn disposal_collects_all_pending_bond_tokens() {
     use crate::bond::{BondRequestKind, PendingBond};
     use bleng_backend_kit::timer::WatchdogSlot;
 
@@ -147,10 +147,14 @@ fn disposal_collects_pending_create_bond_pin_tokens() {
             watchdog: WatchdogSlot::default(),
         },
     );
-    let cleanup = state.take_disposal().unwrap();
+    let mut cleanup = state.take_disposal().unwrap();
+    cleanup.bond_pins.sort();
     assert_eq!(
         cleanup.bond_pins,
-        vec![("AA:BB:CC:DD:EE:01".to_owned(), 42)]
+        vec![
+            ("AA:BB:CC:DD:EE:01".to_owned(), 42),
+            ("AA:BB:CC:DD:EE:02".to_owned(), 43),
+        ]
     );
     assert!(state.pending_bonds.is_empty());
 }

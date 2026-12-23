@@ -70,12 +70,24 @@ pub(crate) struct Endpoint {
 
 impl Endpoint {
     fn new(addr: SocketAddr, token: String) -> Self {
+        let mut hosts = vec![addr.to_string(), format!("localhost:{}", addr.port())];
+        let mut origins = vec![
+            format!("http://{addr}"),
+            format!("http://localhost:{}", addr.port()),
+        ];
+        if addr.port() == 80 {
+            let ip_host = match addr.ip() {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            hosts.push(ip_host.clone());
+            hosts.push("localhost".to_owned());
+            origins.push(format!("http://{ip_host}"));
+            origins.push("http://localhost".to_owned());
+        }
         Self {
-            hosts: vec![addr.to_string(), format!("localhost:{}", addr.port())],
-            origins: vec![
-                format!("http://{addr}"),
-                format!("http://localhost:{}", addr.port()),
-            ],
+            hosts,
+            origins,
             addr,
             token,
         }
@@ -292,6 +304,18 @@ impl BoundedHttpStream {
             },
         }
     }
+
+    fn poll_deadline(&mut self, cx: &mut Context<'_>) -> std::io::Result<()> {
+        if let HttpReadState::Http { deadline, .. } = &mut self.state
+            && deadline.as_mut().poll(cx).is_ready()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "HTTP request/response timed out",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl AsyncRead for BoundedHttpStream {
@@ -301,13 +325,8 @@ impl AsyncRead for BoundedHttpStream {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
         let this = self.get_mut();
-        if let HttpReadState::Http { deadline, .. } = &mut this.state
-            && deadline.as_mut().poll(cx).is_ready()
-        {
-            return Poll::Ready(Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "HTTP request read timed out",
-            )));
+        if let Err(error) = this.poll_deadline(cx) {
+            return Poll::Ready(Err(error));
         }
         Pin::new(&mut this.inner).poll_read(cx, buf)
     }
@@ -320,6 +339,9 @@ impl AsyncWrite for BoundedHttpStream {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
+        if let Err(error) = this.poll_deadline(cx) {
+            return Poll::Ready(Err(error));
+        }
         let result = Pin::new(&mut this.inner).poll_write(cx, buf);
         if let Poll::Ready(Ok(written)) = result
             && let HttpReadState::Http {
@@ -367,11 +389,19 @@ impl AsyncWrite for BoundedHttpStream {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+        let this = self.get_mut();
+        if let Err(error) = this.poll_deadline(cx) {
+            return Poll::Ready(Err(error));
+        }
+        Pin::new(&mut this.inner).poll_flush(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+        let this = self.get_mut();
+        if let Err(error) = this.poll_deadline(cx) {
+            return Poll::Ready(Err(error));
+        }
+        Pin::new(&mut this.inner).poll_shutdown(cx)
     }
 }
 
@@ -462,7 +492,11 @@ async fn upgrade(
 fn authorize(endpoint: &Endpoint, headers: &HeaderMap) -> Result<(), Denied> {
     check_host(endpoint, headers)?;
     let origin = header_text(headers, header::ORIGIN).unwrap_or_default();
-    if !endpoint.origins.iter().any(|allowed| allowed == origin) {
+    if !endpoint
+        .origins
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(origin))
+    {
         return Err(Denied::new(
             StatusCode::FORBIDDEN,
             "origin",
@@ -481,7 +515,11 @@ fn authorize(endpoint: &Endpoint, headers: &HeaderMap) -> Result<(), Denied> {
 
 fn check_host(endpoint: &Endpoint, headers: &HeaderMap) -> Result<(), Denied> {
     let host = header_text(headers, header::HOST).unwrap_or_default();
-    if endpoint.hosts.iter().any(|allowed| allowed == host) {
+    if endpoint
+        .hosts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(host))
+    {
         Ok(())
     } else {
         Err(Denied::new(

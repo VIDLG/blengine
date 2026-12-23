@@ -73,8 +73,9 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
     );
 
     // Failed discovery keeps previous gatt_session and subscriptions intact.
-    state.links.get_mut(&9).unwrap().pending_discovery =
-        Some((CommandId { value: 7 }, new_session));
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::dispatched(CommandId { value: 7 }, new_session),
+    );
     let mut events = Vec::new();
     let _ = on_services_discovered(&mut state, 9, 133, &[], false, &mut events);
     assert!(matches!(
@@ -88,8 +89,9 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
 
     // Truncated blob fails with Internal and still keeps previous session.
     events.clear();
-    state.links.get_mut(&9).unwrap().pending_discovery =
-        Some((CommandId { value: 8 }, new_session));
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::dispatched(CommandId { value: 8 }, new_session),
+    );
     let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[], false, &mut events);
     assert!(matches!(
         events.as_slice(),
@@ -100,8 +102,9 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
 
     // Invalidated discovery racing Service Changed / refreshGatt reports Gatt error, not Internal.
     events.clear();
-    state.links.get_mut(&9).unwrap().pending_discovery =
-        Some((CommandId { value: 88 }, new_session));
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::dispatched(CommandId { value: 88 }, new_session),
+    );
     let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[], true, &mut events);
     assert!(matches!(
         events.as_slice(),
@@ -112,8 +115,9 @@ fn discovery_commits_session_only_on_success_and_preserves_previous_on_failure()
 
     // Valid empty table commits new_session and clears stale subscriptions.
     events.clear();
-    state.links.get_mut(&9).unwrap().pending_discovery =
-        Some((CommandId { value: 9 }, new_session));
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::dispatched(CommandId { value: 9 }, new_session),
+    );
     let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
     assert!(matches!(
         events.as_slice(),
@@ -138,8 +142,9 @@ fn rediscovery_rejects_ambiguous_native_instances_but_allows_repeated_uuids() {
     let mut events = Vec::new();
     let discover = |state: &mut State, session: u64, second: i32, events: &mut Vec<BleEvent>| {
         let id = CommandId { value: session };
-        state.links.get_mut(&9).unwrap().pending_discovery =
-            Some((id, GattSessionId { value: session }));
+        state.links.get_mut(&9).unwrap().pending_discovery = Some(
+            crate::link::PendingDiscovery::dispatched(id, GattSessionId { value: session }),
+        );
         assert_eq!(
             cancel_queued(state, id, events).0,
             CancelOutcome::NotCancellable
@@ -524,7 +529,7 @@ fn invalidation_during_enable_defers_cleanup_past_submit_and_orphan_callback() {
     on_descriptor_write(&mut state, 9, target, GATT_SUCCESS, &mut events);
     assert!(state.links[&9].orphan_watchdog.active().is_none());
     assert!(events.is_empty());
-    assert!(state.links[&9].has_pending_io());
+    assert!(!state.links[&9].notification_work.is_empty());
     let ticket = dispatch
         .notification
         .unwrap()
@@ -534,7 +539,7 @@ fn invalidation_during_enable_defers_cleanup_past_submit_and_orphan_callback() {
     assert!(!state.links[&9].is_free());
     assert_eq!(ticket.finish_cleanup(&mut state), Some(9));
     assert!(state.links[&9].is_free());
-    assert!(!state.links[&9].has_pending_io());
+    assert!(state.links[&9].notification_work.is_empty());
 }
 
 #[test]
@@ -928,9 +933,19 @@ fn remove_bond_survives_acl_disconnect_and_settles_on_bond_none() {
         "ACL disconnect must not fail RemoveBond before BOND_NONE arrives"
     );
 
+    let token = state.pending_bonds["AA:BB:CC:DD:EE:FF"].pin_token;
     events.clear();
     let actions = on_bond_state(&mut state, "aa:bb:cc:dd:ee:ff", BOND_NONE, &mut events);
-    assert_eq!(actions, vec![NativeAction::UnwatchBonds]);
+    assert_eq!(
+        actions,
+        vec![
+            NativeAction::ClearPendingPin {
+                address: "AA:BB:CC:DD:EE:FF".to_owned(),
+                token,
+            },
+            NativeAction::UnwatchBonds,
+        ]
+    );
     assert!(state.pending_bonds.is_empty());
     assert!(events.iter().any(|e| matches!(
         e,
@@ -1270,7 +1285,10 @@ fn service_changed_retires_a_discovery_but_announces_no_uncommitted_session() {
     let discovery = CommandId { value: 90 };
     let link = state.links.get_mut(&9).unwrap();
     link.gatt_session = None;
-    link.pending_discovery = Some((discovery, GattSessionId { value: 5 }));
+    link.pending_discovery = Some(crate::link::PendingDiscovery::dispatched(
+        discovery,
+        GattSessionId { value: 5 },
+    ));
     let _ = state.arm_watchdog(9, WatchdogKind::Discovery);
 
     let mut events = Vec::new();
@@ -1770,7 +1788,10 @@ fn orphan_timeout_releases_the_client_for_both_discovery_and_io() {
         let queued = CommandId { value: 121 };
         let link = state.links.get_mut(&9).unwrap();
         if discovery {
-            link.pending_discovery = Some((command, GattSessionId { value: 8 }));
+            link.pending_discovery = Some(crate::link::PendingDiscovery::dispatched(
+                command,
+                GattSessionId { value: 8 },
+            ));
         } else {
             link.io.set_active(Io::Read {
                 command,
@@ -1808,7 +1829,10 @@ fn discovery_disconnect_or_timeout_retires_link_queue_once() {
         let client = ClientId(17);
         let mut state = connected_state(9, client);
         let link = state.links.get_mut(&9).unwrap();
-        link.pending_discovery = Some((20.into(), 4.into()));
+        link.pending_discovery = Some(crate::link::PendingDiscovery::dispatched(
+            20.into(),
+            4.into(),
+        ));
         link.io
             .try_push_back(Io::Mtu {
                 command: 21.into(),
@@ -1847,7 +1871,10 @@ fn orphan_discovery_fences_io_lane_until_callback_arrives() {
     let discovery_cmd = CommandId { value: 120 };
     let rssi_cmd = CommandId { value: 121 };
     let link = state.links.get_mut(&9).unwrap();
-    link.pending_discovery = Some((discovery_cmd, GattSessionId { value: 8 }));
+    link.pending_discovery = Some(crate::link::PendingDiscovery::dispatched(
+        discovery_cmd,
+        GattSessionId { value: 8 },
+    ));
     link.io
         .try_push_back(Io::Rssi { command: rssi_cmd })
         .unwrap();
@@ -1975,7 +2002,10 @@ fn adapter_link_loss_retires_multiple_clients_bonds_and_orphans_exactly_once() {
         let mut second = Link::new(ClientId(18), peer, CommandId { value: 60 }, address);
         second.phase = LinkPhase::Connected;
         second.connect_command = None;
-        second.pending_discovery = Some((CommandId { value: 61 }, GattSessionId { value: 10 }));
+        second.pending_discovery = Some(crate::link::PendingDiscovery::dispatched(
+            CommandId { value: 61 },
+            GattSessionId { value: 10 },
+        ));
         state.insert_link(10, second);
         on_service_changed(&mut state, 10, &mut events);
         let (orphan, ()) = state.links[&10].orphan_watchdog.active().unwrap();
@@ -2165,5 +2195,65 @@ fn adapter_power_off_settles_both_connect_and_disconnect_when_disconnecting_pend
     assert!(events.iter().any(|e| matches!(
         e,
         BleEvent::CommandCompleted { command_id, error: None } if *command_id == disconnect_cmd
+    )));
+}
+
+#[test]
+fn discovery_waits_for_in_flight_notification_cleanup_before_dispatch() {
+    let mut state = subscribed_state();
+    let mut events = Vec::new();
+    let actions = on_service_changed(&mut state, 9, &mut events);
+    let Some(&NativeAction::ClearNotification(ticket)) = actions.first() else {
+        panic!("expected ClearNotification after Service Changed: {actions:?}");
+    };
+    assert!(ticket.claim_cleanup(&mut state));
+    assert!(!state.links[&9].notification_work.is_empty());
+
+    // Rediscovery submitted while ClearNotification is draining queues as undispatched.
+    let discovery_cmd = CommandId { value: 140 };
+    let new_session = GattSessionId { value: 99 };
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::waiting_for_cleanup(discovery_cmd, new_session),
+    );
+    let _ = state.arm_watchdog(9, WatchdogKind::Discovery);
+
+    // While cleanup is in flight, discovery cannot dispatch yet, and a stray callback is ignored.
+    assert!(crate::link::take_pending_discovery_to_dispatch(&mut state, 9).is_none());
+    events.clear();
+    assert!(
+        on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events).is_empty()
+    );
+    assert!(events.is_empty());
+    assert!(state.links[&9].pending_discovery.is_some());
+
+    // Invalidating an undispatched discovery retires it without falsely arming orphan_discovery.
+    let mut invalid_events = Vec::new();
+    let _ = on_service_changed(&mut state, 9, &mut invalid_events);
+    assert!(state.links[&9].orphan_discovery.is_none());
+    assert!(matches!(
+        invalid_events.as_slice(),
+        [BleEvent::CommandCompleted { command_id, error: Some(err) }]
+            if *command_id == discovery_cmd && err.category == BleErrorCategory::Gatt
+    ));
+
+    // Re-queue waiting discovery, finish cleanup, then dispatch and commit the new session.
+    let discovery_cmd2 = CommandId { value: 141 };
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::waiting_for_cleanup(discovery_cmd2, new_session),
+    );
+    let _ = state.arm_watchdog(9, WatchdogKind::Discovery);
+    assert_eq!(ticket.finish_cleanup(&mut state), Some(9));
+    assert_eq!(
+        crate::link::take_pending_discovery_to_dispatch(&mut state, 9),
+        Some((ClientId(17), discovery_cmd2))
+    );
+    // Second claim is a no-op once dispatched.
+    assert!(crate::link::take_pending_discovery_to_dispatch(&mut state, 9).is_none());
+    events.clear();
+    let _ = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
+    assert_eq!(state.links[&9].gatt_session, Some(new_session));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        BleEvent::CommandCompleted { command_id, error: None } if *command_id == discovery_cmd2
     )));
 }

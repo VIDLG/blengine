@@ -52,6 +52,8 @@ class WorkbenchController extends ChangeNotifier {
   int _sessionEpoch = 0;
   int _runEpoch = 0;
   int _linkEpoch = 0;
+  int _gattEpoch = 0;
+  int _inventoryEpoch = 0;
   int _ledgerGen = 0;
 
   // Inputs
@@ -64,7 +66,10 @@ class WorkbenchController extends ChangeNotifier {
   // Scan state
   BlengScan? _scan;
   BlengOperation<void>? _scanStop;
+  bool _scanStartPending = false;
   bool _scanPullPending = false;
+  bool _scanStopPending = false;
+  bool _scanTerminal = false;
   String scanPhase = runStatusNone;
   int scanTotal = 0;
   String? scanError;
@@ -81,9 +86,12 @@ class WorkbenchController extends ChangeNotifier {
   String autoPhase = runStatusNone;
   bool _connectPending = false;
   bool _autoPending = false;
+  bool _disconnectPending = false;
 
   // GATT & link-facts state
   BlengGattSession? _gattSession;
+  Object? _discoverToken;
+  bool _discoverPending = false;
   String gattPhase = runStatusNone;
   String gattReadPhase = runStatusNone;
   final List<_OutstandingRead> _reads = <_OutstandingRead>[];
@@ -92,7 +100,13 @@ class WorkbenchController extends ChangeNotifier {
   String? gattErrorText;
   String? gattCancelText;
   bool _gattPending = false;
+  bool _rssiPending = false;
   bool _cancelReadPending = false;
+  bool _linkFactPending = false;
+  bool _descriptorPending = false;
+  bool _bondPending = false;
+  bool _devicesQueryPending = false;
+  bool _adoptPlatformPending = false;
 
   String mtuPhase = runStatusNone;
   String? mtuValue;
@@ -352,6 +366,14 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> resetForNextScene() async {
     await closeSession();
+    if (_central != null || _pendingStartupClose != null) {
+      await closeSession();
+    }
+    if (_central != null || _pendingStartupClose != null) {
+      // Do not masquerade as `idle` if the native owner is still pinned.
+      _emit();
+      return;
+    }
     page = 'Tests';
     sessionState = 'idle';
     sessionError = null;
@@ -369,8 +391,37 @@ class WorkbenchController extends ChangeNotifier {
     _emit();
   }
 
+  void _invalidateGattState({bool clearPhase = true}) {
+    _gattEpoch += 1;
+    _gattSession = null;
+    if (clearPhase) {
+      gattPhase = runStatusNone;
+    }
+    gattReadPhase = runStatusNone;
+    _reads.clear();
+    _gattPending = false;
+    _cancelReadPending = false;
+    _descriptorPending = false;
+    descriptorPhase = runStatusNone;
+    descriptorValue = null;
+    descriptorWritePhase = runStatusNone;
+    final hadSub = _subscription != null;
+    _subscription?.detach();
+    _subscription = null;
+    _notifyPending = false;
+    _unverifiedNotification = false;
+    if (hadSub && notifyPhase != runStatusNone) {
+      notifyPhase = 'ended';
+      notifyError = null;
+    }
+  }
+
   void _resetLinkScopedFields() {
     _linkEpoch += 1;
+    _gattEpoch += 1;
+    _disconnectPending = false;
+    _discoverToken = null;
+    _discoverPending = false;
     _gattSession = null;
     gattPhase = runStatusNone;
     gattReadPhase = runStatusNone;
@@ -380,7 +431,11 @@ class WorkbenchController extends ChangeNotifier {
     gattErrorText = null;
     gattCancelText = null;
     _gattPending = false;
+    _rssiPending = false;
     _cancelReadPending = false;
+    _linkFactPending = false;
+    _descriptorPending = false;
+    _bondPending = false;
     mtuPhase = runStatusNone;
     mtuValue = null;
     mtuQueryTotal = 0;
@@ -411,10 +466,14 @@ class WorkbenchController extends ChangeNotifier {
 
   void _resetRunFields() {
     _runEpoch += 1;
+    _inventoryEpoch += 1;
     _scan?.detach();
     _scan = null;
     _scanStop = null;
+    _scanStartPending = false;
     _scanPullPending = false;
+    _scanStopPending = false;
+    _scanTerminal = false;
     scanPhase = runStatusNone;
     scanTotal = 0;
     scanError = null;
@@ -429,6 +488,8 @@ class WorkbenchController extends ChangeNotifier {
     autoPhase = runStatusNone;
     _connectPending = false;
     _autoPending = false;
+    _devicesQueryPending = false;
+    _adoptPlatformPending = false;
     devicesPhase = runStatusNone;
     devicesCount = null;
     devicesPeer = null;
@@ -446,8 +507,25 @@ class WorkbenchController extends ChangeNotifier {
     _emit();
   }
 
+  Completer<void>? _startingCentral;
+  Future<void>? _closingSession;
+  Future<void> Function()? _pendingStartupClose;
+
+  bool get canCloseSession =>
+      sessionState != 'closing' &&
+      (_central != null ||
+          _pendingStartupClose != null ||
+          sessionState == 'started');
+
+  bool get canStartSession =>
+      _central == null &&
+      _pendingStartupClose == null &&
+      sessionState != 'started' &&
+      sessionState != 'starting' &&
+      sessionState != 'closing';
+
   Future<void> startSession() async {
-    if (_central != null || sessionState == 'starting') return;
+    if (!canStartSession) return;
     final epoch = ++_sessionEpoch;
     _resetRunFields();
     descriptorTargetText = cccdUuid;
@@ -455,10 +533,18 @@ class WorkbenchController extends ChangeNotifier {
     sessionState = 'starting';
     sessionError = null;
     final seq = _beginAction('start');
+    final startDone = Completer<void>();
+    _startingCentral = startDone;
     try {
       final central = await _createCentral();
       if (epoch != _sessionEpoch) {
-        unawaited(central.close());
+        if (!_disposed && _closingSession != null) {
+          // Hand the newly created owner to `_closeSessionImpl()` (already awaiting
+          // `pendingStart.future`) so close failures are surfaced and retryable instead of swallowed.
+          _central = central;
+        } else {
+          await central.close().catchError((_) {});
+        }
         _settleAction(seq, 'succeeded');
         return;
       }
@@ -466,6 +552,21 @@ class WorkbenchController extends ChangeNotifier {
       adapterSnapshot = central.adapter;
       sessionState = 'started';
       _settleAction(seq, 'succeeded');
+    } on BlengStartupCleanupException catch (error) {
+      final formatted = formatFailureText(error.failure);
+      if (epoch != _sessionEpoch) {
+        if (!_disposed && _closingSession != null) {
+          _pendingStartupClose = error.close;
+        } else {
+          await error.close().catchError((_) {});
+        }
+        _settleAction(seq, 'failed', formatted);
+        return;
+      }
+      _pendingStartupClose = error.close;
+      sessionState = 'failed';
+      sessionError = formatted;
+      _settleAction(seq, 'failed', formatted);
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
       if (epoch != _sessionEpoch) {
@@ -484,30 +585,83 @@ class WorkbenchController extends ChangeNotifier {
       sessionState = 'failed';
       sessionError = detail;
       _settleAction(seq, 'failed', detail);
+    } finally {
+      if (identical(_startingCentral, startDone)) {
+        _startingCentral = null;
+      }
+      if (!startDone.isCompleted) {
+        startDone.complete();
+      }
     }
   }
 
-  Future<void> closeSession() async {
+  Future<void> closeSession() {
+    final inFlight = _closingSession;
+    if (inFlight != null) {
+      return inFlight;
+    }
+    late final Future<void> future;
+    future = _closeSessionImpl().whenComplete(() {
+      if (identical(_closingSession, future)) {
+        _closingSession = null;
+      }
+    });
+    _closingSession = future;
+    return future;
+  }
+
+  Future<void> _closeSessionImpl() async {
     final epoch = ++_sessionEpoch;
+    final pendingStart = _startingCentral;
+    if (pendingStart != null) {
+      await pendingStart.future;
+    }
     final central = _central;
-    if (central == null) {
-      if (sessionState == 'started') {
+    final startupClose = _pendingStartupClose;
+    if (central == null && startupClose == null) {
+      if (sessionState == 'started' || sessionState == 'starting') {
         sessionState = 'closed';
         _emit();
       }
       return;
     }
     sessionState = 'closing';
-    final seq = _beginAction('close');
+    // Fence active run/link/GATT epochs and withdraw live handles BEFORE awaiting `close()` so
+    // no in-flight observation or concurrent press can mutate state or submit against a closing owner.
+    _runEpoch += 1;
+    _linkEpoch += 1;
+    _gattEpoch += 1;
+    _inventoryEpoch += 1;
     _scan?.detach();
+    _scan = null;
+    _scanStop = null;
+    _scanTerminal = true;
+    _selectedPeripheral = null;
+    _connect = null;
+    _connection = null;
+    _gattSession = null;
+    _discoverToken = null;
+    _discoverPending = false;
+    _reads.clear();
     _subscription?.detach();
+    _subscription = null;
+    _deviceKeys = const <String>[];
+    _devicePlatformIds = const <String, String>{};
+    _devicesQueryPending = false;
+    _adoptPlatformPending = false;
+    final seq = _beginAction('close');
     try {
-      await central.close();
+      if (central != null) {
+        await central.close();
+      } else if (startupClose != null) {
+        await startupClose();
+      }
       if (epoch != _sessionEpoch) {
         _settleAction(seq, 'succeeded');
         return;
       }
       _central = null;
+      _pendingStartupClose = null;
       _resetRunFields();
       sessionState = 'closed';
       _settleAction(seq, 'succeeded');
@@ -517,8 +671,12 @@ class WorkbenchController extends ChangeNotifier {
         _settleAction(seq, 'failed', formatted);
         return;
       }
-      if (central.isClosed) {
+      final retryableBusy =
+          error.failure.domain == FailureDomain.lifecycle &&
+          error.failure.code == 'central.busy';
+      if (!retryableBusy && (central == null || central.isClosed)) {
         _central = null;
+        _pendingStartupClose = null;
         _resetRunFields();
         sessionState = 'closedWithError';
       } else {
@@ -526,12 +684,30 @@ class WorkbenchController extends ChangeNotifier {
       }
       sessionError = formatted;
       _settleAction(seq, 'failed', formatted);
+    } catch (error) {
+      final detail = error.toString();
+      if (epoch != _sessionEpoch) {
+        _settleAction(seq, 'failed', detail);
+        return;
+      }
+      if (central == null || central.isClosed) {
+        _central = null;
+        _pendingStartupClose = null;
+        _resetRunFields();
+        sessionState = 'closedWithError';
+      } else {
+        sessionState = 'failed';
+      }
+      sessionError = detail;
+      _settleAction(seq, 'failed', detail);
     }
   }
 
   Future<void> startScan() async {
     final central = _central;
-    if (central == null) return;
+    if (central == null || sessionState != 'started' || _scanStartPending) {
+      return;
+    }
     final epoch = _sessionEpoch;
     final parsed = parseScanFilter(scanFilterText);
     if (parsed.error != null) {
@@ -541,6 +717,7 @@ class WorkbenchController extends ChangeNotifier {
       return;
     }
     _resetRunFields();
+    _scanStartPending = true;
     scanPhase = 'starting';
     scanError = null;
     scanEnded = null;
@@ -553,6 +730,7 @@ class WorkbenchController extends ChangeNotifier {
       _scan = scan;
       _settleAction(submitSeq, 'succeeded');
     } on BlengOperationException catch (error) {
+      _scanStartPending = false;
       final formatted = formatFailureText(error.failure);
       scanPhase = 'failed';
       scanError = formatted;
@@ -567,7 +745,9 @@ class WorkbenchController extends ChangeNotifier {
         _settleAction(waitSeq, 'succeeded');
         return;
       }
-      scanPhase = 'running';
+      if (!_scanTerminal && !_scanStopPending) {
+        scanPhase = 'running';
+      }
       _settleAction(waitSeq, 'succeeded');
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
@@ -576,17 +756,35 @@ class WorkbenchController extends ChangeNotifier {
         _settleAction(waitSeq, 'failed', formatted);
         return;
       }
-      scan.detach();
-      _scan = null;
-      scanPhase = 'failed';
-      scanError = formatted;
+      if (!_scanTerminal) {
+        final isTimeout = error.failure.code == 'bleng.timeout' ||
+            (error.failure.domain == FailureDomain.input &&
+                error.failure.code == 'invalid_timeout');
+        if (!isTimeout) {
+          scan.detach();
+          _scan = null;
+          _scanTerminal = true;
+        }
+        if (_scanStop == null && !_scanStopPending) {
+          scanPhase = 'failed';
+        }
+        scanError = formatted;
+      }
       _settleAction(waitSeq, 'failed', formatted);
+    } finally {
+      if (epoch == _sessionEpoch && identical(_scan, scan)) {
+        _scanStartPending = false;
+        _emit();
+      } else if (epoch == _sessionEpoch && _scan == null) {
+        _scanStartPending = false;
+        _emit();
+      }
     }
   }
 
   Future<void> pullNextScanEvent() async {
     final scan = _scan;
-    if (scan == null || _scanPullPending) return;
+    if (scan == null || _scanPullPending || _scanTerminal) return;
     final epoch = _sessionEpoch;
     _scanPullPending = true;
     final seq = _beginAction('scan-pull');
@@ -595,7 +793,7 @@ class WorkbenchController extends ChangeNotifier {
       final alive = epoch == _sessionEpoch && identical(_scan, scan);
       switch (next) {
         case BlengScanAdvertisement():
-          if (alive) {
+          if (alive && !_scanTerminal) {
             latestAd = next;
             scanLatestText = _formatAdvertisementSummary(next);
             _selectedPeripheral = next.peripheral;
@@ -605,6 +803,7 @@ class WorkbenchController extends ChangeNotifier {
           _settleAction(seq, 'succeeded');
         case BlengScanEnded(:final end):
           if (alive) {
+            _scanTerminal = true;
             scanPhase = 'ended';
             scanEnded = end.reason.name;
           }
@@ -612,7 +811,7 @@ class WorkbenchController extends ChangeNotifier {
       }
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
-      if (epoch == _sessionEpoch && identical(_scan, scan)) {
+      if (epoch == _sessionEpoch && identical(_scan, scan) && !_scanTerminal) {
         scanError = formatted;
       }
       _settleAction(seq, 'failed', formatted);
@@ -626,8 +825,9 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> stopScan() async {
     final scan = _scan;
-    if (scan == null) return;
+    if (scan == null || _scanStopPending || _scanTerminal) return;
     final epoch = _sessionEpoch;
+    _scanStopPending = true;
     scanPhase = 'stopping';
     final seq = _beginAction('scan-stop');
     try {
@@ -635,17 +835,23 @@ class WorkbenchController extends ChangeNotifier {
       _scanStop = stop;
       await stop.wait(_parsedTimeout());
       if (epoch == _sessionEpoch && identical(_scan, scan)) {
+        _scanTerminal = true;
         scanPhase = 'stopped';
         scanError = null;
       }
       _settleAction(seq, 'succeeded');
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
-      if (epoch == _sessionEpoch && identical(_scan, scan)) {
+      if (epoch == _sessionEpoch && identical(_scan, scan) && !_scanTerminal) {
         scanPhase = 'failed';
         scanError = formatted;
       }
       _settleAction(seq, 'failed', formatted);
+    } finally {
+      if (epoch == _sessionEpoch && identical(_scan, scan)) {
+        _scanStopPending = false;
+        _emit();
+      }
     }
   }
 
@@ -676,7 +882,14 @@ class WorkbenchController extends ChangeNotifier {
   Future<void> connectSelected({bool autoConnect = false}) async {
     final peripheral = _selectedPeripheral;
     if (peripheral == null) return;
-    if (_connectPending || _autoPending || linkState == 'connected') return;
+    if (_connectPending ||
+        _autoPending ||
+        _connection != null ||
+        _disconnectPending ||
+        linkState == 'connected' ||
+        linkState == 'disconnecting') {
+      return;
+    }
     final epoch = _sessionEpoch;
     final runEpoch = _runEpoch;
     _connectPending = true;
@@ -722,6 +935,16 @@ class WorkbenchController extends ChangeNotifier {
           _connect = null;
         }
         if (!isCurrent) {
+          // Disconnect the orphaned connection so a late connect after run/session reset does not
+          // leak an active radio link.
+          try {
+            unawaited(
+              connection
+                  .beginDisconnect()
+                  .wait(const Duration(seconds: 2))
+                  .catchError((_) {}),
+            );
+          } catch (_) {}
           _settleAction(waitSeq, 'succeeded');
           return;
         }
@@ -772,12 +995,25 @@ class WorkbenchController extends ChangeNotifier {
   void _settleLinkEnd(String by, [String? message]) {
     if (linkState == 'disconnected') return;
     _linkEpoch += 1;
+    _gattEpoch += 1;
     final carriedSubscription =
         _subscription != null && notifyPhase != 'ended';
     _connection = null;
     _gattSession = null;
+    _discoverToken = null;
+    _discoverPending = false;
+    _disconnectPending = false;
+    _reads.clear();
+    gattReadPhase = runStatusNone;
+    _gattPending = false;
+    _rssiPending = false;
+    _cancelReadPending = false;
+    _linkFactPending = false;
+    _descriptorPending = false;
+    _bondPending = false;
     _subscription?.detach();
     _subscription = null;
+    _notifyPending = false;
     linkState = 'disconnected';
     linkEnd = by;
     if (carriedSubscription) {
@@ -827,82 +1063,146 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> disconnect() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _disconnectPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _disconnectPending = true;
     linkState = 'disconnecting';
     final submitSeq = _beginAction('disconnect');
-    late final BlengOperation<void> op;
     try {
-      op = conn.beginDisconnect();
-    } on BlengOperationException catch (error) {
-      final formatted = formatFailureText(error.failure);
-      linkState = 'connected';
-      scanError = formatted;
-      _settleAction(submitSeq, 'failed', formatted);
-      return;
-    }
-    scanError = null;
-    _settleAction(submitSeq, 'succeeded');
-    final waitSeq = _beginAction('disconnect-wait');
-    try {
-      await op.wait(_parsedTimeout());
-      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
-        _settleLinkEnd(BlengEndReason.requested.name);
-        scanError = null;
-      }
-      _settleAction(waitSeq, 'succeeded');
-    } on BlengOperationException catch (error) {
-      final formatted = formatFailureText(error.failure);
-      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
-        if (linkState == 'disconnecting') {
+      late final BlengOperation<void> op;
+      try {
+        op = conn.beginDisconnect();
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
+        if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
           linkState = 'connected';
+          scanError = formatted;
         }
-        scanError = formatted;
+        _settleAction(submitSeq, 'failed', formatted);
+        return;
       }
-      _settleAction(waitSeq, 'failed', formatted);
+      scanError = null;
+      _settleAction(submitSeq, 'succeeded');
+      final waitSeq = _beginAction('disconnect-wait');
+      try {
+        await op.wait(_parsedTimeout());
+        if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+          _settleLinkEnd(BlengEndReason.requested.name);
+          scanError = null;
+        }
+        _settleAction(waitSeq, 'succeeded');
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
+        if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+          if (linkState == 'disconnecting') {
+            linkState = 'connected';
+          }
+          scanError = formatted;
+        }
+        _settleAction(waitSeq, 'failed', formatted);
+      }
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _disconnectPending = false;
+        _emit();
+      }
     }
   }
 
   Future<void> discoverGatt() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _discoverPending || _gattPending || linkState != 'connected') {
+      return;
+    }
     final linkEpoch = _linkEpoch;
+    final token = Object();
+    _discoverToken = token;
+    _discoverPending = true;
     gattPhase = 'discovering';
     gattErrorText = null;
     final submitSeq = _beginAction('gatt-discover');
-    late final BlengOperation<BlengGattSession> op;
     try {
-      op = conn.beginDiscoverGatt();
-    } on BlengOperationException catch (error) {
-      final formatted = formatFailureText(error.failure);
-      gattPhase = 'failed';
-      gattErrorText = formatted;
-      _settleAction(submitSeq, 'failed', formatted);
-      return;
+      late final BlengOperation<BlengGattSession> op;
+      try {
+        op = conn.beginDiscoverGatt();
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
+        if (linkEpoch == _linkEpoch && identical(_discoverToken, token)) {
+          gattPhase = 'failed';
+          gattErrorText = formatted;
+        }
+        _settleAction(submitSeq, 'failed', formatted);
+        return;
+      }
+      _settleAction(submitSeq, 'succeeded');
+      final waitSeq = _beginAction('gatt-discover-wait');
+      try {
+        final session = await op.wait(_parsedTimeout());
+        if (linkEpoch == _linkEpoch &&
+            identical(_connection, conn) &&
+            identical(_discoverToken, token)) {
+          _invalidateGattState(clearPhase: false);
+          _gattSession = session;
+          gattPhase = 'ready';
+          final gattEpoch = _gattEpoch;
+          unawaited(_observeGattInvalidation(linkEpoch, gattEpoch, conn, session));
+        }
+        _settleAction(waitSeq, 'succeeded');
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
+        if (linkEpoch == _linkEpoch &&
+            identical(_connection, conn) &&
+            identical(_discoverToken, token)) {
+          gattPhase = 'failed';
+          gattErrorText = formatted;
+        }
+        _settleAction(waitSeq, 'failed', formatted);
+      }
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_discoverToken, token)) {
+        _discoverToken = null;
+        _discoverPending = false;
+        _emit();
+      }
     }
-    _settleAction(submitSeq, 'succeeded');
-    final waitSeq = _beginAction('gatt-discover-wait');
-    try {
-      final session = await op.wait(_parsedTimeout());
-      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
-        _gattSession = session;
-        gattPhase = 'ready';
+  }
+
+  Future<void> _observeGattInvalidation(
+    int linkEpoch,
+    int gattEpoch,
+    BlengConnection conn,
+    BlengGattSession session,
+  ) async {
+    while (linkEpoch == _linkEpoch &&
+        gattEpoch == _gattEpoch &&
+        identical(_connection, conn) &&
+        identical(_gattSession, session)) {
+      try {
+        await session.awaitInvalidated(const Duration(seconds: 30));
+        if (linkEpoch == _linkEpoch &&
+            gattEpoch == _gattEpoch &&
+            identical(_connection, conn) &&
+            identical(_gattSession, session)) {
+          _invalidateGattState(clearPhase: true);
+          _emit();
+        }
+        return;
+      } on BlengOperationException catch (error) {
+        if (error.failure.code == 'bleng.timeout') {
+          continue;
+        }
+        return;
+      } catch (_) {
+        return;
       }
-      _settleAction(waitSeq, 'succeeded');
-    } on BlengOperationException catch (error) {
-      final formatted = formatFailureText(error.failure);
-      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
-        gattPhase = 'failed';
-        gattErrorText = formatted;
-      }
-      _settleAction(waitSeq, 'failed', formatted);
     }
   }
 
   Future<void> readGatt() async {
     final entry = _resolveGattTarget().entry;
-    if (entry == null || _gattPending) return;
+    if (entry == null || _gattPending || _discoverPending) return;
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
     _gattPending = true;
     gattErrorText = null;
     gattResultText = null;
@@ -928,7 +1228,7 @@ class WorkbenchController extends ChangeNotifier {
     final waitSeq = _beginAction('gatt-read-wait');
     try {
       final value = await op.wait(_parsedTimeout());
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         gattResultText = '${entry.uuid}: ${formatBinaryBytes(value)}';
         gattReadPhase = 'done';
       }
@@ -936,7 +1236,7 @@ class WorkbenchController extends ChangeNotifier {
     } on BlengOperationException catch (error) {
       final failure = error.failure;
       final formatted = formatFailureText(failure);
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         final cancelled = failure.domain == FailureDomain.operation &&
             failure.code == cancelledCode &&
             outstanding.cancelRequested;
@@ -951,7 +1251,7 @@ class WorkbenchController extends ChangeNotifier {
       }
       _settleAction(waitSeq, 'failed', formatted);
     } finally {
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         _reads.remove(outstanding);
         gattReadTotal += 1;
         _emit();
@@ -962,6 +1262,7 @@ class WorkbenchController extends ChangeNotifier {
   Future<void> cancelGattRead() async {
     if (_reads.isEmpty || _cancelReadPending) return;
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
     final target = _reads.last;
     _cancelReadPending = true;
     target.cancelRequested = true;
@@ -971,12 +1272,12 @@ class WorkbenchController extends ChangeNotifier {
       _settleAction(seq, 'succeeded', outcome.name);
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         gattErrorText = formatted;
       }
       _settleAction(seq, 'failed', formatted);
     } finally {
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         _cancelReadPending = false;
         _emit();
       }
@@ -985,7 +1286,7 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> writeGatt({WriteType? explicitType}) async {
     final entry = _resolveGattTarget().entry;
-    if (entry == null || _gattPending) return;
+    if (entry == null || _gattPending || _discoverPending) return;
     final writeType = explicitType ??
         (entry.properties.writableWithResponse
             ? WriteType.withResponse
@@ -995,6 +1296,7 @@ class WorkbenchController extends ChangeNotifier {
       return;
     }
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
     _gattPending = true;
     gattErrorText = null;
     gattResultText = null;
@@ -1020,20 +1322,20 @@ class WorkbenchController extends ChangeNotifier {
       final waitSeq = _beginAction(waitAction);
       try {
         await op.wait(_parsedTimeout());
-        if (linkEpoch == _linkEpoch) {
+        if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
           gattResultText =
               '${entry.uuid}: wrote ${payloadBytes.length} bytes (${writeType.name})';
         }
         _settleAction(waitSeq, 'succeeded');
       } on BlengOperationException catch (error) {
         final formatted = formatFailureText(error.failure);
-        if (linkEpoch == _linkEpoch) {
+        if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
           gattErrorText = formatted;
         }
         _settleAction(waitSeq, 'failed', formatted);
       }
     } finally {
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         _gattPending = false;
         _emit();
       }
@@ -1042,8 +1344,9 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> subscribeNotifications() async {
     final entry = _resolveGattTarget().entry;
-    if (entry == null || _notifyPending) return;
+    if (entry == null || _notifyPending || _discoverPending) return;
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
     final props = entry.properties;
     final requestMode = props.notifiable
         ? NotificationModeRequest.requireNotification
@@ -1072,7 +1375,9 @@ class WorkbenchController extends ChangeNotifier {
       final waitSeq = _beginAction('notify-enable-wait');
       try {
         final mode = await sub.waitUntilEnabled(_parsedTimeout());
-        if (linkEpoch != _linkEpoch || !identical(_subscription, sub)) {
+        if (linkEpoch != _linkEpoch ||
+            gattEpoch != _gattEpoch ||
+            !identical(_subscription, sub)) {
           sub.detach();
           _settleAction(waitSeq, 'succeeded');
           return;
@@ -1086,14 +1391,14 @@ class WorkbenchController extends ChangeNotifier {
           _subscription = null;
         }
         final formatted = formatFailureText(error.failure);
-        if (linkEpoch == _linkEpoch) {
+        if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
           notifyPhase = 'failed';
           notifyError = formatted;
         }
         _settleAction(waitSeq, 'failed', formatted);
       }
     } finally {
-      if (linkEpoch == _linkEpoch) {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
         _notifyPending = false;
         _emit();
       }
@@ -1102,13 +1407,16 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> pullNotification() async {
     final sub = _subscription;
-    if (sub == null || _notifyPending) return;
+    if (sub == null || _notifyPending || notifyPhase == 'ended') return;
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
     _notifyPending = true;
     final seq = _beginAction('notify-pull');
     try {
       final next = await sub.nextEvent(_parsedTimeout());
-      final alive = linkEpoch == _linkEpoch && identical(_subscription, sub);
+      final alive = linkEpoch == _linkEpoch &&
+          gattEpoch == _gattEpoch &&
+          identical(_subscription, sub);
       switch (next) {
         case BlengSubscriptionValue(:final value):
           if (alive) {
@@ -1123,19 +1431,27 @@ class WorkbenchController extends ChangeNotifier {
           _settleAction(seq, 'succeeded');
         case BlengSubscriptionEnded(:final end):
           if (alive) {
-            notifyPhase = 'ended';
-            notifyError = null;
+            if (end.reason == BlengEndReason.gattInvalidated) {
+              _invalidateGattState(clearPhase: true);
+            } else {
+              notifyPhase = 'ended';
+              notifyError = null;
+            }
           }
           _settleAction(seq, 'succeeded', 'ended: ${end.reason.name}');
       }
     } on BlengOperationException catch (error) {
       final formatted = formatFailureText(error.failure);
-      if (linkEpoch == _linkEpoch && identical(_subscription, sub)) {
+      if (linkEpoch == _linkEpoch &&
+          gattEpoch == _gattEpoch &&
+          identical(_subscription, sub)) {
         notifyError = formatted;
       }
       _settleAction(seq, 'failed', formatted);
     } finally {
-      if (linkEpoch == _linkEpoch && identical(_subscription, sub)) {
+      if (linkEpoch == _linkEpoch &&
+          gattEpoch == _gattEpoch &&
+          identical(_subscription, sub)) {
         _notifyPending = false;
         _emit();
       }
@@ -1144,43 +1460,70 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> disableNotifications() async {
     final sub = _subscription;
-    if (sub == null) return;
-    final linkEpoch = _linkEpoch;
-    final submitSeq = _beginAction('notify-disable');
-    late final BlengOperation<void> op;
-    try {
-      op = sub.beginDisable();
-    } on BlengOperationException catch (error) {
-      final formatted = formatFailureText(error.failure);
-      notifyError = formatted;
-      _settleAction(submitSeq, 'failed', formatted);
+    if (sub == null ||
+        _connection == null ||
+        linkState != 'connected' ||
+        _notifyPending ||
+        notifyPhase == 'ended' ||
+        notifyPhase == 'enabling') {
       return;
     }
-    _settleAction(submitSeq, 'succeeded');
-    final waitSeq = _beginAction('notify-disable-wait');
+    final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
+    _notifyPending = true;
+    final submitSeq = _beginAction('notify-disable');
     try {
-      await op.wait(_parsedTimeout());
-      if (linkEpoch == _linkEpoch && identical(_subscription, sub)) {
-        _unverifiedNotification = false;
-        notifyPhase = 'ended';
-        notifyError = null;
+      late final BlengOperation<void> op;
+      try {
+        op = sub.beginDisable();
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
+        if (linkEpoch == _linkEpoch &&
+            gattEpoch == _gattEpoch &&
+            identical(_subscription, sub)) {
+          notifyError = formatted;
+        }
+        _settleAction(submitSeq, 'failed', formatted);
+        return;
       }
-      _settleAction(waitSeq, 'succeeded');
-    } on BlengOperationException catch (error) {
-      final formatted = formatFailureText(error.failure);
-      if (linkEpoch == _linkEpoch && identical(_subscription, sub)) {
-        _unverifiedNotification = true;
-        notifyPhase = 'unverified';
-        notifyError = formatted;
+      _settleAction(submitSeq, 'succeeded');
+      final waitSeq = _beginAction('notify-disable-wait');
+      try {
+        await op.wait(_parsedTimeout());
+        if (linkEpoch == _linkEpoch &&
+            gattEpoch == _gattEpoch &&
+            identical(_subscription, sub)) {
+          _unverifiedNotification = false;
+          notifyPhase = 'ended';
+          notifyError = null;
+        }
+        _settleAction(waitSeq, 'succeeded');
+      } on BlengOperationException catch (error) {
+        final formatted = formatFailureText(error.failure);
+        if (linkEpoch == _linkEpoch &&
+            gattEpoch == _gattEpoch &&
+            identical(_subscription, sub)) {
+          _unverifiedNotification = true;
+          notifyPhase = 'unverified';
+          notifyError = formatted;
+        }
+        _settleAction(waitSeq, 'failed', formatted);
       }
-      _settleAction(waitSeq, 'failed', formatted);
+    } finally {
+      if (linkEpoch == _linkEpoch &&
+          gattEpoch == _gattEpoch &&
+          identical(_subscription, sub)) {
+        _notifyPending = false;
+        _emit();
+      }
     }
   }
 
   Future<void> readRssi() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _rssiPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _rssiPending = true;
     final seq = _beginAction('rssi');
     try {
       final rssi = await conn.beginReadRssi().wait(_parsedTimeout());
@@ -1195,6 +1538,11 @@ class WorkbenchController extends ChangeNotifier {
         rssiError = formatted;
       }
       _settleAction(seq, 'failed', formatted);
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _rssiPending = false;
+        _emit();
+      }
     }
   }
 
@@ -1247,49 +1595,66 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> queryMtu() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _linkFactPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _linkFactPending = true;
     mtuPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<MtuInfo>, MtuInfo>(
-      action: 'mtu-query',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: conn.beginQueryMtu,
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (info) {
-        mtuPhase = 'done';
-        mtuQueryTotal += 1;
-        scanError = null;
-        _recordMtuInfo(info);
-      },
-      onFailure: (phase, formatted) {
-        mtuPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<MtuInfo>, MtuInfo>(
+        action: 'mtu-query',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: conn.beginQueryMtu,
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (info) {
+          mtuPhase = 'done';
+          mtuQueryTotal += 1;
+          scanError = null;
+          _recordMtuInfo(info);
+        },
+        onFailure: (phase, formatted) {
+          mtuPhase = phase;
+          mtuQueryTotal += 1;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _linkFactPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> requestMtu() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _linkFactPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _linkFactPending = true;
     mtuRequestPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<MtuInfo>, MtuInfo>(
-      action: 'mtu-request',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: () => conn.beginRequestMtu(expectedMtu),
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (info) {
-        mtuRequestPhase = 'done';
-        scanError = null;
-        _recordMtuInfo(info);
-      },
-      onFailure: (phase, formatted) {
-        mtuRequestPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<MtuInfo>, MtuInfo>(
+        action: 'mtu-request',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: () => conn.beginRequestMtu(expectedMtu),
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (info) {
+          mtuRequestPhase = 'done';
+          scanError = null;
+          _recordMtuInfo(info);
+        },
+        onFailure: (phase, formatted) {
+          mtuRequestPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _linkFactPending = false;
+        _emit();
+      }
+    }
   }
 
   static String _phyLabel(BlePhy phy) {
@@ -1305,108 +1670,149 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> queryPhy() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _linkFactPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _linkFactPending = true;
     phyPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<PhyInfo>, PhyInfo>(
-      action: 'phy-query',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: conn.beginQueryPhy,
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (info) {
-        phyPhase = 'done';
-        phyQueryTotal += 1;
-        scanError = null;
-        phyValue = '${_phyLabel(info.txPhy)}/${_phyLabel(info.rxPhy)}';
-      },
-      onFailure: (phase, formatted) {
-        phyPhase = phase;
-        phyQueryTotal += 1;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<PhyInfo>, PhyInfo>(
+        action: 'phy-query',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: conn.beginQueryPhy,
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (info) {
+          phyPhase = 'done';
+          phyQueryTotal += 1;
+          scanError = null;
+          phyValue = '${_phyLabel(info.txPhy)}/${_phyLabel(info.rxPhy)}';
+        },
+        onFailure: (phase, formatted) {
+          phyPhase = phase;
+          phyQueryTotal += 1;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _linkFactPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> requestPhy() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _linkFactPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _linkFactPending = true;
     phyRequestPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<PhyInfo>, PhyInfo>(
-      action: 'phy-request',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: () {
-        final le2m = PhyMask(le1m: false, le2m: true, leCoded: false);
-        return conn.beginRequestPhy(
-          PhyPreference(
-            tx: le2m,
-            rx: le2m,
-            codedOption: CodedPhyOption.noPreferred,
-          ),
-        );
-      },
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (info) {
-        phyRequestPhase = 'done';
-        scanError = null;
-        phyValue = '${_phyLabel(info.txPhy)}/${_phyLabel(info.rxPhy)}';
-      },
-      onFailure: (phase, formatted) {
-        phyRequestPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<PhyInfo>, PhyInfo>(
+        action: 'phy-request',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: () {
+          final le2m = PhyMask(le1m: false, le2m: true, leCoded: false);
+          return conn.beginRequestPhy(
+            PhyPreference(
+              tx: le2m,
+              rx: le2m,
+              codedOption: CodedPhyOption.noPreferred,
+            ),
+          );
+        },
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (info) {
+          phyRequestPhase = 'done';
+          scanError = null;
+          phyValue = '${_phyLabel(info.txPhy)}/${_phyLabel(info.rxPhy)}';
+        },
+        onFailure: (phase, formatted) {
+          phyRequestPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _linkFactPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> setPriorityHigh() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _linkFactPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _linkFactPending = true;
     priorityPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<void>, void>(
-      action: 'priority',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: () => conn.beginSetConnectionPriority(ConnectionPriority.high),
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (_) {
-        priorityPhase = 'done';
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        priorityPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<void>, void>(
+        action: 'priority',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: () => conn.beginSetConnectionPriority(ConnectionPriority.high),
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (_) {
+          priorityPhase = 'done';
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          priorityPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _linkFactPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> refreshGattCache() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _linkFactPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
+    final discoverToken = _discoverToken;
+    _linkFactPending = true;
     refreshPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<void>, void>(
-      action: 'refresh',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: conn.beginGattCacheRefresh,
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (_) {
-        refreshPhase = 'done';
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        refreshPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<void>, void>(
+        action: 'refresh',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: conn.beginGattCacheRefresh,
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (_) {
+          refreshPhase = 'done';
+          if (discoverToken != null && identical(_discoverToken, discoverToken)) {
+            _discoverToken = null;
+            _discoverPending = false;
+          }
+          if (gattEpoch == _gattEpoch) {
+            _invalidateGattState(clearPhase: _discoverToken == null);
+          }
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          refreshPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _linkFactPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> readDescriptor() async {
     final conn = _connection;
-    if (conn == null || linkState != 'connected') return;
+    if (conn == null || linkState != 'connected' || _descriptorPending) return;
     final entry = _resolveGattTarget().entry;
     if (entry == null) return;
     final desc = _matchedDescriptor();
@@ -1418,24 +1824,37 @@ class WorkbenchController extends ChangeNotifier {
       return;
     }
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
+    _descriptorPending = true;
     descriptorPhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<Uint8List>, Uint8List>(
-      action: 'descriptor-read',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: desc.beginRead,
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (value) {
-        descriptorPhase = 'done';
-        descriptorReadTotal += 1;
-        descriptorValue = formatPlainHex(value);
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        descriptorPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<Uint8List>, Uint8List>(
+        action: 'descriptor-read',
+        isAlive: () =>
+            linkEpoch == _linkEpoch &&
+            gattEpoch == _gattEpoch &&
+            identical(_connection, conn),
+        submit: desc.beginRead,
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (value) {
+          descriptorPhase = 'done';
+          descriptorReadTotal += 1;
+          descriptorValue = formatPlainHex(value);
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          descriptorPhase = phase;
+          descriptorReadTotal += 1;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
+        _descriptorPending = false;
+        _emit();
+      }
+    }
   }
 
   bool _isCccdTarget() =>
@@ -1452,7 +1871,7 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> writeDescriptor() async {
     final conn = _connection;
-    if (conn == null || linkState != 'connected') return;
+    if (conn == null || linkState != 'connected' || _descriptorPending) return;
     final entry = _resolveGattTarget().entry;
     if (entry == null) return;
     final bytes = _descriptorWriteBytes();
@@ -1465,29 +1884,45 @@ class WorkbenchController extends ChangeNotifier {
       return;
     }
     final linkEpoch = _linkEpoch;
+    final gattEpoch = _gattEpoch;
+    _descriptorPending = true;
     descriptorWritePhase = 'pending';
     scanError = null;
-    await _runTwoPhase<BlengOperation<void>, void>(
-      action: 'descriptor-write',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: () => desc.beginWrite(bytes),
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (_) {
-        descriptorWritePhase = 'done';
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        descriptorWritePhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<void>, void>(
+        action: 'descriptor-write',
+        isAlive: () =>
+            linkEpoch == _linkEpoch &&
+            gattEpoch == _gattEpoch &&
+            identical(_connection, conn),
+        submit: () => desc.beginWrite(bytes),
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (_) {
+          descriptorWritePhase = 'done';
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          descriptorWritePhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && gattEpoch == _gattEpoch) {
+        _descriptorPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> queryDevices(DeviceQueryKind kind) async {
     final central = _central;
-    if (central == null) return;
+    if (central == null || sessionState != 'started' || _devicesQueryPending) {
+      return;
+    }
     final sessionEpoch = _sessionEpoch;
     final runEpoch = _runEpoch;
+    _inventoryEpoch += 1;
+    _devicesQueryPending = true;
     devicesPhase = 'pending';
     devicesKind = kind.name;
     devicesCount = null;
@@ -1501,38 +1936,49 @@ class WorkbenchController extends ChangeNotifier {
     final parsedFilter = parseScanFilter(scanFilterText);
     final serviceUuids =
         parsedFilter.error == null ? parsedFilter.uuids : const <String>[];
-    await _runTwoPhase<BlengOperation<List<DeviceRecord>>, List<DeviceRecord>>(
-      action: 'devices-query',
-      isAlive: () =>
-          sessionEpoch == _sessionEpoch &&
-          runEpoch == _runEpoch &&
-          identical(_central, central),
-      submit: () => central.beginDeviceQuery(kind, serviceUuids),
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (devices) {
-        devicesPhase = 'done';
-        devicesCount = devices.length;
-        _deviceKeys = devices.map((d) => d.key).toList();
-        _devicePlatformIds = <String, String>{
-          for (final d in devices)
-            if (d.platformId != null) d.key: d.platformId!,
-        };
-        final selectedKey = _selectedPeripheral?.key;
-        devicesPeer = selectedKey == null
-            ? null
-            : devices.any((d) => d.key == selectedKey);
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        devicesPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<List<DeviceRecord>>, List<DeviceRecord>>(
+        action: 'devices-query',
+        isAlive: () =>
+            sessionEpoch == _sessionEpoch &&
+            runEpoch == _runEpoch &&
+            identical(_central, central),
+        submit: () => central.beginDeviceQuery(kind, serviceUuids),
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (devices) {
+          devicesPhase = 'done';
+          devicesCount = devices.length;
+          _deviceKeys = devices.map((d) => d.key).toList();
+          _devicePlatformIds = <String, String>{
+            for (final d in devices)
+              if (d.platformId != null) d.key: d.platformId!,
+          };
+          final selectedKey = _selectedPeripheral?.key;
+          devicesPeer = selectedKey == null
+              ? null
+              : devices.any((d) => d.key == selectedKey);
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          devicesPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (sessionEpoch == _sessionEpoch && runEpoch == _runEpoch) {
+        _devicesQueryPending = false;
+        _emit();
+      }
+    }
   }
 
   void adoptSelectedPeripheral() {
     final central = _central;
-    if (central == null || _deviceKeys.isEmpty) return;
+    if (central == null ||
+        sessionState != 'started' ||
+        _deviceKeys.isEmpty) {
+      return;
+    }
     final selectedKey = _selectedPeripheral?.key;
     final key = selectedKey != null && _deviceKeys.contains(selectedKey)
         ? selectedKey
@@ -1566,9 +2012,16 @@ class WorkbenchController extends ChangeNotifier {
 
   Future<void> adoptPlatformId() async {
     final central = _central;
-    if (central == null || _devicePlatformIds.isEmpty) return;
+    if (central == null ||
+        sessionState != 'started' ||
+        _devicePlatformIds.isEmpty ||
+        _adoptPlatformPending) {
+      return;
+    }
     final sessionEpoch = _sessionEpoch;
     final runEpoch = _runEpoch;
+    final inventoryEpoch = _inventoryEpoch;
+    _adoptPlatformPending = true;
     final peerKey = _selectedPeripheral?.key;
     final platformId =
         (peerKey != null ? _devicePlatformIds[peerKey] : null) ??
@@ -1577,70 +2030,94 @@ class WorkbenchController extends ChangeNotifier {
     platformAdoptPhase = 'pending';
     platformAdoptMatches = null;
     scanError = null;
-    await _runTwoPhase<BlengOperation<BlengPeripheral>, BlengPeripheral>(
-      action: 'adopt-platform',
-      isAlive: () =>
-          sessionEpoch == _sessionEpoch &&
-          runEpoch == _runEpoch &&
-          identical(_central, central),
-      submit: () => central.beginAdoptPlatform(platformId),
-      wait: (op, timeout) => op.wait(timeout),
-      onSuccess: (peripheral) {
-        platformAdoptMatches =
-            peerKey == null ? null : peripheral.key == peerKey;
-        _selectedPeripheral = peripheral;
-        platformAdoptPhase = 'done';
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        platformAdoptPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengOperation<BlengPeripheral>, BlengPeripheral>(
+        action: 'adopt-platform',
+        isAlive: () =>
+            sessionEpoch == _sessionEpoch &&
+            runEpoch == _runEpoch &&
+            inventoryEpoch == _inventoryEpoch &&
+            identical(_central, central),
+        submit: () => central.beginAdoptPlatform(platformId),
+        wait: (op, timeout) => op.wait(timeout),
+        onSuccess: (peripheral) {
+          platformAdoptMatches =
+              peerKey == null ? null : peripheral.key == peerKey;
+          _selectedPeripheral = peripheral;
+          platformAdoptPhase = 'done';
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          platformAdoptPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (sessionEpoch == _sessionEpoch && runEpoch == _runEpoch) {
+        _adoptPlatformPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> createBond() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _bondPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _bondPending = true;
     bondPhase = 'creating';
     scanError = null;
-    await _runTwoPhase<BlengBond, BondState>(
-      action: 'create-bond',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: conn.beginBond,
-      wait: (bond, timeout) => bond.wait(timeout),
-      onSuccess: (state) {
-        bondPhase = state.name;
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        bondPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengBond, BondState>(
+        action: 'create-bond',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: conn.beginBond,
+        wait: (bond, timeout) => bond.wait(timeout),
+        onSuccess: (state) {
+          bondPhase = state.name;
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          bondPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _bondPending = false;
+        _emit();
+      }
+    }
   }
 
   Future<void> removeBond() async {
     final conn = _connection;
-    if (conn == null) return;
+    if (conn == null || _bondPending || linkState != 'connected') return;
     final linkEpoch = _linkEpoch;
+    _bondPending = true;
     bondPhase = 'removing';
     scanError = null;
-    await _runTwoPhase<BlengBond, BondState>(
-      action: 'remove-bond',
-      isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
-      submit: conn.beginRemoveBond,
-      wait: (bond, timeout) => bond.wait(timeout),
-      onSuccess: (state) {
-        bondPhase = state.name;
-        scanError = null;
-      },
-      onFailure: (phase, formatted) {
-        bondPhase = phase;
-        scanError = formatted;
-      },
-    );
+    try {
+      await _runTwoPhase<BlengBond, BondState>(
+        action: 'remove-bond',
+        isAlive: () => linkEpoch == _linkEpoch && identical(_connection, conn),
+        submit: conn.beginRemoveBond,
+        wait: (bond, timeout) => bond.wait(timeout),
+        onSuccess: (state) {
+          bondPhase = state.name;
+          scanError = null;
+        },
+        onFailure: (phase, formatted) {
+          bondPhase = phase;
+          scanError = formatted;
+        },
+      );
+    } finally {
+      if (linkEpoch == _linkEpoch && identical(_connection, conn)) {
+        _bondPending = false;
+        _emit();
+      }
+    }
   }
 
   void _syncOptionalTextNode(String id, String? value) {
@@ -1686,14 +2163,14 @@ class WorkbenchController extends ChangeNotifier {
     registry.registerNode(
       WorkbenchIds.startSession,
       HarnessNode(
-        disabled: () => _central != null || sessionState == 'starting',
+        disabled: () => !canStartSession,
         press: () => unawaited(startSession()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.closeSession,
       HarnessNode(
-        disabled: () => _central == null || sessionState == 'closing',
+        disabled: () => !canCloseSession,
         press: () => unawaited(closeSession()),
       ),
     );
@@ -1760,35 +2237,36 @@ class WorkbenchController extends ChangeNotifier {
     registry.registerNode(
       WorkbenchIds.startScan,
       HarnessNode(
-        disabled: () => _central == null,
+        disabled: () =>
+            _central == null || sessionState != 'started' || _scanStartPending,
         press: () => unawaited(startScan()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.nextScanEvent,
       HarnessNode(
-        disabled: () => _scan == null || _scanPullPending,
+        disabled: () => _scan == null || _scanPullPending || _scanTerminal,
         press: () => unawaited(pullNextScanEvent()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.stopScan,
       HarnessNode(
-        disabled: () => _scan == null,
+        disabled: () => _scan == null || _scanStopPending || _scanTerminal,
         press: () => unawaited(stopScan()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.cancelScanStart,
       HarnessNode(
-        disabled: () => _scan == null,
+        disabled: () => _scan == null || _scanTerminal,
         press: () => unawaited(cancelScanStart()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.cancelScanStop,
       HarnessNode(
-        disabled: () => _scanStop == null,
+        disabled: () => _scanStop == null || _scanTerminal,
         press: () => unawaited(cancelScanStop()),
       ),
     );
@@ -1799,7 +2277,10 @@ class WorkbenchController extends ChangeNotifier {
             _selectedPeripheral == null ||
             _connectPending ||
             _autoPending ||
-            linkState == 'connected',
+            _connection != null ||
+            _disconnectPending ||
+            linkState == 'connected' ||
+            linkState == 'disconnecting',
         press: () => unawaited(connectSelected()),
       ),
     );
@@ -1810,7 +2291,10 @@ class WorkbenchController extends ChangeNotifier {
             _selectedPeripheral == null ||
             _connectPending ||
             _autoPending ||
-            linkState == 'connected',
+            _connection != null ||
+            _disconnectPending ||
+            linkState == 'connected' ||
+            linkState == 'disconnecting',
         press: () => unawaited(connectSelected(autoConnect: true)),
       ),
     );
@@ -1824,14 +2308,21 @@ class WorkbenchController extends ChangeNotifier {
     registry.registerNode(
       WorkbenchIds.disconnectPeripheral,
       HarnessNode(
-        disabled: () => _connection == null || linkState != 'connected',
+        disabled: () =>
+            _connection == null ||
+            linkState != 'connected' ||
+            _disconnectPending,
         press: () => unawaited(disconnect()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.discoverGatt,
       HarnessNode(
-        disabled: () => _connection == null || linkState != 'connected',
+        disabled: () =>
+            _connection == null ||
+            linkState != 'connected' ||
+            _discoverPending ||
+            _gattPending,
         press: () => unawaited(discoverGatt()),
       ),
     );
@@ -1840,7 +2331,10 @@ class WorkbenchController extends ChangeNotifier {
       WorkbenchIds.gattRead,
       HarnessNode(
         disabled: () =>
-            !isLinked() || _resolveGattTarget().entry == null || _gattPending,
+            !isLinked() ||
+            _resolveGattTarget().entry == null ||
+            _gattPending ||
+            _discoverPending,
         press: () => unawaited(readGatt()),
       ),
     );
@@ -1855,7 +2349,10 @@ class WorkbenchController extends ChangeNotifier {
       WorkbenchIds.gattWrite,
       HarnessNode(
         disabled: () =>
-            !isLinked() || _resolveGattTarget().entry == null || _gattPending,
+            !isLinked() ||
+            _resolveGattTarget().entry == null ||
+            _gattPending ||
+            _discoverPending,
         press: () => unawaited(writeGatt()),
       ),
     );
@@ -1867,6 +2364,7 @@ class WorkbenchController extends ChangeNotifier {
           return !isLinked() ||
               entry == null ||
               _gattPending ||
+              _discoverPending ||
               !entry.properties.writableWithoutResponse;
         },
         press: () => unawaited(writeGatt(explicitType: WriteType.withoutResponse)),
@@ -1875,7 +2373,11 @@ class WorkbenchController extends ChangeNotifier {
     registry.registerNode(
       WorkbenchIds.gattSubscribe,
       HarnessNode(
-        disabled: () => !isLinked() || _resolveGattTarget().entry == null,
+        disabled: () =>
+            !isLinked() ||
+            _resolveGattTarget().entry == null ||
+            _notifyPending ||
+            _discoverPending,
         press: () => unawaited(subscribeNotifications()),
       ),
     );
@@ -1893,63 +2395,71 @@ class WorkbenchController extends ChangeNotifier {
     registry.registerNode(
       WorkbenchIds.disableNotifications,
       HarnessNode(
-        disabled: () => _subscription == null,
+        disabled: () =>
+            !isLinked() ||
+            _subscription == null ||
+            _notifyPending ||
+            notifyPhase == 'ended' ||
+            notifyPhase == 'enabling',
         press: () => unawaited(disableNotifications()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.readRssi,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _rssiPending,
         press: () => unawaited(readRssi()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.mtuQuery,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _linkFactPending,
         press: () => unawaited(queryMtu()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.mtuRequest,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _linkFactPending,
         press: () => unawaited(requestMtu()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.phyQuery,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _linkFactPending,
         press: () => unawaited(queryPhy()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.phyRequest,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _linkFactPending,
         press: () => unawaited(requestPhy()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.priorityHigh,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _linkFactPending,
         press: () => unawaited(setPriorityHigh()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.refreshGatt,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _linkFactPending,
         press: () => unawaited(refreshGattCache()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.descriptorRead,
       HarnessNode(
-        disabled: () => !isLinked() || _resolveGattTarget().entry == null,
+        disabled: () =>
+            !isLinked() ||
+            _resolveGattTarget().entry == null ||
+            _descriptorPending,
         press: () => unawaited(readDescriptor()),
       ),
     );
@@ -1959,6 +2469,7 @@ class WorkbenchController extends ChangeNotifier {
         disabled: () =>
             !isLinked() ||
             _resolveGattTarget().entry == null ||
+            _descriptorPending ||
             _descriptorWriteBytes() == null,
         press: () => unawaited(writeDescriptor()),
       ),
@@ -1966,49 +2477,62 @@ class WorkbenchController extends ChangeNotifier {
     registry.registerNode(
       WorkbenchIds.devicesQuery,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _devicesQueryPending,
         press: () => unawaited(queryDevices(DeviceQueryKind.connected)),
       ),
     );
     registry.registerNode(
       WorkbenchIds.devicesBonded,
       HarnessNode(
-        disabled: () => _central == null,
+        disabled: () =>
+            _central == null ||
+            sessionState != 'started' ||
+            _devicesQueryPending,
         press: () => unawaited(queryDevices(DeviceQueryKind.bonded)),
       ),
     );
     registry.registerNode(
       WorkbenchIds.devicesCompanion,
       HarnessNode(
-        disabled: () => _central == null,
+        disabled: () =>
+            _central == null ||
+            sessionState != 'started' ||
+            _devicesQueryPending,
         press: () => unawaited(queryDevices(DeviceQueryKind.companion)),
       ),
     );
     registry.registerNode(
       WorkbenchIds.adoptPeripheral,
       HarnessNode(
-        disabled: () => _central == null || _deviceKeys.isEmpty,
+        disabled: () =>
+            _central == null ||
+            sessionState != 'started' ||
+            _deviceKeys.isEmpty,
         press: adoptSelectedPeripheral,
       ),
     );
     registry.registerNode(
       WorkbenchIds.adoptPlatform,
       HarnessNode(
-        disabled: () => _central == null || _devicePlatformIds.isEmpty,
+        disabled: () =>
+            _central == null ||
+            sessionState != 'started' ||
+            _devicePlatformIds.isEmpty ||
+            _adoptPlatformPending,
         press: () => unawaited(adoptPlatformId()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.createBond,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _bondPending,
         press: () => unawaited(createBond()),
       ),
     );
     registry.registerNode(
       WorkbenchIds.removeBond,
       HarnessNode(
-        disabled: () => !isLinked(),
+        disabled: () => !isLinked() || _bondPending,
         press: () => unawaited(removeBond()),
       ),
     );
@@ -2018,7 +2542,9 @@ class WorkbenchController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _sessionEpoch += 1;
+    _runEpoch += 1;
     _linkEpoch += 1;
+    _gattEpoch += 1;
     _ledgerGen += 1;
     _scan?.detach();
     _scan = null;
@@ -2027,8 +2553,12 @@ class WorkbenchController extends ChangeNotifier {
     registry.clear();
     final central = _central;
     _central = null;
+    final startupClose = _pendingStartupClose;
+    _pendingStartupClose = null;
     if (central != null) {
-      unawaited(central.close());
+      unawaited(central.close().catchError((_) {}));
+    } else if (startupClose != null) {
+      unawaited(startupClose().catchError((_) {}));
     }
     super.dispose();
   }

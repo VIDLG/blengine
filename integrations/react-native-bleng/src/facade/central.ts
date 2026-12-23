@@ -157,6 +157,7 @@ class CentralOwner implements BlengCentral {
     const owner: ScanOwner = {
       central: this.requireNative(),
       isAvailable: () => this.isAvailable(),
+      isObservationOpen: () => this.isObservationOpen(),
     }
     return beginScan(owner, options)
   }
@@ -248,6 +249,10 @@ class CentralOwner implements BlengCentral {
     return this.native !== undefined && !this.closeRequested
   }
 
+  private isObservationOpen(): boolean {
+    return this.native !== undefined && !this.closed
+  }
+
   private requireNative(): CentralLike {
     if (this.closeRequested) {
       throw new BlengOperationError(centralClosedFailure())
@@ -268,6 +273,7 @@ class CentralOwner implements BlengCentral {
     return {
       central: this.requireNative(),
       isAvailable: () => this.isAvailable(),
+      isObservationOpen: () => this.isObservationOpen(),
     }
   }
 }

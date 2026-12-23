@@ -34,6 +34,8 @@ export interface LaneOwner {
   readonly central: CentralLike
   /** False once the owner is closing/closed, so no submission can race shutdown. */
   readonly isAvailable: () => boolean
+  /** False only once owner retirement actually completed (`ownerClosed: true`). */
+  readonly isObservationOpen?: () => boolean
 }
 
 export function beginAdapterObservation(owner: LaneOwner): BlengAdapterObservation {

@@ -48,7 +48,7 @@ stale-strict:
 
 # Install development tarballs in an isolated consumer (pass `--offline` for a warm pnpm store).
 smoke mode="--allow-registry": all
-    python -m tools.packaging.release_smoke --development --dist {{quote(dist_root)}} {{quote(mode)}}
+    python -m tools.packaging.release_smoke --development --dist {{ quote(dist_root) }} {{ quote(mode) }}
 
 # Run packaging unit tests and verify any artifacts already present under `dist/`.
 gate: test

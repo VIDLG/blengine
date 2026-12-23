@@ -34,10 +34,16 @@ export interface Spec extends TurboModule {
   /**
    * Closes retained owner(s) under the image's bounded drain. Engine teardown does the same.
    *
+   * Blocking/synchronous (`boolean` return prevents RN Android codegen from emitting `VoidKind`,
+   * which would otherwise dispatch asynchronously via `invokeAsync` and race `invalidate()`). The
+   * actual native retirement work still runs off the JS thread while tracked by the teardown
+   * barrier.
+   *
    * @param ownerId canonical decimal owner id to retire, or `""` to retire every owner held by
    *   this runtime.
+   * @returns `true` if the retirement request was accepted, `false` if `ownerId` was invalid.
    */
-  retire(ownerId: string): void;
+  retire(ownerId: string): boolean;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('NativeBlengBridge');

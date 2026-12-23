@@ -282,6 +282,27 @@ fn clear_notification(
 /// Pumps one link's serialized GATT lane completely outside the state mutex.
 pub(crate) fn drive_io_loop(shared: &Shared, connection: u64) {
     loop {
+        if let Some((client, command)) = shared
+            .act(|state, _| crate::link::take_pending_discovery_to_dispatch(state, connection))
+        {
+            if let Err(error) = discover_services(client) {
+                let actions = shared.act(|state, events| {
+                    crate::link::on_discovery_dispatch_failed(
+                        state,
+                        connection,
+                        client,
+                        command,
+                        error.into_event_error(),
+                        events,
+                    )
+                });
+                if actions.is_empty() {
+                    return;
+                }
+                continue;
+            }
+            return;
+        }
         let next = shared.act(|state, _events| crate::io::take_next_to_dispatch(state, connection));
         let Some(dispatch) = next else {
             return;
@@ -482,6 +503,36 @@ pub(crate) fn connect_gatt(
         );
         accept_bool(env, "connectGatt", "connect", called)
     })
+}
+
+pub(crate) fn close_all_gatts() {
+    if let Err(error) = with_context("close all gatts", |env, class, _context| {
+        env.call_static_method(class, "closeAllGatts", "()V", &[])
+            .map_err(|error| failure(env, "closeAllGatts", error))?;
+        Ok(())
+    }) {
+        tracing::warn!(?error, "cannot sweep remaining Android GATT clients");
+    }
+}
+
+pub(crate) fn stop_any_scan() {
+    if let Err(error) = with_context("stop any scan", |env, class, _context| {
+        env.call_static_method(class, "stopAnyScan", "()V", &[])
+            .map_err(|error| failure(env, "stopAnyScan", error))?;
+        Ok(())
+    }) {
+        tracing::warn!(?error, "cannot sweep remaining Android scan callback");
+    }
+}
+
+pub(crate) fn drain_gatt_callbacks() {
+    if let Err(error) = with_context("drain gatt callbacks", |env, class, _context| {
+        env.call_static_method(class, "drainGattCallbacks", "()V", &[])
+            .map_err(|error| failure(env, "drainGattCallbacks", error))?;
+        Ok(())
+    }) {
+        tracing::warn!(?error, "cannot drain Android GATT callback handler");
+    }
 }
 
 pub(crate) fn release_client(client: ClientId) {
@@ -813,8 +864,23 @@ pub(crate) fn create_bond(address: &str, token: i64, pin: Option<&str>) -> Resul
     })
 }
 
-pub(crate) fn remove_bond(address: &str) -> Result<(), BridgeError> {
-    address_bool("removeBond", "remove bond", address)
+pub(crate) fn remove_bond(address: &str, token: i64) -> Result<(), BridgeError> {
+    with_context("remove bond", |env, class, context| {
+        let value = env
+            .new_string(address)
+            .map_err(|error| failure(env, "device address", error))?;
+        let called = env.call_static_method(
+            class,
+            "removeBond",
+            "(Landroid/content/Context;Ljava/lang/String;J)Z",
+            &[
+                JValue::Object(context),
+                JValue::Object(&value),
+                JValue::Long(token),
+            ],
+        );
+        accept_bool(env, "removeBond", "remove bond", called)
+    })
 }
 
 pub(crate) fn clear_pending_pin(address: &str, token: i64) {
@@ -939,21 +1005,6 @@ fn unwatch_bonds() {
         .map_err(|error| failure(env, "unwatchBonds", error))?;
         Ok(())
     });
-}
-
-fn address_bool(method: &str, operation: &str, address: &str) -> Result<(), BridgeError> {
-    with_context(operation, |env, class, context| {
-        let value = env
-            .new_string(address)
-            .map_err(|error| failure(env, "device address", error))?;
-        let called = env.call_static_method(
-            class,
-            method,
-            "(Landroid/content/Context;Ljava/lang/String;)Z",
-            &[JValue::Object(context), JValue::Object(&value)],
-        );
-        accept_bool(env, method, operation, called)
-    })
 }
 
 fn dispatch_descriptor_bool(

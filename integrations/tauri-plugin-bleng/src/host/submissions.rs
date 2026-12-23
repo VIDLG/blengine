@@ -268,14 +268,17 @@ impl HostState {
         &self,
         owner: &Arc<Bleng>,
     ) -> CommandResult<SubmissionReservation<'_>> {
-        let generation = self.owner_generation();
-        if !lock(&self.owner)
-            .live
-            .as_ref()
-            .is_some_and(|live| Arc::ptr_eq(live, owner))
-        {
-            return Err(Failure::shutting_down());
-        }
+        let generation = {
+            let slot = lock(&self.owner);
+            if !slot
+                .live
+                .as_ref()
+                .is_some_and(|live| Arc::ptr_eq(live, owner))
+            {
+                return Err(Failure::shutting_down());
+            }
+            self.owner_generation.load(Ordering::Acquire)
+        };
         let mut pruned = Vec::new();
         let reserved = {
             let mut table = lock(&self.submissions);

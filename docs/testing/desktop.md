@@ -46,8 +46,8 @@ flowchart LR
 
 ## 2. Shared dashboard & browser E2E gates
 
-Upgrade the daemon, CLI and Dashboard together to internal wire v11. A v10 peer could ignore
-`requestId` and cancel the wrong connect. Mixed versions must fail at `hello` without downgrade.
+Upgrade the daemon, CLI and Dashboard together to internal wire v12. Older peers could ignore
+`requestId` or miss PHY commands and cancel the wrong connect. Mixed versions must fail at `hello` without downgrade.
 This does not change the public BLE ABI. During reconnect, a click before the socket opens must
 neither send a connect nor leave a pending attempt after `hello`.
 
@@ -84,7 +84,7 @@ device):
 | Recipe | What it verifies |
 |---|---|
 | `tauri::assets-stale` / `tauri::icon-check` / `tauri::bundle-check` | Verifies content stamps for both UIs (`frontends/dashboard` and `examples/tauri-quickstart/ui`), deterministic `.png`/`.icns` window icons, and 13 bundle invariants per app (identifier, version, Bluetooth plist strings, non-empty `frontendDist`, strict CSP). |
-| `tauri::plugin-check` / `plugin-test` / `plugin-lint` | Compiles `tauri-plugin-bleng` both with and without `dev-fake-backend`, and exercises all 41 commands and ACL permissions under `tauri::test::MockRuntime`. |
+| `tauri::plugin-check` / `plugin-test` / `plugin-lint` | Compiles `tauri-plugin-bleng` both with and without `dev-fake-backend`, and exercises all 47 commands and ACL permissions under `tauri::test::MockRuntime`. |
 | `tauri::workbench-test` / `window-verify` / `quickstart-window-verify` | Verifies single-owner initialization/shutdown guards and asserts both compiled binaries actually embed their `frontendDist` assets (`custom-protocol` active). |
 | `tauri::mobile-check <target>` / `quickstart-mobile-check <target>` | Cross-checks the plugin, workbench, and quickstart libraries for `aarch64-apple-ios` and `aarch64-linux-android`. |
 | `tauri::scene <name>` / `tauri::scenes` | Runs one or all **20 fake-backend scene plans** (`scan`, `scan-filter`, `cancel-connect`, `connect-failure`, `gatt`, `io`, `io-hex`, `notify`, `descriptor`, `link-facts`, `bonds`, `devices-query`, `devices-kinds`, `adopt`, `adopt-platform`, `auto-connect`, `disconnect`, `passive-disconnect`, `recovery`, `recovery-ten`) in a real macOS GUI window and writes `.work/desktop-scenes/<name>.json` receipts. |
@@ -111,7 +111,7 @@ The desktop/Tauri Python RF surface is intentionally slimmed down to a thin UI/W
 
 Native smoke runs store their plan, host log, and receipts under `.work/desktop-radio/native-basic-<uuid>/`; missing CLI/manifest pins fail before opening a transport.
 
-For Tauri Android and iOS physical-phone 18-scene RF (`tauri::{android,ios}-managed-sequence`), see
+For Tauri Android and iOS physical-phone 18-scene RF (`just rf::sequence tauri {android,ios}`), see
 [Mobile in-process RF scene lanes](mobile-scene-lanes.md).
 
 ## macOS Bluetooth TCC grant attribution

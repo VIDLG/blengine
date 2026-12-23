@@ -4,10 +4,15 @@ import 'errors.dart';
 
 /// Owner capability shared by adapter, inventory, and companion lanes.
 class LaneOwner {
-  const LaneOwner({required this.central, required this.isAvailable});
+  const LaneOwner({
+    required this.central,
+    required this.isAvailable,
+    this.isObservationOpen,
+  });
 
   final ffi.CentralInterface central;
   final bool Function() isAvailable;
+  final bool Function()? isObservationOpen;
 }
 
 /// One event yielded by [BlengAdapterObservation].

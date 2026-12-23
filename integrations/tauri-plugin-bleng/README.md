@@ -312,7 +312,7 @@ This crate is its **own workspace** (`[workspace]` in `Cargo.toml`): a plugin bu
 dependency must not rewrite the consuming repository's `Cargo.lock` with Tauri's graph.
 
 ```sh
-pixi run cargo test  --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --features dev-fake-backend  # 30 tests
+pixi run cargo test  --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --features dev-fake-backend  # 82 tests (+2 ignored stress tests)
 pixi run cargo check --manifest-path integrations/tauri-plugin-bleng/Cargo.toml --all-targets
 pixi run just tauri::plugin-lint
 ```

@@ -40,7 +40,9 @@ WHOLE = "whole"
 _RUN_DIRECTORY = re.compile(
     r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-"  # a scene attempt: 0a0b0c0d-1111-…
     r"|\d{4}-\d{2}-\d{2}-"  # a mobile sequence: 2026-11-26-d
-    r"|[a-z]+-\d{8}-)"  # a managed sequence: sequence-20261130-d
+    r"|[a-z]+-\d{8}-"  # a managed sequence: sequence-20261130-d
+    r"|native-basic-[0-9a-f]{8}-"  # a desktop native-basic smoke run
+    r"|\d{8}T\d{6}Z$)"  # a freeze closed-loop UTC timestamp run
 )
 
 
@@ -282,8 +284,12 @@ ACTIVE_WORK_DIRS = frozenset(
         "flutter-ios-managed",
         "ios-native-sequence",
         "ios-scene-driver",
+        "rn-android-managed",
         "rn-engine-reload",
+        "rn-ios-managed",
         "rn-managed",
+        "tauri-android-managed",
+        "tauri-ios-managed",
     }
 )
 

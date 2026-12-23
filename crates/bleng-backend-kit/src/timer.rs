@@ -141,6 +141,7 @@ impl<K: Copy> WatchdogSlot<K> {
 /// Owns the timer thread and the sender every backend clones from.
 pub struct TimerService {
     handle: TimerHandle,
+    thread_id: thread::ThreadId,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -151,8 +152,10 @@ impl TimerService {
         let thread = thread::Builder::new()
             .name("bleng-watchdogs".to_owned())
             .spawn(move || run(receiver, expire))?;
+        let thread_id = thread.thread().id();
         Ok(Self {
             handle: TimerHandle { sender },
+            thread_id,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -160,6 +163,11 @@ impl TimerService {
     /// The sender a backend keeps in its own state to arm deadlines later.
     pub fn handle(&self) -> TimerHandle {
         self.handle.clone()
+    }
+
+    /// Whether the caller is executing on this service's own watchdog thread.
+    pub fn is_current_thread(&self) -> bool {
+        thread::current().id() == self.thread_id
     }
 
     /// Stops the thread and waits for it: bounded by the sentinel, never by a deadline.

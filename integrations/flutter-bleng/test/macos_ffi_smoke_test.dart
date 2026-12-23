@@ -22,12 +22,17 @@ external int _blengCentralRetain(int handle);
 )
 external int _blengCentralRetire(int token);
 
+String? _nonEmptyEnv(String key) {
+  final value = io.Platform.environment[key];
+  return (value != null && value.isNotEmpty) ? value : null;
+}
+
 // flutter_tester has no SwiftPM plugin and hooks_runner filters BLENG_*.
 // Publish this one explicit image to LookupInProcess for the lifetime of the VM.
 void _loadStandaloneImage() {
   final path =
-      io.Platform.environment['BLENG_MACOS_DYLIB'] ??
-      io.Platform.environment['BLENG_FFI_LIBRARY_PATH'];
+      _nonEmptyEnv('BLENG_MACOS_DYLIB') ??
+      _nonEmptyEnv('BLENG_FFI_LIBRARY_PATH');
   if (path == null || path.isEmpty || !io.File(path).existsSync()) {
     throw StateError('Set BLENG_MACOS_DYLIB to the standalone test dylib.');
   }

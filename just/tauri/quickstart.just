@@ -28,7 +28,7 @@ quickstart-build:
 quickstart-run backend="fake":
     #!/usr/bin/env sh
     set -eu
-    case "{{ backend }}" in
+    case {{ quote(backend) }} in
         fake) dir={{ quote(target_dir) }} ;;
         *) dir={{ quote(apple_quickstart_dir) }} ;;
     esac
@@ -62,10 +62,10 @@ quickstart-bundle:
 quickstart-android-minify apk="":
     #!/usr/bin/env sh
     set -eu
-    target="{{ if apk == "" { quickstart_root + "/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk" } else { apk } }}"
+    target={{ quote(if apk == "" { quickstart_root + "/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk" } else { apk }) }}
     if [ ! -f "$target" ]; then
         echo "tauri::quickstart-android-minify: no APK at $target" >&2
-        echo "  build it with the system toolchain, or pass --apk" >&2
+        echo "  build it with the system toolchain, or pass the APK path as an argument" >&2
         exit 1
     fi
     python -m tools.platform.android.minified_seam --expect-minified --apk "$target"

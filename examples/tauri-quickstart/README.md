@@ -52,8 +52,13 @@ sources — the same content rule the dashboard follows.
 ## Run it
 
 ```sh
-pixi run just tauri::quickstart-run          # builds the UI + window, then opens it (fake backend)
-pixi run just tauri::quickstart-run apple    # production CoreBluetooth backend (Rust; no staging needed)
+# 1. Build the window binary (fake backend, or Apple CoreBluetooth backend):
+pixi run just tauri::quickstart-build        # builds UI + fake-backend binary
+pixi run just tauri::quickstart-apple-build  # builds UI + CoreBluetooth binary (Rust; no staging needed)
+
+# 2. Launch the already-built window:
+pixi run just tauri::quickstart-run          # opens the fake-backend binary
+pixi run just tauri::quickstart-run apple    # opens the Apple-linked binary
 ```
 
 `pixi run` exports `CARGO_TARGET_DIR=.work/cargo-target`, so the fake binary is

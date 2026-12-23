@@ -110,6 +110,25 @@ class ScanEvidenceError(RuntimeError):
     """Raised when a sealed RF evidence bundle or candidate artifact fails verification."""
 
 
+FORBIDDEN_IDENTITY_KEYS = frozenset(
+    {"device", "serial", "probe_serial", "team", "udid"}
+)
+PHONE_RELEASE_KEYS = frozenset({"scope", "session_id", "status", "cleanup_errors"})
+
+
+def _forbid_raw_identity_keys(value: Any, label: str) -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in FORBIDDEN_IDENTITY_KEYS:
+                raise ScanEvidenceError(
+                    f"{label} must not leak raw device identifier key {key!r}"
+                )
+            _forbid_raw_identity_keys(child, label)
+    elif isinstance(value, list):
+        for item in value:
+            _forbid_raw_identity_keys(item, label)
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ScanEvidenceError(message)
@@ -410,6 +429,7 @@ def _verify_scene_bundle_detail(
         _require(isinstance(bundle, dict), "bundle.json must be a JSON object")
     else:
         bundle = _read_regular_json(bundle_path, "bundle.json")
+    _forbid_raw_identity_keys(bundle, "bundle.json")
     _require(
         type(bundle.get("schema_version")) is int
         and bundle.get("schema_version") == BUNDLE_SCHEMA_VERSION,
@@ -479,8 +499,13 @@ def _verify_scene_bundle_detail(
         loaded[key] = doc
 
     driver_record = loaded["driver_record"]
+    _forbid_raw_identity_keys(driver_record, "driver record")
     _require(
         driver_record.get("status") == "passed", "driver record status is not passed"
+    )
+    _require(
+        driver_record.get("primary_error") is None,
+        "driver record must not carry a primary_error",
     )
     _require(driver_record.get("plan") == scene.name, "driver record scene mismatch")
     _require(driver_record.get("run_id") == run_id, "driver run_id mismatch")
@@ -502,7 +527,8 @@ def _verify_scene_bundle_detail(
         driver_record.get(app_hash_key) == bundle["app_sha256"],
         f"driver record {app_hash_key} mismatch",
     )
-    expected_phases = [phase.name for phase in phases_for(scene)]
+    scene_phases = phases_for(scene)
+    expected_phases = [phase.name for phase in scene_phases]
     phases = driver_record.get("phases")
     _require(
         isinstance(phases, list)
@@ -522,18 +548,37 @@ def _verify_scene_bundle_detail(
         )
 
     fixture_doc = loaded["fixture"]
+    _forbid_raw_identity_keys(fixture_doc, "fixture record")
     _require(
         fixture_doc.get("protocol") == "nrfix-gatt-v1",
         "fixture record must declare single-protocol nrfix-gatt-v1",
     )
     _require(fixture_doc.get("scene") == scene.name, "fixture record scene mismatch")
     _require(fixture_doc.get("run_id") == run_id, "fixture record run_id mismatch")
+    adv_event = fixture_doc.get("advertising_event")
+    _require(
+        isinstance(adv_event, dict) and adv_event.get("event") == "advertising",
+        "fixture record missing valid advertising_event",
+    )
     closing = _verify_idle_inspection(
         fixture_doc.get("closing_inspection"), "fixture close"
     )
     _require(
         closing["profile_sha256"] == profile_sha256,
         "fixture closing profile_sha256 does not match bundle profile_sha256",
+    )
+    expected_host_actions = [
+        phase.host for phase in scene_phases if phase.host is not None
+    ]
+    host_actions = fixture_doc.get("host_actions")
+    _require(
+        isinstance(host_actions, list)
+        and [
+            action.get("action") if isinstance(action, dict) else None
+            for action in host_actions
+        ]
+        == expected_host_actions,
+        f"scene {scene.name} fixture host_actions mismatch",
     )
     if scene.kind in FAULT_KINDS:
         expected_op, expected_role, expected_decision = FAULT_SPECS[scene.kind]
@@ -551,15 +596,26 @@ def _verify_scene_bundle_detail(
             hold.get("decision") == expected_decision,
             f"fault scene {scene.name} peer_hold decision mismatch",
         )
+        seq = hold.get("seq")
+        _require(
+            type(seq) is int and seq > 0,
+            f"fault scene {scene.name} peer_hold seq must be a positive int",
+        )
         held = hold.get("held")
         _require(
-            isinstance(held, dict) and held.get("event") == "fault-held",
-            f"fault scene {scene.name} missing fault-held evidence",
+            isinstance(held, dict)
+            and held.get("event") == "fault-held"
+            and type(held.get("seq")) is int
+            and held.get("seq") == seq,
+            f"fault scene {scene.name} missing or mismatched fault-held evidence",
         )
         terminal = hold.get("terminal")
         _require(
-            isinstance(terminal, dict) and terminal.get("event") == "fault-completed",
-            f"fault scene {scene.name} missing fault-completed terminal event",
+            isinstance(terminal, dict)
+            and terminal.get("event") == "fault-completed"
+            and type(terminal.get("seq")) is int
+            and terminal.get("seq") == seq,
+            f"fault scene {scene.name} missing or mismatched fault-completed terminal event",
         )
         expected_code = FAULT_OUTCOME_CODE[expected_decision]
         _require(
@@ -573,19 +629,6 @@ def _verify_scene_bundle_detail(
                 and terminal.get("att_code") == REJECT_ATT_RESULT,
                 f"fault scene {scene.name} terminal att_code mismatch",
             )
-        host_actions = fixture_doc.get("host_actions")
-        _require(
-            isinstance(host_actions, list),
-            f"fault scene {scene.name} missing or invalid host_actions list",
-        )
-        action_names = [a.get("action") for a in host_actions if isinstance(a, dict)]
-        expected_resolution = (
-            "hold-release" if expected_decision == "commit" else "hold-reject"
-        )
-        _require(
-            "hold-arm" in action_names and expected_resolution in action_names,
-            f"fault scene {scene.name} missing host fault actions",
-        )
     return bundle, fixture_doc
 
 
@@ -654,6 +697,7 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
     if not session_dir.is_dir() or session_dir.is_symlink():
         raise ScanEvidenceError(f"session directory invalid: {session_dir}")
     doc = _read_regular_json(session_dir / "session.json", "session.json")
+    _forbid_raw_identity_keys(doc, "session.json")
     _require(
         type(doc.get("schema_version")) is int
         and doc.get("schema_version") == BUNDLE_SCHEMA_VERSION,
@@ -680,6 +724,7 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
     phone = doc.get("phone_release")
     _require(
         isinstance(phone, dict)
+        and set(phone.keys()) == PHONE_RELEASE_KEYS
         and phone.get("status") == "released"
         and phone.get("session_id") == session_id
         and phone.get("scope") == expected_phone_scope
@@ -776,9 +821,15 @@ def verify_path(target: Path) -> dict[str, Any]:
     """Verify either a batched `session.json` directory or a single `bundle.json` directory."""
     if target.is_symlink():
         raise ScanEvidenceError(f"evidence target must not be a symlink: {target}")
-    if (target / "session.json").is_file():
+    has_session = os.path.lexists(target / "session.json")
+    has_bundle = os.path.lexists(target / "bundle.json")
+    if has_session and has_bundle:
+        raise ScanEvidenceError(
+            f"evidence directory must not contain both session.json and bundle.json: {target}"
+        )
+    if has_session:
         return verify_session_bundle(target)
-    if (target / "bundle.json").is_file():
+    if has_bundle:
         return verify_scene_bundle(target)
     raise ScanEvidenceError(f"no session.json or bundle.json found under {target}")
 

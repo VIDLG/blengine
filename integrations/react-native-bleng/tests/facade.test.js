@@ -1063,4 +1063,113 @@ describe('close', () => {
     expect(central.isClosed).toBe(true)
     expect(shutdown).toHaveBeenCalledTimes(2)
   })
+
+  it('preserves an explicit native scan terminal buffered before owner close completes', async () => {
+    const { ForeignScanEndReason } = require('../src/generated/bleng_ffi')
+    const adv = {
+      peripheral: {
+        key: () => 'p-1',
+        localName: () => 'DK-A',
+        samePeripheral: () => false,
+        beginConnect: jest.fn(),
+        beginAutoConnect: jest.fn(),
+      },
+      localName: 'DK-A',
+      advertisedServices: [],
+      manufacturerData: [],
+      serviceData: [],
+      rssi: -50,
+      connectable: true,
+    }
+    const scanLane = {
+      isScanning: () => true,
+      waitStarted: jest.fn(async () => undefined),
+      cancelStart: jest.fn(async () => 0),
+      nextObservations: jest.fn(async () => ({
+        advertisements: [adv],
+        ended: { reason: ForeignScanEndReason.Overflow, failure: undefined },
+      })),
+      beginStop: jest.fn(),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginScan: jest.fn(() => scanLane),
+    })
+
+    const { central } = await createStartedCentral()
+    const scan = central.beginScan({ serviceUuids: [], allowDuplicates: false })
+    const first = await scan.nextEvent(1_000)
+    expect(first.kind).toBe('advertisement')
+
+    await central.close()
+    // The explicit Overflow terminal already buffered in the batch must not be masked by ownerClosed.
+    const terminal = await scan.nextEvent(1_000)
+    expect(terminal).toEqual({
+      kind: 'ended',
+      ended: { reason: 'overflowed', failure: undefined },
+    })
+    expect(scanLane.nextObservations).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves an explicit native subscription terminal when close finishes during pull', async () => {
+    const { ForeignNotificationEndReason } = require('../src/generated/bleng_ffi')
+    const { wrapGattSession } = require('../src/facade/gatt')
+    let available = true
+    let resolveBatch
+    const notifications = {
+      wait: jest.fn(async () => undefined),
+      cancel: jest.fn(async () => 0),
+      nextObservations: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveBatch = resolve
+          }),
+      ),
+      beginDisable: jest.fn(),
+      detach: jest.fn(),
+    }
+    const session = wrapGattSession(
+      {
+        services: () => [
+          {
+            uuid: { value: '0000180d-0000-1000-8000-00805f9b34fb' },
+            primary: true,
+            characteristics: [
+              {
+                id: 1n,
+                uuid: { value: '00002a37-0000-1000-8000-00805f9b34fb' },
+                properties: {
+                  readable: false,
+                  writableWithResponse: false,
+                  writableWithoutResponse: false,
+                  notifiable: true,
+                  indicatable: false,
+                },
+                descriptors: [],
+              },
+            ],
+          },
+        ],
+        sameSession: () => false,
+        awaitInvalidated: jest.fn(),
+        beginReadCharacteristic: jest.fn(),
+        beginWriteCharacteristic: jest.fn(),
+        beginReadDescriptor: jest.fn(),
+        beginWriteDescriptor: jest.fn(),
+        beginEnableNotifications: jest.fn(() => notifications),
+      },
+      () => available,
+    )
+    const sub = session.services[0].characteristics[0].beginSubscription()
+    const pending = sub.nextEvent(1_000)
+    available = false
+    resolveBatch({
+      values: [new Uint8Array([0x42]).buffer],
+      ended: ForeignNotificationEndReason.Overflow,
+    })
+    await expect(pending).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'overflowed' },
+    })
+  })
 })

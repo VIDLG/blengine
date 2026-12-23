@@ -1078,7 +1078,7 @@ describe("the typed Tauri surface", () => {
 });
 
 describe("the browser carrier", () => {
-  it("only tracks connects sent on an open socket, including during reconnect", () => {
+  it("only tracks connects sent on an open socket, including during reconnect", async () => {
     vi.unstubAllGlobals();
     const listeners = new Map<string, (event: unknown) => void>();
     const sockets: FakeSocket[] = [];
@@ -1135,6 +1135,101 @@ describe("the browser carrier", () => {
 
     listeners.get("message")?.({ data: JSON.stringify({ type: "bye" }) });
     expect(frames).toEqual([{ type: "bye" }]);
+
+    // Malformed / non-conforming JSON frames must be dropped before reaching the reducer.
+    for (const bad of [
+      "null",
+      "42",
+      "[]",
+      JSON.stringify({}),
+      JSON.stringify({ type: "unknownFrame" }),
+      JSON.stringify({ type: "hello" }),
+      JSON.stringify({
+        type: "hello",
+        protocolVersion: PROTOCOL_VERSION,
+        contractVersion: 1,
+        platform: "apple",
+        adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
+        clientId: "c1",
+        scan: { state: "active" },
+        connections: [],
+        subscriptions: [],
+      }),
+      JSON.stringify({
+        type: "hello",
+        protocolVersion: PROTOCOL_VERSION,
+        contractVersion: 1,
+        platform: "apple",
+        adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
+        clientId: "c1",
+        scan: { state: "idle" },
+        connections: [],
+        subscriptions: [null],
+      }),
+      JSON.stringify({ type: "gatt", connection: "1", session: "1", services: [null] }),
+      JSON.stringify({ type: "devices", kind: "connected", devices: [null] }),
+      JSON.stringify({
+        type: "adapter",
+        adapter: { state: "poweredOn", scanAuthorization: {}, connectionAuthorization: "authorized", name: null },
+      }),
+      JSON.stringify({ type: "event", peripheral: 123 }),
+      JSON.stringify({
+        type: "error",
+        category: "protocol",
+        domain: "input",
+        code: "spoof",
+        message: "bad",
+        lostGattObservation: true,
+      }),
+      JSON.stringify({ type: "bye", connection: { toString: null, valueOf: null } }),
+      JSON.stringify({ type: "bye", connection: "1" }),
+      JSON.stringify({ type: "disconnected", connection: "1", session: "999" }),
+      JSON.stringify({ type: "error", code: "missing.fields" }),
+    ]) {
+      listeners.get("message")?.({ data: bad });
+    }
+    expect(frames).toEqual([{ type: "bye" }]);
+
+    // Prototype-property connection ids must never resolve Object.prototype methods or mutate __proto__ in apply().
+    const protoState = apply(initialState(), {
+      type: "gatt",
+      connection: "toString",
+      session: "1",
+      services: [],
+    });
+    expect(Object.prototype.hasOwnProperty.call(protoState.connections, "toString")).toBe(true);
+    expect(protoState.connections["toString"]?.gattSession).toBe("1");
+
+    const connectedProto = apply(initialState(), {
+      type: "connected",
+      connection: "toString",
+    });
+    expect(Object.prototype.hasOwnProperty.call(connectedProto.connections, "toString")).toBe(true);
+    expect(connectedProto.connections["toString"]?.services).toEqual([]);
+
+    const helloProto = apply(initialState(), {
+      ...startView,
+      type: "hello",
+      protocolVersion: PROTOCOL_VERSION,
+      clientId: "test",
+      connections: ["__proto__"],
+      subscriptions: [{ connection: "__proto__", session: "1", characteristic: "__proto__", subscription: "1" }],
+    });
+    expect(Object.getPrototypeOf(helloProto.connections)).toBe(Object.prototype);
+    expect(Object.prototype.hasOwnProperty.call(helloProto.connections, "__proto__")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(helloProto.connections["__proto__"]!.subscriptions, "__proto__")).toBe(true);
+
+    // Invalid subprotocol tokens must not throw synchronously and must close asynchronously.
+    const badClose = vi.fn();
+    const badTransport = webSocketTransport("bad token\r\n", {
+      onOpen: vi.fn(),
+      onFrame: vi.fn(),
+      onClose: badClose,
+    });
+    expect(badClose).not.toHaveBeenCalled();
+    expect(badTransport.send({ type: "status" })).toBe(false);
+    await Promise.resolve();
+    expect(badClose).toHaveBeenCalledWith(false);
     vi.unstubAllGlobals();
   });
 });

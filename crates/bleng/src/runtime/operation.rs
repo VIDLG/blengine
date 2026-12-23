@@ -236,7 +236,7 @@ impl<T: Send + 'static> OperationTicket<T> {
             control,
             result_slot: ResultSlot {
                 submission_state,
-                operation: Arc::new(StdMutex::new(Some(self))),
+                operation: Arc::new(StdMutex::new(SlotState::Pending(self))),
                 #[cfg(test)]
                 wait_pause: Arc::new(StdMutex::new(None)),
             },
@@ -254,8 +254,15 @@ impl<T: Send + 'static> OperationTicket<T> {
     }
 }
 
+enum SlotState<T> {
+    Pending(OperationTicket<T>),
+    Claimed,
+    Ready(Result<T, WaiterError>),
+    Consumed,
+}
+
 struct ResultClaim<T> {
-    slot: Arc<StdMutex<Option<OperationTicket<T>>>>,
+    slot: Arc<StdMutex<SlotState<T>>>,
     ticket: Option<OperationTicket<T>>,
 }
 
@@ -274,15 +281,31 @@ impl<T: Send + 'static> ResultClaim<T> {
             .expect("the ticket was present above")
             .decode(outcome)
     }
+
+    fn stash_ready(&self, result: Result<T, WaiterError>) {
+        if let Ok(mut slot) = self.slot.lock()
+            && matches!(*slot, SlotState::Claimed | SlotState::Consumed)
+        {
+            *slot = SlotState::Ready(result);
+        }
+    }
+
+    fn mark_consumed(&self) {
+        if let Ok(mut slot) = self.slot.lock()
+            && matches!(*slot, SlotState::Claimed)
+        {
+            *slot = SlotState::Consumed;
+        }
+    }
 }
 
 impl<T> Drop for ResultClaim<T> {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket.take()
             && let Ok(mut slot) = self.slot.lock()
-            && slot.is_none()
+            && matches!(*slot, SlotState::Claimed)
         {
-            *slot = Some(ticket);
+            *slot = SlotState::Pending(ticket);
         }
     }
 }
@@ -303,7 +326,7 @@ impl CompletionProbe {
 
 /// Single-consumer result ownership for a typed operation.
 pub(crate) struct ResultSlot<T> {
-    operation: Arc<StdMutex<Option<OperationTicket<T>>>>,
+    operation: Arc<StdMutex<SlotState<T>>>,
     submission_state: Arc<SubmissionState>,
     #[cfg(test)]
     wait_pause: Arc<StdMutex<Option<tests::WaitPause>>>,
@@ -313,9 +336,77 @@ impl<T> ResultSlot<T> {
     pub(crate) fn completion_probe(&self) -> CompletionProbe {
         CompletionProbe(Arc::clone(&self.submission_state))
     }
+
+    pub(crate) fn stash_ready(&self, result: Result<T, WaiterError>) {
+        if let Ok(mut slot) = self.operation.lock()
+            && matches!(*slot, SlotState::Claimed | SlotState::Consumed)
+        {
+            *slot = SlotState::Ready(result);
+        }
+    }
+}
+
+pub(crate) enum ClaimedWait<T, F> {
+    Ready(Result<T, WaiterError>),
+    Scheduled {
+        future: F,
+        delivery_rx: tokio::sync::oneshot::Receiver<Result<T, WaiterError>>,
+    },
 }
 
 impl<T: Send + 'static> ResultSlot<T> {
+    pub(crate) fn claim_cancel_safe_wait_until(
+        &self,
+        deadline: Instant,
+    ) -> Result<
+        ClaimedWait<T, impl std::future::Future<Output = ()> + Send + 'static + use<T>>,
+        WaiterError,
+    > {
+        let operation = {
+            let mut slot = self
+                .operation
+                .lock()
+                .map_err(|_| WaiterError::TransportFault)?;
+            match std::mem::replace(&mut *slot, SlotState::Claimed) {
+                SlotState::Pending(ticket) => ticket,
+                SlotState::Ready(ready) => {
+                    *slot = SlotState::Consumed;
+                    return Ok(ClaimedWait::Ready(ready));
+                }
+                prev @ (SlotState::Claimed | SlotState::Consumed) => {
+                    *slot = prev;
+                    return Err(WaiterError::OperationResultConsumed);
+                }
+            }
+        };
+        let (delivery_tx, delivery_rx) = tokio::sync::oneshot::channel();
+        let mut claim = ResultClaim {
+            slot: Arc::clone(&self.operation),
+            ticket: Some(operation),
+        };
+        #[cfg(test)]
+        let slot = self.clone();
+        Ok(ClaimedWait::Scheduled {
+            delivery_rx,
+            future: async move {
+                #[cfg(test)]
+                slot.pause_wait(false).await;
+                let result = claim.wait_until(deadline).await;
+                #[cfg(test)]
+                slot.pause_wait(true).await;
+                if matches!(result, Err(WaiterError::Timeout)) {
+                    let _ = delivery_tx.send(result);
+                } else {
+                    match delivery_tx.send(result) {
+                        Ok(()) => claim.mark_consumed(),
+                        Err(unsent) => claim.stash_ready(unsent),
+                    }
+                }
+            },
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn claim_wait_until(
         &self,
         deadline: Instant,
@@ -323,25 +414,20 @@ impl<T: Send + 'static> ResultSlot<T> {
         impl std::future::Future<Output = Result<T, WaiterError>> + Send + 'static + use<T>,
         WaiterError,
     > {
-        let operation = self
-            .operation
-            .lock()
-            .map_err(|_| WaiterError::TransportFault)?
-            .take()
-            .ok_or(WaiterError::OperationResultConsumed)?;
-        let mut claim = ResultClaim {
-            slot: Arc::clone(&self.operation),
-            ticket: Some(operation),
-        };
-        #[cfg(test)]
-        let slot = self.clone();
+        let claimed = self.claim_cancel_safe_wait_until(deadline)?;
         Ok(async move {
-            #[cfg(test)]
-            slot.pause_wait(false).await;
-            let result = claim.wait_until(deadline).await;
-            #[cfg(test)]
-            slot.pause_wait(true).await;
-            result
+            match claimed {
+                ClaimedWait::Ready(result) => result,
+                ClaimedWait::Scheduled {
+                    future,
+                    delivery_rx,
+                } => {
+                    future.await;
+                    delivery_rx
+                        .await
+                        .unwrap_or(Err(WaiterError::TransportFault))
+                }
+            }
         })
     }
 }

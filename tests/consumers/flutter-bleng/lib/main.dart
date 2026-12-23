@@ -137,15 +137,14 @@ class _WorkbenchShell extends StatelessWidget {
                   children: <Widget>[
                     ElevatedButton(
                       key: const Key(WorkbenchIds.startSession),
-                      onPressed: controller.sessionState == 'started' ||
-                              controller.sessionState == 'starting'
-                          ? null
-                          : () => unawaited(controller.startSession()),
+                      onPressed: controller.canStartSession
+                          ? () => unawaited(controller.startSession())
+                          : null,
                       child: const Text('Start Session'),
                     ),
                     OutlinedButton(
                       key: const Key(WorkbenchIds.closeSession),
-                      onPressed: controller.sessionState == 'started'
+                      onPressed: controller.canCloseSession
                           ? () => unawaited(controller.closeSession())
                           : null,
                       child: const Text('Close Session'),

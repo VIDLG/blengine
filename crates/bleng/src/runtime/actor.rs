@@ -568,7 +568,7 @@ impl BlengActor {
         }
         for event in public_events {
             if self.publish_event(event).is_err() {
-                return;
+                break;
             }
         }
         if requested {

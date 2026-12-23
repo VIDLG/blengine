@@ -60,19 +60,42 @@ def zip_directory_bound(
     """
     stream.seek(0, os.SEEK_END)
     length = stream.tell()
-    stream.seek(max(0, length - 65_557))
+    tail_start = max(0, length - 65_557)
+    stream.seek(tail_start)
     tail = stream.read(65_557)
     offset = tail.rfind(b"PK\x05\x06")
     require(offset >= 0 and len(tail) - offset >= 22, "bad ZIP end record")
-    _, disk, directory_disk, disk_entries, entries, directory_size, _, comment = (
-        struct.unpack("<4s4H2IH", tail[offset : offset + 22])
-    )
+    eocd_pos = tail_start + offset
+    if eocd_pos >= 20:
+        if offset >= 20:
+            locator = tail[offset - 20 : offset]
+        else:
+            stream.seek(eocd_pos - 20)
+            locator = stream.read(20)
+        require(
+            not locator.startswith(b"PK\x06\x07"),
+            "ZIP64/multi-disk/oversized ZIP directory is unsupported",
+        )
+    (
+        _,
+        disk,
+        directory_disk,
+        disk_entries,
+        entries,
+        directory_size,
+        directory_offset,
+        comment,
+    ) = struct.unpack("<4s4H2IH", tail[offset : offset + 22])
     require(offset + 22 + comment == len(tail), "bad ZIP end/comment length")
     require(
         disk == directory_disk == 0
         and disk_entries == entries
+        and entries != 0xFFFF
+        and directory_size != 0xFFFFFFFF
+        and directory_offset != 0xFFFFFFFF
         and entries <= max_entries
-        and directory_size <= 16 * 1024 * 1024,
+        and directory_size <= 16 * 1024 * 1024
+        and directory_offset + directory_size <= eocd_pos,
         "ZIP64/multi-disk/oversized ZIP directory is unsupported",
     )
     stream.seek(0)

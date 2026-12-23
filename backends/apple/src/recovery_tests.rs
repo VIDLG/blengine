@@ -498,6 +498,7 @@ fn recovery_denies_submission_but_preserves_stopped_scan_and_terminal_cancellati
         shared: controller.shared.clone(),
         controller,
         timers: TimerService::start(|_, _| {}).unwrap(),
+        dispose_gate: Mutex::new(()),
     });
     let gate = bleng_core::BackendGate::new(backend.clone(), Arc::new(Sink)).unwrap();
     let scan = ScanSessionId { value: 8 };
@@ -535,4 +536,130 @@ fn recovery_denies_submission_but_preserves_stopped_scan_and_terminal_cancellati
             .iter()
             .all(|(_, count)| *count == 0)
     );
+}
+
+#[test]
+fn concurrent_dispose_serializes_and_drains_delegate_queue_before_returning() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+
+    let controller = isolated_controller();
+    let backend = Arc::new(AppleBackend {
+        shared: controller.shared.clone(),
+        controller,
+        timers: TimerService::start(|_, _| {}).unwrap(),
+        dispose_gate: Mutex::new(()),
+    });
+
+    // Block the serial delegate queue so we prove `dispose_inner()` drains `self.queue` and
+    // serializes a second concurrent `dispose()` behind that drain.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let drained = Arc::new(AtomicBool::new(false));
+    let drained_bg = Arc::clone(&drained);
+    backend.controller.queue.0.exec_async(move || {
+        entered_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        drained_bg.store(true, Ordering::SeqCst);
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let b1 = Arc::clone(&backend);
+    let t1 = std::thread::spawn(move || b1.dispose());
+    std::thread::sleep(Duration::from_millis(30));
+
+    let b2 = Arc::clone(&backend);
+    let (t2_done_tx, t2_done_rx) = mpsc::channel();
+    let t2 = std::thread::spawn(move || {
+        let res = b2.dispose();
+        let _ = t2_done_tx.send(drained.load(Ordering::SeqCst));
+        res
+    });
+
+    // Neither dispose caller may return while the delegate queue callback is still executing.
+    assert!(
+        t2_done_rx.recv_timeout(Duration::from_millis(80)).is_err(),
+        "second dispose() returned before first dispose() finished draining delegate queue"
+    );
+    release_tx.send(()).unwrap();
+    assert!(t2_done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+    t1.join().unwrap().unwrap();
+    t2.join().unwrap().unwrap();
+}
+
+#[test]
+fn rollback_from_queued_recovery_preserves_lost_state_on_subsequent_loss() {
+    use objc2_core_bluetooth::{CBManagerAuthorization, CBManagerState};
+
+    // Regression for C2-3: when `replace_if_needed()` rolls back to the retained manager,
+    // `state.recovery` must be `Recovery::Queued` (not `Recovery::AwaitingState`) before calling
+    // `handle_adapter_state_change` so `Resetting`/`PoweredOff`/`Unknown` keeps `Recovery::Lost`
+    // even when the prior snapshot was already `PoweredOff` (`was_usable == false`).
+    for code in [
+        CBManagerState::Resetting,
+        CBManagerState::PoweredOff,
+        CBManagerState::Unknown,
+    ] {
+        let mut state = connected_state(ConnectionId { value: 1 });
+        let _ = state.quarantine_connection(ConnectionId { value: 1 });
+        state.adapter = crate::mapper::adapter_snapshot(
+            CBManagerState::PoweredOff,
+            CBManagerAuthorization::AllowedAlways,
+        );
+        state.recovery = Recovery::Queued;
+        let mut events = Vec::new();
+        let _ = crate::connection::handle_adapter_state_change(
+            &mut state,
+            code,
+            CBManagerAuthorization::AllowedAlways,
+            &mut events,
+        );
+        assert_eq!(
+            state.recovery,
+            Recovery::Lost,
+            "rollback with {code:?} must keep Recovery::Lost armed"
+        );
+    }
+}
+
+#[test]
+fn reentrant_dispose_from_delegate_queue_does_not_deadlock_on_dispose_gate() {
+    use std::sync::mpsc;
+
+    let controller = isolated_controller();
+    let backend = Arc::new(AppleBackend {
+        shared: controller.shared.clone(),
+        controller,
+        timers: TimerService::start(|_, _| {}).unwrap(),
+        dispose_gate: Mutex::new(()),
+    });
+
+    // Simulate a delegate callback running on this backend's serial queue that calls `dispose()`
+    // re-entrantly while an external caller already holds `dispose_gate` waiting in `exec_sync`.
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let bg_backend = Arc::clone(&backend);
+    backend.controller.queue.0.exec_async(move || {
+        let _queue_guard = crate::delegate::DelegateQueueGuard::enter(&bg_backend.controller);
+        entered_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // External thread now holds `dispose_gate` and is blocked inside `queue.exec_sync`:
+        // this re-entrant `dispose()` MUST return `Ok(())` immediately instead of deadlocking.
+        bg_backend.dispose().unwrap();
+    });
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let external = Arc::clone(&backend);
+    let (done_tx, done_rx) = mpsc::channel();
+    let t = std::thread::spawn(move || {
+        let res = external.dispose();
+        let _ = done_tx.send(res);
+    });
+    std::thread::sleep(Duration::from_millis(40));
+    release_tx.send(()).unwrap();
+    done_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("re-entrant dispose from delegate queue deadlocked")
+        .unwrap();
+    t.join().unwrap();
 }

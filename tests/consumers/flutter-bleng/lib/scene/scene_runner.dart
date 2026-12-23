@@ -859,6 +859,8 @@ void Function() startSceneWatcher(
       } else {
         parseFailureSince = null;
       }
+    } catch (_) {
+      // Transient container/IPC read errors (e.g. partial file during copy) are retried on the next tick.
     } finally {
       running = false;
     }

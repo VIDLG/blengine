@@ -3013,3 +3013,50 @@ fn stale_generation_tasks_cannot_clobber_reopened_owner() {
     // Clean up reopened owner.
     block(state.retire()).expect("reopened owner retires cleanly");
 }
+
+#[test]
+fn shutdown_retires_open_scan_lane_as_owner_retired_not_detached() {
+    let app = assembled();
+    let app_handle = handle(&app);
+    block(commands::initialize(state(&app))).expect("initialized");
+    let start = block(commands::begin_scan(state(&app), None, None)).expect("scan begins");
+    let started = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        Some(5_000),
+    ))
+    .expect("scan starts");
+    let lane = state(&app).scan_lane().expect("scan lane installed");
+    assert_eq!(lane.session.value.to_string(), started.session);
+    // Drain the initial fake advertisement so the next pull blocks waiting for scan events.
+    let first = block(lane.delivery.next_event()).expect("initial advertisement");
+    assert!(matches!(
+        first,
+        bleng::lanes::ScanEvent::Advertisement { .. }
+    ));
+
+    // Start a pull on the delivery, then retire the host owner. Because `take_owner` no longer
+    // detaches observation deliveries prematurely, `Bleng::shutdown()` must revoke the lane as
+    // `OwnerRetired` instead of misreporting `Detached`.
+    let ended = block(async {
+        let delivery = Arc::clone(&lane.delivery);
+        let pull = tokio::spawn(async move { delivery.next_event().await });
+        tokio::task::yield_now().await;
+        super::shutdown(&app_handle)
+            .await
+            .expect("owner retires cleanly");
+        pull.await.expect("pull join")
+    });
+    assert!(
+        matches!(ended, Err(bleng::lanes::ScanDeliveryError::OwnerRetired)),
+        "expected OwnerRetired across owner shutdown, got {ended:?}"
+    );
+}
+
+#[test]
+fn adapter_next_without_installed_state_returns_shutting_down() {
+    let app = tauri::test::mock_app();
+    let failure = block(super::adapter_next(app.handle(), 0, Some(100)))
+        .expect_err("adapter_next before plugin install must fail closed, not panic");
+    assert_eq!(failure.code, Failure::shutting_down().code);
+}

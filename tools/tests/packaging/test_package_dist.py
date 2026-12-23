@@ -36,6 +36,7 @@ def declared(**overrides: object) -> dict:
 def clean_tree() -> dict[str, str]:
     return {
         "package.json": json.dumps(declared()),
+        "LICENSE": "MIT\n",
         "index.ts": "export {}\n",
         "ios/Package.swift": 'let package = Package(name: "X")\n',
     }
@@ -69,6 +70,7 @@ class CheckTreeTests(unittest.TestCase):
         for directory in (
             "node_modules/pkg",
             "android/.cxx/debug",
+            "android/.kotlin/sessions",
             "site/api",
             ".build/db",
         ):
@@ -115,15 +117,29 @@ class EntryPointTests(unittest.TestCase):
         (self.root / "package").mkdir()
 
     def test_a_missing_main_is_named(self) -> None:
+        (self.root / "package" / "LICENSE").write_text("MIT\n", encoding="utf-8")
         missing = package_dist._required_entry_points(self.root, declared())
         self.assertIn("main entry point missing: index.ts", missing)
 
+    def test_a_missing_license_is_named(self) -> None:
+        (self.root / "package" / "index.ts").write_text("export {}\n", encoding="utf-8")
+        (self.root / "package" / "ios").mkdir()
+        (self.root / "package" / "ios" / "Package.swift").write_text(
+            "x\n", encoding="utf-8"
+        )
+        self.assertEqual(
+            package_dist._required_entry_points(self.root, declared()),
+            ["required file missing: LICENSE"],
+        )
+
     def test_an_allowlist_entry_that_matched_nothing_is_named(self) -> None:
+        (self.root / "package" / "LICENSE").write_text("MIT\n", encoding="utf-8")
         (self.root / "package" / "index.ts").write_text("export {}\n", encoding="utf-8")
         missing = package_dist._required_entry_points(self.root, declared())
         self.assertEqual(missing, ["`files` entry matched nothing: ios/"])
 
     def test_a_fully_materialized_package_has_no_gaps(self) -> None:
+        (self.root / "package" / "LICENSE").write_text("MIT\n", encoding="utf-8")
         (self.root / "package" / "index.ts").write_text("export {}\n", encoding="utf-8")
         (self.root / "package" / "ios").mkdir()
         (self.root / "package" / "ios" / "Package.swift").write_text(
@@ -222,8 +238,21 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(manifest["name"], "@blengine/example")
         self.assertEqual(manifest["version"], "1.2.3")
         self.assertTrue(manifest["private"])
-        self.assertEqual(manifest["entries"], 3)
+        self.assertEqual(manifest["entries"], 4)
         self.assertGreater(manifest["unpacked_bytes"], 0)
+
+    def test_package_npm_injects_repository_license_when_missing(self) -> None:
+        files = clean_tree()
+        files.pop("LICENSE")
+        packed = package_dist.package_npm(
+            self.source, self.dist, runner=self.runner_writing(files)
+        )
+        self.assertEqual(
+            read_tar_text(packed.tarball, "package/LICENSE"),
+            (package_dist.PROJECT_ROOT / "LICENSE").read_text(encoding="utf-8"),
+        )
+        verified = package_dist.verify_package(packed.manifest.parent)
+        self.assertEqual(verified["name"], "@blengine/example")
 
     def test_the_manifest_is_reproducible_without_a_timestamp(self) -> None:
         first = package_dist.package_npm(
@@ -1221,6 +1250,20 @@ class PubPackageTests(unittest.TestCase):
             (repo / "sneaky-link").symlink_to(root / "nonexistent")
             with self.assertRaisesRegex(RuntimeError, "symlink"):
                 android_audit.audit_maven(repo, version="1.0.0")
+
+            # 3b. package_swiftpm refuses a symlinked root before mutating existing dist.
+            real_apple = write_release_apple(root / "real-apple")
+            packed_apple = package_dist.package_swiftpm(
+                real_apple, dist, version="1.2.3"
+            )
+            symlink_apple = root / "apple-symlink"
+            symlink_apple.symlink_to(real_apple)
+            with self.assertRaisesRegex(
+                package_dist.PackageError, "refusing symlinked SwiftPM root"
+            ):
+                package_dist.package_swiftpm(symlink_apple, dist, version="1.2.3")
+            self.assertTrue(packed_apple.manifest.is_file())
+            shutil.rmtree(dist / "bleng-apple")
 
             # 4. stale_release reports cannot-export instead of crashing with uncaught PackageError.
             source = package_dist.PROJECT_ROOT / "integrations" / "flutter-bleng"

@@ -708,4 +708,114 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(evidenceHtml).toContain(`data-testid="${Ids.snapshot.adapterState("evidence-")}"`);
     expect(evidenceHtml).toContain(`data-testid="${Ids.workbench.lifecycleEvidence}"`);
   });
+
+  it("guards concurrent startScan submissions and detaches orphaned scans after closeSession", async () => {
+    const scanGate = deferred<ScanLane>();
+    let beginScanCalls = 0;
+    const detachMock = vi.fn(async () => {});
+    const fake = createFakeClient({
+      beginScan: async () => {
+        beginScanCalls += 1;
+        return scanGate.promise;
+      },
+    });
+    const ctrl = new SceneHarnessController(fake.client);
+    await ctrl.startSession();
+
+    const first = ctrl.startScan();
+    expect(ctrl.getSnapshot().canStartScan).toBe(false);
+    // A second overlapping call must be ignored while beginScan is in flight.
+    await ctrl.startScan();
+    expect(beginScanCalls).toBe(1);
+
+    // Closing the session while beginScan is in flight must detach the resolved scan
+    // and never resurrect a ScanRun on the closed owner.
+    await ctrl.closeSession();
+    scanGate.resolve({
+      operation: 1,
+      isScanning: false,
+      waitUntilStarted: async () => ({ session: "1" }),
+      cancelStart: async () => "notInFlight",
+      nextEvent: async () => ({
+        kind: "ended",
+        session: "1",
+        reason: "requested",
+        error: null,
+      }),
+      nextEvents: async () => [
+        { kind: "ended", session: "1", reason: "requested", error: null },
+      ],
+      events: async function* () {},
+      beginStop: async () => ({
+        operation: 1,
+        wait: async () => {},
+        cancel: async () => "notInFlight",
+      }),
+      detach: detachMock,
+    });
+    await first;
+    expect(detachMock).toHaveBeenCalledTimes(1);
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus).state).toBe("closed");
+  });
+
+  it("re-enables canStartScan and notifies listeners after beginScan fails", async () => {
+    const fake = createFakeClient({
+      beginScan: async () => {
+        throw {
+          domain: "operation",
+          code: "adapter.powered_off",
+          message: "radio powered off",
+        } satisfies Failure;
+      },
+    });
+    const ctrl = new SceneHarnessController(fake.client);
+    await ctrl.startSession();
+    const notifications: boolean[] = [];
+    ctrl.subscribe(() => {
+      notifications.push(ctrl.getSnapshot().canStartScan);
+    });
+
+    await ctrl.startScan();
+    expect(ctrl.getSnapshot().canStartScan).toBe(true);
+    expect(notifications[notifications.length - 1]).toBe(true);
+    expect(ctrl.getSnapshot().view.phase).toBe("failed");
+  });
+
+  it("closes a late initialize after dispose and fences post-begin cancellation", async () => {
+    const initGate = deferred<{
+      adapter: {
+        state: "poweredOn";
+        scanAuthorization: "authorized";
+        connectionAuthorization: "authorized";
+        name: string;
+      };
+    }>();
+    const closeSpy = vi.fn(async () => ({}));
+    const fake = createFakeClient({
+      initialize: () => initGate.promise as never,
+      close: closeSpy,
+    });
+    const ctrl = new SceneHarnessController(fake.client);
+    const starting = ctrl.startSession();
+    ctrl.dispose();
+    initGate.resolve({
+      adapter: {
+        state: "poweredOn",
+        scanAuthorization: "authorized",
+        connectionAuthorization: "authorized",
+        name: "Fake",
+      },
+    });
+    await starting;
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(ctrl.getSnapshot().state).toBe("starting");
+
+    // Also verify `canCancelGattRead` gates on actual queued reads, not stale view state.
+    const fake2 = createFakeClient();
+    const ctrl2 = await connectedScene(fake2.client);
+    await ctrl2.discoverGatt();
+    ctrl2.setGattTarget(CHAR_RW_UUID);
+    expect(ctrl2.getSnapshot().canCancelGattRead).toBe(false);
+    await ctrl2.closeSession();
+  });
 });

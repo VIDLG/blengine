@@ -24,7 +24,7 @@ pre-commit:
       glob:
         - "justfile"
         - "just/**/*.just"
-      run: pixi run just --fmt --check
+      run: sh -eu -c 'for f in "$@"; do pixi run just -f "$f" --fmt --check; done' _ {staged_files}
 
     - name: mermaid-docs
       glob: "*.md"
@@ -44,6 +44,7 @@ pre-commit:
         - "package-lock.json"
         - "**/package-lock.json"
         - "**/pubspec.yaml"
+        - "**/pubspec.lock"
         - "**/tauri.conf.json"
         - "README*.md"
         - "docs/README*.md"
@@ -60,9 +61,11 @@ pre-commit:
     - name: freeze-inventory
       glob:
         - "integrations/react-native-bleng/src/**"
+        - "crates/bleng/src/failure.rs"
         - "crates/bleng-core/**"
         - "crates/bleng-ffi/**"
         - "api-snapshots/**"
+        - "docs/research/abi-freeze/abi-freeze-inventory.md"
         - "tools/abi/**"
       run: pixi run just binding::freeze-inventory-check
 

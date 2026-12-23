@@ -15,7 +15,7 @@ nrf52840-inventory:
     python -m tests.peripherals.nrf52840.inventory
 
 # Inspect both Rust DKs via single-protocol `nrfix inspect` and verify idle handles.
-[unix]
 [positional-arguments]
+[unix]
 nrf52840-multi-readiness +args:
     python -BS -m tests.peripherals.nrf52840.native_readiness "$@"

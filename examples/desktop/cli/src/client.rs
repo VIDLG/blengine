@@ -294,6 +294,7 @@ pub async fn resolve_peer(
         .checked_add(selector.scan_timeout)
         .ok_or_else(|| ClientError::Protocol("scan timeout duration out of range".to_owned()))?;
     let millis = selector.scan_timeout.as_millis().min(u128::from(u64::MAX)) as u64;
+    let mut owns_scan = true;
     session.send(ClientRequest::scan(Some(millis))).await?;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -310,27 +311,29 @@ pub async fn resolve_peer(
                     name: Some(name),
                     ..
                 } if name.to_lowercase().contains(&needle) => {
-                    let _ = session.send(ClientRequest::ScanStop).await;
-                    // Drain the scan's terminal within the daemon's 10s stop budget, or
-                    // `StopRequested`/`ScanDone` arrive as unexpected frames at the next request.
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                    let mut stopped = false;
-                    let mut done = false;
-                    while !(stopped && done) {
-                        let remaining =
-                            deadline.saturating_duration_since(tokio::time::Instant::now());
-                        if remaining.is_zero() {
-                            break;
-                        }
-                        match session.next(remaining).await {
-                            Ok(ServerFrame::StopRequested { .. }) => stopped = true,
-                            Ok(ServerFrame::ScanDone { .. }) => done = true,
-                            Ok(
-                                ServerFrame::Event { .. }
-                                | ServerFrame::Adapter { .. }
-                                | ServerFrame::GattInvalidated { .. },
-                            ) => {}
-                            Ok(_) | Err(_) => break,
+                    if owns_scan {
+                        let _ = session.send(ClientRequest::ScanStop).await;
+                        // Drain the scan's terminal within the daemon's 10s stop budget, or
+                        // `StopRequested`/`ScanDone` arrive as unexpected frames at the next request.
+                        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                        let mut stopped = false;
+                        let mut done = false;
+                        while !(stopped && done) {
+                            let remaining =
+                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            if remaining.is_zero() {
+                                break;
+                            }
+                            match session.next(remaining).await {
+                                Ok(ServerFrame::StopRequested { .. }) => stopped = true,
+                                Ok(ServerFrame::ScanDone { .. }) => done = true,
+                                Ok(
+                                    ServerFrame::Event { .. }
+                                    | ServerFrame::Adapter { .. }
+                                    | ServerFrame::GattInvalidated { .. },
+                                ) => {}
+                                Ok(_) | Err(_) => break,
+                            }
                         }
                     }
                     return Ok(peripheral);
@@ -343,6 +346,7 @@ pub async fn resolve_peer(
                 | ServerFrame::StopRequested { .. } => {}
                 // Another lease owns the scan: watch it instead of failing.
                 ServerFrame::Busy { .. } => {
+                    owns_scan = false;
                     let _ = session.send(ClientRequest::ScanWatch).await;
                 }
                 ServerFrame::ScanDone { .. } => {
@@ -480,18 +484,24 @@ fn normalize_uuid(uuid: &str) -> String {
 /// Bluetooth base-UUID suffix, so `fff3` and the full 128-bit text compare equal.
 const BASE_UUID_SUFFIX: &str = "00001000800000805f9b34fb";
 
+fn is_short_uuid(value: &str) -> bool {
+    matches!(value.len(), 4 | 8) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn uuid_eq(left: &str, right: &str) -> bool {
+    if left.is_empty() || right.is_empty() {
+        return false;
+    }
     if left == right {
         return true;
     }
-    // A short form may be the Bluetooth base-UUID alias (`fff1`) or the leading 32 bits of
-    // a custom 128-bit UUID (`fff30000`, as the nRF fixture uses). Both are legitimate
-    // spellings of "this 16/32-bit value", so either match counts; a database that contains
-    // both forms makes the lookup ambiguous on purpose.
-    if left.len() <= 8 && right.len() == 32 {
+    // A short form must be 4 hex digits (16-bit Bluetooth base-UUID alias, e.g. `fff1`) or
+    // 8 hex digits (32-bit Bluetooth base-UUID alias or leading 32 bits of a custom 128-bit
+    // UUID like `fff30000`). Empty or arbitrary-length prefixes are rejected.
+    if is_short_uuid(left) && right.len() == 32 {
         return *right == expand_short(left) || right.starts_with(left);
     }
-    if right.len() <= 8 && left.len() == 32 {
+    if is_short_uuid(right) && left.len() == 32 {
         return *left == expand_short(right) || left.starts_with(right);
     }
     false

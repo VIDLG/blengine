@@ -52,7 +52,11 @@ class ReleaseSmokeTests(unittest.TestCase):
         tarball = directory / f"published-{index}.tgz"
         main = "src/index.ts" if name == RN else "index.ts"
         package = {"name": name, "version": "1.2.3", "main": main}
-        files = {"package.json": json.dumps(package), main: f"// {name}\n"}
+        files = {
+            "package.json": json.dumps(package),
+            "LICENSE": "MIT\n",
+            main: f"// {name}\n",
+        }
         if name == RN:
             source = dist.PROJECT_ROOT / "integrations/react-native-bleng/Package.swift"
             files["Package.swift"] = source.read_text("utf-8")

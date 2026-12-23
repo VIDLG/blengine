@@ -19,95 +19,184 @@ is evidence rather than an unrecorded `rm`.
 from __future__ import annotations
 
 import argparse
+import errno
+import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
+import uuid
 from pathlib import Path
 
 from tools.platform.android.state_control import ROOT
 
 LOCK_ROOT = ROOT / ".work/android-radio-leases"
+MAX_OWNER_BYTES = 64 * 1024
+MAX_PID = 0x7FFFFFFF
+
+
+def _lock_name(device: str) -> str:
+    return hashlib.sha256(device.encode()).hexdigest()
 
 
 def _lock_directory(device: str, lock_root: Path) -> Path:
-    return lock_root / hashlib.sha256(device.encode()).hexdigest()
+    return lock_root / _lock_name(device)
 
 
 def release_stale(
     *, device: str, expected_run_id: str, lock_root: Path = LOCK_ROOT
 ) -> dict:
     """Remove one dead owner's lease and return the release receipt."""
-    if type(device) is not str or not device.strip():
+    if type(device) is not str or not re.fullmatch(r"[A-Za-z0-9_.:-]+", device):
         raise ValueError("an explicit physical device serial is required")
-    if type(expected_run_id) is not str or not expected_run_id.strip():
-        raise ValueError("the exact owner run id is required")
-    lock = _lock_directory(device, lock_root)
-    if not lock.exists() or lock.is_symlink():
-        raise RuntimeError("no phone lease to release for this device")
-    info = lock.lstat()
-    if not stat.S_ISDIR(info.st_mode):
-        raise RuntimeError("phone lease is not a directory")
-    owner_path = lock / "owner.json"
-    owner_info = owner_path.lstat()
-    if not stat.S_ISREG(owner_info.st_mode) or owner_info.st_nlink != 1:
-        raise RuntimeError("phone lease owner file is not a single regular file")
-    raw = owner_path.read_bytes()
-    owner = json.loads(raw)
-    if (
-        type(owner) is not dict
-        or owner.get("device") != device
-        or type(owner.get("host_pid")) is not int
-        or owner.get("host_pid") <= 0
-        or type(owner.get("run_id")) is not str
-    ):
-        raise RuntimeError("phone lease owner record is not this device's")
-    if owner["run_id"] != expected_run_id:
-        raise RuntimeError(
-            "phone lease owner run id differs from the one declared for release"
-        )
-    pid = owner["host_pid"]
+    if type(expected_run_id) is not str:
+        raise ValueError("the exact canonical owner run id UUID is required")
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        pass
-    except PermissionError as error:
-        raise RuntimeError(
-            f"cannot prove host pid {pid} is gone; refusing to release a live owner"
-        ) from error
-    else:
-        raise RuntimeError(
-            f"host pid {pid} is still running; a live run owns this phone"
-        )
-    receipt = {
-        "schema_version": 1,
-        "scope": "android-stale-phone-lease-release",
-        "device": device,
-        "run_id": owner["run_id"],
-        "host_pid": pid,
-        "owner_sha256": hashlib.sha256(raw).hexdigest(),
-        "status": "released",
-    }
-    # The lock may hold only the owner record; anything else is another owner's state and
-    # must be inspected by a human rather than deleted here.
-    unexpected = sorted(entry.name for entry in lock.iterdir() if entry != owner_path)
-    if unexpected:
-        raise RuntimeError(
-            "phone lease contains unexpected entries: " + ", ".join(unexpected)
-        )
-    # The receipt outlives the lock, so the release stays evidence rather than an `rm`.
-    log = lock_root / f"stale-release-{owner['run_id']}.json"
-    with log.open("x", encoding="utf-8") as stream:
-        json.dump(receipt, stream, sort_keys=True)
-        stream.write("\n")
+        canonical_expected = str(uuid.UUID(expected_run_id))
+    except ValueError as error:
+        raise ValueError("the exact canonical owner run id UUID is required") from error
+    if canonical_expected != expected_run_id:
+        raise ValueError("the exact canonical owner run id UUID is required")
+
     try:
-        owner_path.unlink()
-        lock.rmdir()
-    except BaseException as error:
-        error.add_note(f"stale lease release receipt: {log}")
+        root_fd = os.open(lock_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            raise RuntimeError("no phone lease to release for this device") from error
         raise
-    return receipt
+
+    lock_fd: int | None = None
+    owner_fd: int | None = None
+    try:
+        fcntl.flock(root_fd, fcntl.LOCK_EX)
+        lock_name = _lock_name(device)
+        try:
+            lock_fd = os.open(
+                lock_name,
+                os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=root_fd,
+            )
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                raise RuntimeError(
+                    "no phone lease to release for this device"
+                ) from error
+            if error.errno in (errno.ENOTDIR, errno.ELOOP):
+                raise RuntimeError("phone lease is not a directory") from error
+            raise
+        lock_info = os.fstat(lock_fd)
+        if not stat.S_ISDIR(lock_info.st_mode):
+            raise RuntimeError("phone lease is not a directory")
+        try:
+            owner_fd = os.open(
+                "owner.json",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=lock_fd,
+            )
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise RuntimeError(
+                    "phone lease owner file is not a single regular file"
+                ) from error
+            raise
+        owner_info = os.fstat(owner_fd)
+        if not stat.S_ISREG(owner_info.st_mode) or owner_info.st_nlink != 1:
+            raise RuntimeError("phone lease owner file is not a single regular file")
+        if owner_info.st_size > MAX_OWNER_BYTES:
+            raise RuntimeError("phone lease owner file exceeds size limit")
+        chunks = bytearray()
+        while len(chunks) <= MAX_OWNER_BYTES:
+            chunk = os.read(owner_fd, MAX_OWNER_BYTES + 1 - len(chunks))
+            if not chunk:
+                break
+            chunks.extend(chunk)
+        raw = bytes(chunks)
+        if len(raw) > MAX_OWNER_BYTES:
+            raise RuntimeError("phone lease owner file exceeds size limit")
+        owner = json.loads(raw)
+        if (
+            type(owner) is not dict
+            or owner.get("device") != device
+            or type(owner.get("host_pid")) is not int
+            or not (0 < owner.get("host_pid") <= MAX_PID)
+            or type(owner.get("run_id")) is not str
+        ):
+            raise RuntimeError("phone lease owner record is not this device's")
+        if owner["run_id"] != expected_run_id:
+            raise RuntimeError(
+                "phone lease owner run id differs from the one declared for release"
+            )
+        pid = owner["host_pid"]
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        except PermissionError as error:
+            raise RuntimeError(
+                f"cannot prove host pid {pid} is gone; refusing to release a live owner"
+            ) from error
+        else:
+            raise RuntimeError(
+                f"host pid {pid} is still running; a live run owns this phone"
+            )
+        receipt = {
+            "schema_version": 1,
+            "scope": "android-stale-phone-lease-release",
+            "device": device,
+            "run_id": owner["run_id"],
+            "host_pid": pid,
+            "owner_sha256": hashlib.sha256(raw).hexdigest(),
+            "status": "released",
+        }
+        # The lock may hold only the owner record; anything else is another owner's state and
+        # must be inspected by a human rather than deleted here.
+        unexpected = sorted(
+            name for name in os.listdir(lock_fd) if name != "owner.json"
+        )
+        if unexpected:
+            raise RuntimeError(
+                "phone lease contains unexpected entries: " + ", ".join(unexpected)
+            )
+        current_lock = os.lstat(lock_name, dir_fd=root_fd)
+        current_owner = os.lstat("owner.json", dir_fd=lock_fd)
+        if (current_lock.st_dev, current_lock.st_ino) != (
+            lock_info.st_dev,
+            lock_info.st_ino,
+        ) or (current_owner.st_dev, current_owner.st_ino) != (
+            owner_info.st_dev,
+            owner_info.st_ino,
+        ):
+            raise RuntimeError("phone lease changed during stale-release verification")
+        # The receipt outlives the lock, so the release stays evidence rather than an `rm`.
+        log_name = f"stale-release-{owner['run_id']}.json"
+        log = lock_root / log_name
+        log_fd = os.open(
+            log_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=root_fd,
+        )
+        with os.fdopen(log_fd, "w", encoding="utf-8") as stream:
+            json.dump(receipt, stream, sort_keys=True)
+            stream.write("\n")
+        try:
+            os.unlink("owner.json", dir_fd=lock_fd)
+            os.rmdir(lock_name, dir_fd=root_fd)
+        except BaseException as error:
+            error.add_note(f"stale lease release receipt: {log}")
+            raise
+        return receipt
+    finally:
+        if owner_fd is not None:
+            os.close(owner_fd)
+        if lock_fd is not None:
+            os.close(lock_fd)
+        try:
+            fcntl.flock(root_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(root_fd)
 
 
 def main(argv: list[str] | None = None) -> int:

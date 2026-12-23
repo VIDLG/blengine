@@ -37,20 +37,19 @@ impl SessionContext<'_> {
             return Control::Close;
         }
         let reattach = client_id.is_some();
-        if let Some(requested) = client_id {
-            match daemon.reattach(
-                self.current,
-                *self.lease_id,
-                self.session_token,
-                self.close,
-                tx,
-                &requested,
-            ) {
-                Ok(id) => *self.lease_id = id,
-                Err(detail) => {
-                    send_frame(tx, &ServerFrame::identity_error(detail)).await;
-                    return Control::Close;
-                }
+        match daemon.attach_or_open_lease(self.session_token, self.close, tx, client_id.as_deref())
+        {
+            Ok((id, assigned_lease_id)) => {
+                *self.current = id;
+                *self.lease_id = assigned_lease_id;
+            }
+            Err(LeaseAttachError::Identity(detail)) => {
+                send_frame(tx, &ServerFrame::identity_error(detail)).await;
+                return Control::Close;
+            }
+            Err(LeaseAttachError::Capacity(detail)) => {
+                send_frame(tx, &ServerFrame::protocol_error(detail)).await;
+                return Control::Close;
             }
         }
         *self.hello = true;
@@ -118,14 +117,10 @@ impl Daemon {
     where
         S: Stream<Item = Result<ClientRequest, String>> + Unpin,
     {
-        let (mut current, mut lease_id, session_token, close) = match self.open_lease(&tx) {
-            Ok(lease) => lease,
-            Err(error) => {
-                drop(tx);
-                writer.abort();
-                return Err(error);
-            }
-        };
+        let session_token = self.allocate_session_token();
+        let close = Arc::new(CloseFlag::new());
+        let mut current = String::new();
+        let mut lease_id = 0u64;
         let slot = OperationSlot::new();
         let mut hello = false;
         let hello_deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
@@ -268,26 +263,33 @@ impl Daemon {
                 Control::Continue => {}
                 Control::Quit => break 'session Exit::Quit,
                 Control::Close => break 'session Exit::Protocol,
+                Control::Abrupt => break 'session Exit::Abrupt,
             }
         };
 
         match exit {
             Exit::Quit => {
                 send_frame(&tx, &ServerFrame::Bye).await;
-                self.finish_connection(&current, session_token, tx, writer)
-                    .await;
+                if hello {
+                    self.finish_connection(&current, session_token, tx, writer)
+                        .await;
+                } else {
+                    Self::flush_writer(tx, writer).await;
+                }
             }
             Exit::Protocol | Exit::Shutdown => {
-                self.finish_connection(&current, session_token, tx, writer)
-                    .await;
+                if hello {
+                    self.finish_connection(&current, session_token, tx, writer)
+                        .await;
+                } else {
+                    Self::flush_writer(tx, writer).await;
+                }
             }
             Exit::Abrupt => {
                 drop(tx);
                 writer.abort();
                 if hello {
                     self.begin_grace(&current, lease_id, session_token);
-                } else {
-                    self.release_now(&current, session_token);
                 }
             }
         }
@@ -392,14 +394,60 @@ impl Daemon {
     }
 
     /// Allocates a fresh unguessable client identity and registers its lease. Both carriers
-    /// enter the same protocol/lease state through this.
-    pub(super) fn open_lease(
+    pub(super) fn allocate_session_token(&self) -> u64 {
+        let mut state = self.lock_state();
+        state.next_session_token += 1;
+        state.next_session_token
+    }
+
+    async fn flush_writer(tx: mpsc::Sender<ServerFrame>, writer: tokio::task::JoinHandle<()>) {
+        drop(tx);
+        let abort_handle = writer.abort_handle();
+        if tokio::time::timeout(FLUSH_TIMEOUT, writer).await.is_err() {
+            abort_handle.abort();
+        }
+    }
+
+    /// Reattaches an existing grace lease in-place or allocates a new lease on `Hello`, so
+    /// reconnecting clients under `MAX_TOTAL_LEASES` churn never evict their own grace lease.
+    pub(super) fn attach_or_open_lease(
         self: &Arc<Self>,
+        session_token: u64,
+        close: &Arc<CloseFlag>,
         tx: &mpsc::Sender<ServerFrame>,
-    ) -> Result<(String, u64, u64, Arc<CloseFlag>), ServeError> {
-        let close = Arc::new(CloseFlag::new());
-        let (id, lease_id, session_token, evicted) = {
+        requested: Option<&str>,
+    ) -> Result<(String, u64), LeaseAttachError> {
+        if let Some(id) = requested
+            && !is_valid_client_id(id)
+        {
+            return Err(LeaseAttachError::Identity("invalid client id".to_owned()));
+        }
+        let (id, lease_id, evicted) = {
             let mut state = self.lock_state();
+            if let Some(requested_id) = requested {
+                if let Some(lease) = state.leases.get_mut(requested_id) {
+                    if lease.connected() {
+                        return Err(LeaseAttachError::Identity(format!(
+                            "client {requested_id} is already connected"
+                        )));
+                    }
+                    lease.sender = tx.clone();
+                    lease.close = Arc::clone(close);
+                    lease.session_token = session_token;
+                    lease.hello_completed = false;
+                    lease.grace_since = None;
+                    return Ok((requested_id.to_owned(), lease.lease_id));
+                }
+                if requested_id.starts_with("c-")
+                    || requested_id.strip_prefix('c').is_some_and(|digits| {
+                        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                    })
+                {
+                    return Err(LeaseAttachError::Identity(format!(
+                        "client {requested_id} is not an active lease"
+                    )));
+                }
+            }
             let mut evicted = None;
             if state.leases.len() >= MAX_TOTAL_LEASES {
                 let oldest_grace = state
@@ -409,7 +457,7 @@ impl Daemon {
                     .min_by_key(|(_, lease)| (lease.grace_since, lease.lease_id))
                     .map(|(id, _)| id.clone());
                 let Some(evict_id) = oldest_grace else {
-                    return Err(ServeError::Socket(
+                    return Err(LeaseAttachError::Capacity(
                         "too many active daemon leases".to_owned(),
                     ));
                 };
@@ -420,28 +468,27 @@ impl Daemon {
                         .as_ref()
                         .filter(|active| active.owner_lease_id == lease.lease_id)
                         .map(|active| active.session);
-                    let overflowed = owned_session
-                        .map(|session| Self::complete_scan_locked(&mut state, session))
-                        .unwrap_or_default();
                     let teardown = Teardown::from(lease);
-                    evicted = Some((evict_id, owned_session, overflowed, teardown));
+                    evicted = Some((evict_id, owned_session, teardown));
                 }
             }
             state.next_lease_id += 1;
             let lease_id = state.next_lease_id;
-            state.next_session_token += 1;
-            let session_token = state.next_session_token;
-            let id = loop {
-                let candidate = generate_client_id()?;
-                if !state.leases.contains_key(&candidate) {
-                    break candidate;
-                }
+            let id = match requested {
+                Some(explicit) => explicit.to_owned(),
+                None => loop {
+                    let candidate = generate_client_id()
+                        .map_err(|err| LeaseAttachError::Capacity(err.to_string()))?;
+                    if !state.leases.contains_key(&candidate) {
+                        break candidate;
+                    }
+                },
             };
             state.leases.insert(
                 id.clone(),
                 Lease {
                     sender: tx.clone(),
-                    close: Arc::clone(&close),
+                    close: Arc::clone(close),
                     lease_id,
                     session_token,
                     hello_completed: false,
@@ -453,22 +500,21 @@ impl Daemon {
                     auto_connects: HashMap::new(),
                 },
             );
-            (id, lease_id, session_token, evicted)
+            (id, lease_id, evicted)
         };
-        if let Some((evict_id, session, overflowed, teardown)) = evicted {
+        if let Some((evict_id, session, teardown)) = evicted {
             self.log("client.evicted.capacity", &format!("id={evict_id}"));
-            self.spawn_teardown(teardown);
-            if session.is_some() || !overflowed.is_empty() {
-                let daemon = Arc::clone(self);
-                self.spawn_tracked(async move {
-                    if let Some(session) = session {
-                        daemon.stop_scan_best_effort(session).await;
-                    }
-                    daemon.handle_overflow(overflowed).await;
-                });
+            if !self.is_shutting_down() {
+                self.spawn_teardown(teardown);
+                if let Some(session) = session {
+                    let daemon = Arc::clone(self);
+                    self.spawn_tracked(async move {
+                        daemon.stop_scan_and_wait(session).await;
+                    });
+                }
             }
         }
-        Ok((id, lease_id, session_token, close))
+        Ok((id, lease_id))
     }
 
     /// Releases the lease immediately and flushes already-queued frames (a `Bye`
@@ -480,14 +526,17 @@ impl Daemon {
         tx: mpsc::Sender<ServerFrame>,
         writer: tokio::task::JoinHandle<()>,
     ) {
+        if self.is_shutting_down() {
+            Self::flush_writer(tx, writer).await;
+            return;
+        }
         let (session, overflowed) = self.release_now(current, session_token);
-        drop(tx);
-        let abort_handle = writer.abort_handle();
-        if tokio::time::timeout(FLUSH_TIMEOUT, writer).await.is_err() {
-            abort_handle.abort();
+        Self::flush_writer(tx, writer).await;
+        if self.is_shutting_down() {
+            return;
         }
         if let Some(session) = session {
-            self.stop_scan_best_effort(session).await;
+            self.stop_scan_and_wait(session).await;
         }
         self.handle_overflow(overflowed).await;
     }
@@ -556,58 +605,11 @@ impl Daemon {
             lease.hello_completed = true;
         }
     }
+}
 
-    pub(super) fn reattach(
-        self: &Arc<Self>,
-        current: &mut String,
-        lease_id: u64,
-        session_token: u64,
-        close: &Arc<CloseFlag>,
-        tx: &mpsc::Sender<ServerFrame>,
-        requested: &str,
-    ) -> Result<u64, String> {
-        if requested == current.as_str() {
-            return Ok(lease_id);
-        }
-        if !is_valid_client_id(requested) {
-            return Err("invalid client id".to_owned());
-        }
-        let mut state = self.lock_state();
-        let active_lease_id = if state.leases.contains_key(requested) {
-            if state.leases.get(requested).is_some_and(Lease::connected) {
-                return Err(format!("client {requested} is already connected"));
-            }
-            let temporary = current.clone();
-            state.leases.remove(temporary.as_str());
-            let Some(lease) = state.leases.get_mut(requested) else {
-                return Err("connection state is missing".to_owned());
-            };
-            lease.sender = tx.clone();
-            lease.close = Arc::clone(close);
-            lease.session_token = session_token;
-            lease.hello_completed = false;
-            lease.grace_since = None;
-            lease.lease_id
-        } else {
-            // Do not allow a client to invent an unallocated auto-assigned id (`c-...` or `c<digits>`).
-            if requested.starts_with("c-")
-                || requested.strip_prefix('c').is_some_and(|digits| {
-                    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-                })
-            {
-                return Err(format!("client {requested} is not an active lease"));
-            }
-            let temporary = current.clone();
-            let Some(lease) = state.leases.remove(temporary.as_str()) else {
-                return Err("connection state is missing".to_owned());
-            };
-            let id = lease.lease_id;
-            state.leases.insert(requested.to_owned(), lease);
-            id
-        };
-        *current = requested.to_owned();
-        Ok(active_lease_id)
-    }
+pub(super) enum LeaseAttachError {
+    Identity(String),
+    Capacity(String),
 }
 
 fn generate_client_id() -> Result<String, ServeError> {

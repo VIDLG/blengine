@@ -59,6 +59,15 @@ impl DrainedLanes {
             scan.delivery.detach();
         }
     }
+
+    /// Clears scan timers and drops bookkeeping references during owner shutdown WITHOUT detaching
+    /// observation deliveries, so `Bleng::shutdown()` revokes every open lane with `OwnerRetired`
+    /// (`bleng.closed`) instead of misreporting `Detached`.
+    fn abort_timers(self) {
+        if let Some(scan) = self.scan {
+            scan.abort_timer();
+        }
+    }
 }
 #[derive(Default)]
 struct CompanionSlot {
@@ -256,13 +265,18 @@ impl HostState {
 
     /// Clones the live owner out without holding a lock across `.await`.
     pub(crate) fn owner(&self) -> CommandResult<Arc<Bleng>> {
+        self.owner_with_generation().map(|(_, owner)| owner)
+    }
+
+    /// Atomically reads the live owner and its matching monotonic generation under the owner lock.
+    pub(crate) fn owner_with_generation(&self) -> CommandResult<(u64, Arc<Bleng>)> {
         if self.is_retired() {
             return Err(Failure::shutting_down());
         }
-        lock(&self.owner)
-            .live
-            .clone()
-            .ok_or_else(Failure::shutting_down)
+        let slot = lock(&self.owner);
+        let generation = self.owner_generation.load(Ordering::Acquire);
+        let owner = slot.live.clone().ok_or_else(Failure::shutting_down)?;
+        Ok((generation, owner))
     }
 
     /// Takes the owner out for shutdown. Later commands refuse instead of resurrecting it.
@@ -280,7 +294,7 @@ impl HostState {
         // Wake parked adapter and connection_end pulls so they observe retirement immediately.
         self.adapter.wake();
         self.links.wake();
-        self.drain_lanes().detach();
+        self.drain_lanes().abort_timers();
         (Some(taken), retirement)
     }
 
@@ -417,13 +431,4 @@ pub(crate) fn try_shared<R: Runtime>(app: &AppHandle<R>) -> Option<Arc<HostState
     use tauri::Manager as _;
     app.try_state::<Arc<HostState>>()
         .map(|state| Arc::clone(state.inner()))
-}
-
-/// The one owner's state, as a Rust entry point reaches it.
-///
-/// A command gets this through `tauri::State`; `shutdown` and `adapter_next` take an `AppHandle`, so
-/// they look up the same managed state instead. One instance either way.
-pub(crate) fn shared<R: Runtime>(app: &AppHandle<R>) -> Arc<HostState> {
-    use tauri::Manager as _;
-    app.state::<Arc<HostState>>().inner().clone()
 }

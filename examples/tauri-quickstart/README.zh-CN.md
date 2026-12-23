@@ -18,10 +18,12 @@
 pixi run just tauri::quickstart-ui-deps
 pixi run just tauri::quickstart-ui
 
-# 2. 启动桌面窗口（默认使用无硬件 fake 模拟后端）：
+# 2. 构建并启动桌面窗口（默认使用无硬件 fake 模拟后端）：
+pixi run just tauri::quickstart-build
 pixi run just tauri::quickstart-run
 
-# 3. 链接真实 macOS CoreBluetooth 后端启动（输出至独立目录 .work/cargo-target/quickstart-apple）：
+# 3. 链接真实 macOS CoreBluetooth 后端构建并启动（输出至独立目录 .work/cargo-target/quickstart-apple）：
+pixi run just tauri::quickstart-apple-build
 pixi run just tauri::quickstart-run apple
 ```
 

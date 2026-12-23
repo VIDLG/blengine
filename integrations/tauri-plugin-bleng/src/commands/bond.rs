@@ -2,10 +2,10 @@ use super::*;
 
 fn bond(
     state: &HostState,
+    generation: u64,
     reservation: SubmissionReservation<'_>,
     handoff: BondHandoff,
 ) -> CommandResult<OperationView> {
-    let generation = state.owner_generation();
     let operation = reservation.commit(Submitted::plain(handoff.operation))?;
     state.put_bond_lane(generation, operation, handoff.lane)?;
     Ok(OperationView { operation })
@@ -19,12 +19,12 @@ pub async fn begin_bond(
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
     state.ask_permission();
-    let bleng = state.owner()?;
+    let (generation, bleng) = state.owner_with_generation()?;
     let reservation = state.reserve_submission(&bleng)?;
     let handoff = bleng
         .begin_create_bond_lane(ConnectionId { value: connection }, pin)
         .map_err(Failure::host)?;
-    bond(&state, reservation, handoff)
+    bond(&state, generation, reservation, handoff)
 }
 
 #[tauri::command]
@@ -34,12 +34,12 @@ pub async fn begin_remove_bond(
 ) -> CommandResult<OperationView> {
     let connection = id_arg(&connection, "connection")?;
     state.ask_permission();
-    let bleng = state.owner()?;
+    let (generation, bleng) = state.owner_with_generation()?;
     let reservation = state.reserve_submission(&bleng)?;
     let handoff = bleng
         .begin_remove_bond_lane(ConnectionId { value: connection })
         .map_err(Failure::host)?;
-    bond(&state, reservation, handoff)
+    bond(&state, generation, reservation, handoff)
 }
 
 /// The next bond progress step.

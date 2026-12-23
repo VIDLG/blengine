@@ -177,6 +177,9 @@ jobs:
           cd integrations/flutter-bleng/lib/src/generated
           sha256sum -c --status SHA256SUMS
 
+      - name: Verify Checked-In Flutter Apple FFI Anchors
+        run: python3 integrations/flutter-bleng/scripts/generate-ios-ffi-anchor.py --check
+
       - name: Analyze & Test flutter_bleng Plugin
         working-directory: integrations/flutter-bleng
         run: |

@@ -66,11 +66,54 @@ class StaleLeaseReleaseTests(unittest.TestCase):
 
     def test_refuses_a_different_run_id(self):
         self.write_owner(pid=self.dead_pid())
+        other = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         with self.assertRaisesRegex(RuntimeError, "differs"):
             entry.release_stale(
-                device=DEVICE, expected_run_id="other-run", lock_root=self.root
+                device=DEVICE, expected_run_id=other, lock_root=self.root
             )
         self.assertTrue((self.lock / "owner.json").is_file())
+
+    def test_refuses_non_canonical_run_id_and_symlink_or_oversized_owner(self):
+        self.write_owner(pid=self.dead_pid())
+        for bad_run in ("other-run", "../escape", RUN.upper()):
+            with self.assertRaises(ValueError):
+                entry.release_stale(
+                    device=DEVICE, expected_run_id=bad_run, lock_root=self.root
+                )
+        # Symlinked lock_root is refused.
+        link_root = self.root.parent / f"{self.root.name}-link"
+        link_root.symlink_to(self.root)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "no phone lease"):
+                entry.release_stale(
+                    device=DEVICE, expected_run_id=RUN, lock_root=link_root
+                )
+        finally:
+            link_root.unlink(missing_ok=True)
+        # Oversized owner.json is refused.
+        (self.lock / "owner.json").write_bytes(b" " * (entry.MAX_OWNER_BYTES + 1))
+        with self.assertRaisesRegex(RuntimeError, "size limit"):
+            entry.release_stale(device=DEVICE, expected_run_id=RUN, lock_root=self.root)
+        # Symlinked owner.json is refused.
+        target = self.root / "real-owner.json"
+        target.write_text("{}", encoding="utf-8")
+        (self.lock / "owner.json").unlink()
+        (self.lock / "owner.json").symlink_to(target)
+        with self.assertRaisesRegex(RuntimeError, "single regular file"):
+            entry.release_stale(device=DEVICE, expected_run_id=RUN, lock_root=self.root)
+        # FIFO owner.json fails fast without blocking on O_RDONLY.
+        (self.lock / "owner.json").unlink()
+        os.mkfifo(self.lock / "owner.json")
+        with self.assertRaisesRegex(RuntimeError, "single regular file"):
+            entry.release_stale(device=DEVICE, expected_run_id=RUN, lock_root=self.root)
+        # Out-of-range host_pid (> pid_t max) fails cleanly instead of OverflowError.
+        (self.lock / "owner.json").unlink()
+        (self.lock / "owner.json").write_text(
+            json.dumps({"device": DEVICE, "run_id": RUN, "host_pid": 1 << 40}),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(RuntimeError, "not this device's"):
+            entry.release_stale(device=DEVICE, expected_run_id=RUN, lock_root=self.root)
 
     def test_refuses_unexpected_entries(self):
         self.write_owner(pid=self.dead_pid())

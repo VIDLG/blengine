@@ -29,7 +29,7 @@ workbench-build:
 workbench-run backend="fake":
     #!/usr/bin/env sh
     set -eu
-    case "{{ backend }}" in
+    case {{ quote(backend) }} in
         fake) dir={{ quote(target_dir) }} ;;
         *) dir={{ quote(apple_workbench_dir) }} ;;
     esac
@@ -90,8 +90,8 @@ _mobile-check manifest target:
     esac
     pixi run -e "$env_name" cargo check --locked --manifest-path {{ quote(manifest) }} --target {{ quote(target) }} --lib
 
-[private]
 [positional-arguments]
+[private]
 _cargo-tauri-workbench +args:
     #!/usr/bin/env sh
     set -eu
@@ -135,11 +135,11 @@ quickstart-mobile-check target="aarch64-apple-ios":
 
 # Build the Tauri workbench Android APK (`target`: aarch64 default, `profile`: debug | release).
 android-build target="aarch64" profile="debug":
-    @just tauri::_cargo-tauri-workbench android build {{ if profile == "debug" { "--debug" } else { "" } }} --apk --target {{ quote(target) }}
+    @just tauri::_cargo-tauri-workbench android build {{ if profile == "debug" { "--debug" } else if profile == "release" { "" } else { error("android-build profile must be debug or release") } }} --apk --target {{ quote(target) }}
 
 # Build the Tauri workbench iOS `.ipa` with the Rust CoreBluetooth backend (`profile`: debug | release).
 ios-build profile="debug":
-    @just tauri::_cargo-tauri-workbench ios build {{ if profile == "debug" { "--debug" } else { "" } }} --features apple-backend --export-method debugging
+    @just tauri::_cargo-tauri-workbench ios build {{ if profile == "debug" { "--debug" } else if profile == "release" { "" } else { error("ios-build profile must be debug or release") } }} --features apple-backend --export-method debugging
 
 # Patch and regenerate the Tauri iOS Xcode project for the Rust CoreBluetooth backend.
 ios-project:
@@ -180,7 +180,7 @@ android-scenes backend="fake":
         esac
         echo "=== scene $name"
         python -m tools.platform.android.app_ipc \
-            --backend {{ backend }} --plan "$scene" || status=1
+            --backend {{ quote(backend) }} --plan "$scene" || status=1
     done
     exit "$status"
 
@@ -188,10 +188,11 @@ android-scenes backend="fake":
 android-scene plan="" backend="real":
     #!/usr/bin/env sh
     set -eu
-    if [ -n "{{ plan }}" ]; then
-        python -m tools.platform.android.app_ipc --backend {{ backend }} --plan "{{ plan }}"
+    plan_arg={{ quote(plan) }}
+    if [ -n "$plan_arg" ]; then
+        python -m tools.platform.android.app_ipc --backend {{ quote(backend) }} --plan "$plan_arg"
     else
-        python -m tools.platform.android.app_ipc --backend {{ backend }}
+        python -m tools.platform.android.app_ipc --backend {{ quote(backend) }}
     fi
 
 # ---------- shared gates ----------

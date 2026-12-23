@@ -15,7 +15,10 @@ import { useManualScan } from './useManualScan'
 import type { ScanAction } from './useManualScan'
 import { encodeRunStatus, runStatusFacts } from './runStatus'
 import {
-  notifyHarnessEpochMounted, setHarnessResetHandler, useHarnessNodes,
+  notifyHarnessEpochMounted,
+  setHarnessResetHandler,
+  trackPendingCentralClose,
+  useHarnessNodes,
 } from './sceneHarnessRegistry'
 import type { HarnessNode } from './sceneHarnessRegistry'
 import { startSceneWatcher } from './sceneRunner'
@@ -135,7 +138,7 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
     scanOwnerClosingRef.current()
     centralRef.current = undefined
     if (central) {
-      void central.close().catch(() => {})
+      trackPendingCentralClose(central.close().catch(() => {}))
     }
   }, [])
   // Write payload is a screen input, not run state. The declared characteristic lives in

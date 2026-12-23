@@ -466,6 +466,14 @@ export function tauriTransport(events: TransportEvents): Transport {
           if (scanLane === lane) {
             scanLane = null;
           }
+          return;
+        }
+        // After webview reload or scanWatch, no local ScanLane exists; stop via session status.
+        const view = await bleng.status();
+        if (view.scan.state === "active") {
+          const activeSession = view.scan.session;
+          await run(bleng.beginStopScan(activeSession));
+          frame({ type: "scanDone", session: activeSession });
         }
         return;
       }

@@ -121,17 +121,29 @@ pub const PLUGIN_NAME: &str = "bleng";
 pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
     Builder::new(PLUGIN_NAME)
         .setup(move |app, api| {
+            // A development lane may name the owner it wants for one launch. Its marker is readable
+            // only here — the app's data directory exists once the app object does — and the app's
+            // own choice stands when there is none. Resolve it before registering the Android
+            // Kotlin plugin so a fake/in-memory launch never triggers live Android permission UI
+            // or initializes the Android BLE seam unnecessarily.
+            #[cfg(all(target_os = "android", feature = "dev-fake-backend"))]
+            let choice = take_requested_owner(app)?.unwrap_or(choice);
             // Android alone needs platform work before the backend exists: its BLE stack reads the
             // app's `Context`, which only the shipped Kotlin class hands over — registering it here
             // constructs that class, and the handle it returns is how a webview's permission
             // commands reach the OS.
             #[cfg(target_os = "android")]
-            let ask_permission: Arc<dyn Fn() + Send + Sync> = {
-                let handle = api.register_android_plugin("dev.blengine.bleng", "BlengPlugin")?;
-                app.manage(Arc::new(android::PermissionRequest::new(handle)));
-                let app = app.clone();
-                Arc::new(move || android::spawn_permission_request(&app))
-            };
+            let ask_permission: Arc<dyn Fn() + Send + Sync> =
+                if matches!(choice, BackendChoice::Android) {
+                    let handle =
+                        api.register_android_plugin("dev.blengine.bleng", "BlengPlugin")?;
+                    app.manage(Arc::new(android::PermissionRequest::new(handle)));
+                    let app = app.clone();
+                    Arc::new(move || android::spawn_permission_request(&app))
+                } else {
+                    let _ = api;
+                    Arc::new(|| {})
+                };
             // Every other platform has no OS gate to raise: CoreBluetooth prompts by itself the
             // first time a central is used, and a desktop host has no dialog at all.
             #[cfg(not(target_os = "android"))]
@@ -139,11 +151,6 @@ pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
                 let _ = api;
                 Arc::new(|| {})
             };
-            // A development lane may name the owner it wants for one launch. Its marker is readable
-            // only here — the app's data directory exists once the app object does — and the app's
-            // own choice stands when there is none.
-            #[cfg(all(target_os = "android", feature = "dev-fake-backend"))]
-            let choice = take_requested_owner(app)?.unwrap_or(choice);
             // `setup` is not a runtime thread, so assembly blocks here: the one moment every
             // platform creates the owner, after the platform's app object exists and before any
             // webview command can arrive.
@@ -421,7 +428,10 @@ pub async fn adapter_next<R: Runtime>(
     after: u64,
     timeout_ms: Option<u64>,
 ) -> Result<AdapterNextView, Failure> {
-    commands::adapter_next_impl(&host::shared(app), after, timeout_ms).await
+    let Some(state) = host::try_shared(app) else {
+        return Err(Failure::shutting_down());
+    };
+    commands::adapter_next_impl(&state, after, timeout_ms).await
 }
 
 #[cfg(test)]

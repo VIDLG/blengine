@@ -98,7 +98,12 @@ class ConsumerPathTests(unittest.TestCase):
             if name == "@blengine/tauri-bleng":
                 package["dependencies"] = {"@blengine/bleng-core": version}
             write_tarball(
-                tarball, {"package.json": json.dumps(package), "index.ts": ""}
+                tarball,
+                {
+                    "package.json": json.dumps(package),
+                    "LICENSE": "MIT\n",
+                    "index.ts": "",
+                },
             )
             manifest = {
                 "kind": "npm",
@@ -196,8 +201,8 @@ class LayoutTests(unittest.TestCase):
         self.assertIn(header, recipes)
         smoke = recipes.split(header, 1)[1].split("\n\n", 1)[0]
         self.assertIn("python -m tools.packaging.release_smoke --development", smoke)
-        self.assertIn("--dist {{quote(dist_root)}}", smoke)
-        self.assertIn("{{quote(mode)}}", smoke)
+        self.assertIn("--dist {{ quote(dist_root) }}", smoke)
+        self.assertIn("{{ quote(mode) }}", smoke)
         self.assertNotIn("tests/consumers/packaged", smoke)
 
     def test_the_consumer_has_no_source_checkout_alias(self) -> None:

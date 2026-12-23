@@ -88,9 +88,18 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
   }
 
   let central: BlengCentral | undefined
+  let initializing = false
   let scanLane: BlengScan | undefined
+  let pendingScan: { lane: BlengScan; start: Promise<boolean> } | undefined
+  let scanTeardown: Promise<void> | undefined
+  let scanGeneration = 0
   let connection: BlengConnection | undefined
+  let connecting = false
+  let disconnecting = false
+  let connectGeneration = 0
   let subscription: BlengSubscription | undefined
+  let subscribing = false
+  let subscribeGeneration = 0
 
   /**
    * A pull loop runs while its lane is still *this* lane.
@@ -102,7 +111,79 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
   const ownsScan = (lane: BlengScan): boolean => scanLane === lane
   const ownsSubscription = (lane: BlengSubscription): boolean => subscription === lane
 
-  const pullAdvertisements = async (lane: BlengScan): Promise<void> => {
+  const runScanTeardown = (task: () => Promise<void>): Promise<void> => {
+    const safeTask = async (): Promise<void> => {
+      try {
+        await task()
+      } catch {
+        // Teardown helpers must never produce unhandled rejections.
+      }
+    }
+    const previous = scanTeardown ?? Promise.resolve()
+    const next = previous.then(safeTask, safeTask)
+    scanTeardown = next
+    void next.finally(() => {
+      if (scanTeardown === next) scanTeardown = undefined
+    })
+    return next
+  }
+
+  const safeStopScan = async (lane: BlengScan): Promise<void> => {
+    try {
+      await lane.beginStop().wait(TIMEOUT)
+    } catch {
+      // Best-effort teardown during cancel/overflow/close.
+    } finally {
+      lane.detach()
+    }
+  }
+
+  const safeDisableSubscription = async (lane: BlengSubscription): Promise<void> => {
+    try {
+      await lane.beginDisable().wait(TIMEOUT)
+    } catch {
+      // Best-effort teardown during replace/overflow/close.
+    } finally {
+      lane.detach()
+    }
+  }
+
+  const safeDisconnect = async (link: BlengConnection): Promise<void> => {
+    try {
+      await link.beginDisconnect().wait(TIMEOUT)
+    } catch {
+      // Best-effort teardown during timeout/unmount/close.
+    }
+  }
+
+  const retireFailedScanStart = async (lane: BlengScan): Promise<void> => {
+    await lane.cancelStart().catch(() => {})
+    const started = lane.isScanning
+      || (await lane.waitUntilStarted(1_000).then(() => true, () => false))
+    if (started) {
+      await safeStopScan(lane)
+    } else {
+      lane.detach()
+    }
+  }
+
+  const retireSubscription = async (
+    lane: BlengSubscription,
+    enabled: boolean,
+  ): Promise<void> => {
+    let needsDisable = enabled
+    if (!needsDisable) {
+      await lane.cancelEnable().catch(() => {})
+      needsDisable = await lane.waitUntilEnabled(1_000).then(() => true, () => false)
+    }
+    if (needsDisable) {
+      await safeDisableSubscription(lane)
+    } else {
+      lane.detach()
+    }
+  }
+
+  const pullAdvertisements = async (lane: BlengScan, generation: number): Promise<void> => {
     while (ownsScan(lane)) {
       let next
       try {
@@ -110,14 +191,26 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
       } catch (error) {
         if (!ownsScan(lane)) return
         if (isBlengTimeout(error)) continue
-        patch({ scanning: false, error: describe(error) })
+        scanLane = undefined
+        await runScanTeardown(() => safeStopScan(lane))
+        if (!closed && scanGeneration === generation) {
+          patch({ scanning: false, error: describe(error) })
+        }
         return
       }
       // A stop or a restart may have happened while this pull was parked.
       if (!ownsScan(lane)) return
       if (next.kind === 'ended') {
         scanLane = undefined
-        patch({ scanning: false, error: `scan ended: ${next.ended.reason}` })
+        const reason = next.ended.reason
+        if (reason === 'overflowed') {
+          await runScanTeardown(() => safeStopScan(lane))
+        } else {
+          lane.detach()
+        }
+        if (!closed && scanGeneration === generation) {
+          patch({ scanning: false, error: `scan ended: ${reason}` })
+        }
         return
       }
       // Sightings carry no device identity on purpose, so rows are keyed by position, not by peer.
@@ -136,73 +229,194 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
       } catch (error) {
         if (!ownsSubscription(lane)) return
         if (isBlengTimeout(error)) continue
-        patch({ error: describe(error) })
+        subscription = undefined
+        await retireSubscription(lane, true)
+        if (!closed) patch({ error: describe(error) })
         return
       }
       // Disabling or dropping the link may have happened while this pull was parked.
       if (!ownsSubscription(lane)) return
-      if (next.kind === 'ended') return
+      if (next.kind === 'ended') {
+        subscription = undefined
+        if (next.ended.reason === 'overflowed') {
+          await safeDisableSubscription(lane)
+        } else {
+          lane.detach()
+        }
+        return
+      }
       dispatch(previous => ({ ...previous, values: previous.values + 1 }))
     }
   }
 
+  let closingPromise: Promise<void> = Promise.resolve()
+  let lifecycleEpoch = 0
+  let closed = false
+
+  const trackClose = (target: BlengCentral): Promise<void> => {
+    const pending = target.close().catch(() => {})
+    closingPromise = closingPromise.then(() => pending, () => pending)
+    return pending
+  }
+
   const initialize = async (): Promise<void> => {
-    const created = createBlengCentral()
-    central = created
+    if (!closed && (central || initializing)) return
+    const myEpoch = ++lifecycleEpoch
+    closed = false
+    initializing = true
     try {
-      const snapshot = await created.initialize()
-      patch({
-        adapter: `${snapshot.state} (scan ${snapshot.scanAuthorization}, `
-          + `link ${snapshot.connectionAuthorization})`,
-      })
-    } catch (error) {
-      patch({ adapter: 'failed', error: describe(error) })
+      await closingPromise
+      if (closed || lifecycleEpoch !== myEpoch || central) return
+      const created = createBlengCentral()
+      central = created
+      try {
+        const snapshot = await created.initialize()
+        if (closed || central !== created || lifecycleEpoch !== myEpoch) {
+          if (central === created) central = undefined
+          await trackClose(created)
+          return
+        }
+        patch({
+          adapter: `${snapshot.state} (scan ${snapshot.scanAuthorization}, `
+            + `link ${snapshot.connectionAuthorization})`,
+        })
+      } catch (error) {
+        if (central === created) central = undefined
+        await trackClose(created)
+        if (!closed && lifecycleEpoch === myEpoch) {
+          patch({ adapter: 'failed', error: describe(error) })
+        }
+      }
+    } finally {
+      if (lifecycleEpoch === myEpoch) initializing = false
     }
   }
 
   const close = async (): Promise<void> => {
+    lifecycleEpoch += 1
+    initializing = false
+    scanGeneration += 1
+    connectGeneration += 1
+    subscribeGeneration += 1
+    closed = true
     const created = central
     central = undefined
-    // Ending observation also stops both pull loops: neither lane is current any more.
+    const activeScan = scanLane
+    const startingScan = pendingScan?.lane
+    const activeSub = subscription
+    // Ending observation also stops both pull loops and invalidates any cached connection handle.
     scanLane = undefined
+    pendingScan = undefined
+    connection = undefined
     subscription = undefined
-    if (created) await created.close()
+    activeScan?.detach()
+    startingScan?.detach()
+    activeSub?.detach()
+    if (created) {
+      await trackClose(created)
+    } else {
+      await closingPromise
+    }
   }
 
   const startScan = async (): Promise<void> => {
     const current = central
-    if (!current) return
+    if (!current || closed || scanLane || pendingScan || scanTeardown) return
+    const myGen = ++scanGeneration
     patch({ devices: [], scanning: true, error: undefined })
+    let lane: BlengScan
     try {
-      const lane = current.beginScan({ serviceUuids: [], allowDuplicates: false })
-      await lane.waitUntilStarted(TIMEOUT)
-      scanLane = lane
-      void pullAdvertisements(lane)
+      lane = current.beginScan({ serviceUuids: [], allowDuplicates: false })
     } catch (error) {
-      patch({ scanning: false, error: describe(error) })
+      if (!closed && scanGeneration === myGen) {
+        patch({ scanning: false, error: describe(error) })
+      }
+      return
     }
+    let startError: unknown
+    // Hold one single `waitUntilStarted` promise so `stopScan()` can await it without colliding
+    // on Rust's single-consumer `ResultSlot`.
+    const start = lane.waitUntilStarted(TIMEOUT).then(
+      () => true,
+      (error: unknown) => {
+        startError = error
+        return false
+      },
+    )
+    const entry = { lane, start }
+    pendingScan = entry
+    const started = await start
+    const stillOwned = pendingScan === entry
+    if (stillOwned) pendingScan = undefined
+    if (!stillOwned) {
+      // `stopScan()` or `close()` already took ownership of retiring `lane`.
+      return
+    }
+    if (!started) {
+      await runScanTeardown(() => retireFailedScanStart(lane))
+      if (!closed && scanGeneration === myGen) {
+        patch({ scanning: false, error: describe(startError) })
+      }
+      return
+    }
+    if (closed || central !== current || scanGeneration !== myGen) {
+      await runScanTeardown(() => safeStopScan(lane))
+      return
+    }
+    scanLane = lane
+    void pullAdvertisements(lane, myGen)
   }
 
   const stopScan = async (): Promise<void> => {
+    const stopGen = ++scanGeneration
     const lane = scanLane
-    if (!lane) {
-      patch({ scanning: false })
+    const starting = pendingScan
+    // Retire the handles first: the pull loop stops before the stop's own terminal arrives.
+    scanLane = undefined
+    pendingScan = undefined
+    if (!lane && !starting) {
+      if (scanTeardown) {
+        await scanTeardown
+      }
+      if (!closed && scanGeneration === stopGen) patch({ scanning: false })
       return
     }
-    // Retire the handle first: the pull loop stops before the stop's own terminal arrives.
-    scanLane = undefined
-    try {
-      await lane.beginStop().wait(TIMEOUT)
-    } catch (error) {
-      patch({ error: describe(error) })
-    }
-    patch({ scanning: false })
+    await runScanTeardown(async () => {
+      if (starting) {
+        await starting.lane.cancelStart().catch(() => {})
+        const started = await starting.start
+        if (started) {
+          await safeStopScan(starting.lane)
+        } else {
+          await retireFailedScanStart(starting.lane)
+        }
+      }
+      if (lane) {
+        try {
+          await lane.beginStop().wait(TIMEOUT)
+        } catch (error) {
+          if (!closed && scanGeneration === stopGen) patch({ error: describe(error) })
+        } finally {
+          lane.detach()
+        }
+      }
+    })
+    if (!closed && scanGeneration === stopGen) patch({ scanning: false })
   }
 
   const connect = async (advertisement: BlengScanAdvertisement): Promise<void> => {
+    if (closed || connecting || disconnecting || connection) return
+    connecting = true
+    const myGen = ++connectGeneration
     patch({ link: 'connecting', services: [], value: undefined, values: 0, error: undefined })
+    let operation: ReturnType<BlengScanAdvertisement['peripheral']['beginConnect']> | undefined
     try {
-      const linked = await advertisement.peripheral.beginConnect().wait(TIMEOUT)
+      operation = advertisement.peripheral.beginConnect()
+      const linked = await operation.wait(TIMEOUT)
+      if (closed || connectGeneration !== myGen) {
+        await safeDisconnect(linked)
+        return
+      }
       connection = linked
       patch({ link: 'connected' })
       // The end is retained, so a caller that starts listening late still learns about it.
@@ -212,7 +426,9 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
             const ended = await linked.awaitEnd(120_000)
             if (connection === linked) {
               connection = undefined
-              patch({ link: 'ended', error: `link ended: ${ended.reason}` })
+              if (!closed && !disconnecting) {
+                patch({ link: 'ended', error: `link ended: ${ended.reason}` })
+              }
             }
             return
           } catch (error) {
@@ -221,15 +437,27 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
         }
       })()
     } catch (error) {
-      patch({ link: 'none', error: describe(error) })
+      if (operation && isBlengTimeout(error)) {
+        await operation.cancel().catch(() => {})
+        const late = await operation.wait(1_000).catch(() => undefined)
+        if (late) {
+          await safeDisconnect(late)
+        }
+      }
+      if (!closed && connectGeneration === myGen) {
+        patch({ link: 'none', error: describe(error) })
+      }
+    } finally {
+      connecting = false
     }
   }
 
   const discoverAndRead = async (): Promise<void> => {
     const current = connection
-    if (!current) return
+    if (!current || closed || disconnecting) return
     try {
       const session = await current.beginDiscoverGatt().wait(TIMEOUT)
+      if (closed || connection !== current) return
       const services = session.services
       patch({
         services: services.map(service => `${service.kind} ${service.uuid}`),
@@ -244,17 +472,30 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
         return
       }
       const value = await characteristic.beginRead().wait(TIMEOUT)
+      if (closed || connection !== current) return
       patch({ value: `${characteristic.uuid}: ${bytes(value)}` })
     } catch (error) {
-      patch({ error: describe(error) })
+      if (!closed && !disconnecting && connection === current) {
+        patch({ error: describe(error) })
+      }
     }
   }
 
   const subscribe = async (): Promise<void> => {
     const current = connection
-    if (!current) return
+    if (!current || closed || disconnecting || subscribing) return
+    subscribing = true
+    const myGen = ++subscribeGeneration
+    const previousSub = subscription
+    subscription = undefined
+    let lane: BlengSubscription | undefined
     try {
+      if (previousSub) {
+        await safeDisableSubscription(previousSub)
+      }
+      if (closed || connection !== current || subscribeGeneration !== myGen) return
       const session = await current.beginDiscoverGatt().wait(TIMEOUT)
+      if (closed || connection !== current || subscribeGeneration !== myGen) return
       const characteristic = session
         .services
         .flatMap(service => service.characteristics)
@@ -267,36 +508,69 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
       const mode = characteristic.properties.notifiable
         ? 'requireNotification'
         : 'requireIndication'
-      const lane = characteristic.beginSubscription(mode)
+      lane = characteristic.beginSubscription(mode)
       await lane.waitUntilEnabled(TIMEOUT)
+      if (closed || connection !== current || subscribeGeneration !== myGen) {
+        const staleLane = lane
+        lane = undefined
+        await retireSubscription(staleLane, true)
+        return
+      }
       subscription = lane
       patch({ values: 0, error: undefined })
       void pullValues(lane)
     } catch (error) {
-      patch({ error: describe(error) })
+      if (lane) {
+        const failedLane = lane
+        lane = undefined
+        await retireSubscription(failedLane, false)
+      }
+      if (!closed && subscribeGeneration === myGen) {
+        patch({ error: describe(error) })
+      }
+    } finally {
+      subscribing = false
     }
   }
 
   const disconnect = async (): Promise<void> => {
     const current = connection
-    if (!current) return
-    // Disable first: a subscription outlives the link, so it needs its own terminal.
-    const lane = subscription
-    if (lane) {
-      subscription = undefined
-      try {
-        await lane.beginDisable().wait(TIMEOUT)
-      } catch (error) {
-        patch({ error: describe(error) })
-      }
-    }
+    if (!current || closed || disconnecting) return
+    disconnecting = true
+    subscribeGeneration += 1
     try {
-      await current.beginDisconnect().wait(TIMEOUT)
-      connection = undefined
-      patch({ link: 'none', services: [], values: 0 })
-    } catch (error) {
-      // A failed disconnect means "unknown", not "disconnected": keep the state honest.
-      patch({ error: describe(error) })
+      // Disable first: a subscription outlives the link, so it needs its own terminal.
+      const lane = subscription
+      if (lane) {
+        subscription = undefined
+        try {
+          await lane.beginDisable().wait(TIMEOUT)
+        } catch (error) {
+          if (!closed) patch({ error: describe(error) })
+        } finally {
+          lane.detach()
+        }
+      }
+      if (connection !== current) {
+        // The peer already dropped while disabling the subscription; `awaitEnd` cleared `connection`.
+        if (!closed) patch({ link: 'none', services: [], values: 0, error: undefined })
+        return
+      }
+      try {
+        await current.beginDisconnect().wait(TIMEOUT)
+        if (connection === current) connection = undefined
+        if (!closed) patch({ link: 'none', services: [], values: 0, error: undefined })
+      } catch (error) {
+        if (connection !== current) {
+          // The link ended concurrently while disconnecting, so it is confirmed gone.
+          if (!closed) patch({ link: 'none', services: [], values: 0, error: undefined })
+        } else {
+          // A failed disconnect means "unknown", not "disconnected": keep the state honest.
+          if (!closed) patch({ error: describe(error) })
+        }
+      }
+    } finally {
+      disconnecting = false
     }
   }
 

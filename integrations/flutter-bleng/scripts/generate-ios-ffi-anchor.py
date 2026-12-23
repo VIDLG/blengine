@@ -17,7 +17,11 @@ import sys
 from pathlib import Path
 
 SYMBOL_PATTERN = re.compile(r"\b(?:uniffi|ffi)_bleng_[a-z0-9_]+\b")
-EXTRA_SYMBOLS = ("bleng_central_retain", "bleng_central_retire")
+EXTRA_SYMBOLS = (
+    "bleng_central_retain",
+    "bleng_central_retire",
+    "bleng_central_finalize_owner",
+)
 
 
 def collect_symbols(generated_dir: Path) -> list[str]:

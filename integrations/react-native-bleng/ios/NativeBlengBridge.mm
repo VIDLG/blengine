@@ -42,7 +42,9 @@ using namespace facebook::react;
 class BlengBridgeJSI : public ObjCTurboModule {
 public:
   explicit BlengBridgeJSI(const ObjCTurboModule::InitParams& params)
-      : ObjCTurboModule(params), callInvoker_(params.jsInvoker) {
+      : ObjCTurboModule(params),
+        callInvoker_(params.jsInvoker),
+        retireGroup_(dispatch_group_create()) {
     methodMap_["install"] = MethodMetadata{0, &installHost};
     methodMap_["hold"] = MethodMetadata{1, &holdHost};
     methodMap_["retire"] = MethodMetadata{1, &retireHost};
@@ -102,22 +104,26 @@ private:
     if (!parseOwnerId(args[0].asString(rt).utf8(rt), ownerId)) {
       return jsi::Value(false);
     }
-    const int64_t token = bleng_central_retain(ownerId);
-    if (token <= 0) {
-      return jsi::Value(false);
-    }
-    bool retireImmediately = false;
+    // Check teardown and retain under `tokensMutex_` (`bleng_central_retain` is non-blocking O(1))
+    // so `holdHost` can never race `~BlengBridgeJSI()` or block the JS thread retiring a token.
+    int64_t supersededToken = 0;
     {
       std::lock_guard<std::mutex> lock(self.tokensMutex_);
       if (self.tornDown_) {
-        retireImmediately = true;
-      } else {
-        self.tokens_[ownerId] = token;
+        return jsi::Value(false);
       }
+      const int64_t token = bleng_central_retain(ownerId);
+      if (token <= 0) {
+        return jsi::Value(false);
+      }
+      auto it = self.tokens_.find(ownerId);
+      if (it != self.tokens_.end() && it->second != token) {
+        supersededToken = it->second;
+      }
+      self.tokens_[ownerId] = token;
     }
-    if (retireImmediately) {
-      bleng_central_retire(token);
-      return jsi::Value(false);
+    if (supersededToken > 0) {
+      self.enqueueRetire(supersededToken);
     }
     return jsi::Value(true);
   }
@@ -130,7 +136,7 @@ private:
       if (!text.empty()) {
         uint64_t ownerId = 0;
         if (!parseOwnerId(text, ownerId)) {
-          return jsi::Value::undefined();
+          return jsi::Value(false);
         }
         std::lock_guard<std::mutex> lock(self.tokensMutex_);
         auto it = self.tokens_.find(ownerId);
@@ -154,13 +160,20 @@ private:
     }
     for (int64_t token : tokens) {
       if (token > 0) {
-        // Explicit JS retire runs off the Hermes JS thread so a slow drain never freezes JS.
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-          bleng_central_retire(token);
-        });
+        self.enqueueRetire(token);
       }
     }
-    return jsi::Value::undefined();
+    return jsi::Value(true);
+  }
+
+  void enqueueRetire(int64_t token) {
+    // Capture `group` by value (never `this`) so blocks outliving a timed-out destructor never UAF.
+    dispatch_group_t group = retireGroup_;
+    dispatch_group_enter(group);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      bleng_central_retire(token);
+      dispatch_group_leave(group);
+    });
   }
 
   void retireOwned() {
@@ -175,12 +188,16 @@ private:
     }
     for (int64_t token : tokens) {
       if (token > 0) {
-        bleng_central_retire(token);
+        enqueueRetire(token);
       }
     }
+    // Wait for both newly drained tokens and any earlier off-thread `retireHost` tasks so a
+    // successor React runtime does not race the process-level CoreBluetooth lease.
+    dispatch_group_wait(retireGroup_, dispatch_time(DISPATCH_TIME_NOW, 12LL * NSEC_PER_SEC));
   }
 
   std::shared_ptr<CallInvoker> callInvoker_;
+  dispatch_group_t retireGroup_;
   std::mutex tokensMutex_;
   std::unordered_map<uint64_t, int64_t> tokens_;
   bool tornDown_ = false;

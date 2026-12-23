@@ -1,3 +1,4 @@
+import 'dart:ffi' as dart_ffi;
 import 'dart:io' as io;
 
 import '../generated/bleng_core.dart' as core;
@@ -9,6 +10,58 @@ import 'inventory.dart';
 import 'lifecycle.dart';
 import 'peripheral.dart';
 import 'scan.dart';
+
+const String _uniffiAssetId = 'package:flutter_bleng/uniffi:bleng_ffi';
+
+@dart_ffi.Native<dart_ffi.Void Function(dart_ffi.Pointer<dart_ffi.Void>)>(
+  symbol: 'bleng_central_finalize_owner',
+  assetId: _uniffiAssetId,
+)
+external void _blengCentralFinalizeOwner(
+  dart_ffi.Pointer<dart_ffi.Void> ownerIdToken,
+);
+
+/// Finalizable token pinned to every live native [ffi.Central] synchronously upon construction.
+///
+/// Dart's `NativeFinalizer` executes on both GC and Dart isolate shutdown (Hot Restart), closing
+/// the async gap between `Central.native*()` and `await lifecycle.hold(ownerId)` so an isolate
+/// kill before the MethodChannel `hold` completes never leaks the native process lease.
+final class _OwnerFinalizerToken implements dart_ffi.Finalizable {}
+
+dart_ffi.NativeFinalizer? _cachedOwnerFinalizer;
+
+dart_ffi.NativeFinalizer _ownerFinalizer() =>
+    _cachedOwnerFinalizer ??= dart_ffi.NativeFinalizer(
+      dart_ffi.Native.addressOf<
+        dart_ffi.NativeFunction<
+          dart_ffi.Void Function(dart_ffi.Pointer<dart_ffi.Void>)
+        >
+      >(_blengCentralFinalizeOwner),
+    );
+
+_OwnerFinalizerToken? _attachOwnerFinalizer(ffi.CentralInterface central) {
+  if (central is! ffi.Central) {
+    return null;
+  }
+  final ownerId = central.ownerId();
+  if (ownerId <= 0) {
+    return null;
+  }
+  final token = _OwnerFinalizerToken();
+  _ownerFinalizer().attach(
+    token,
+    dart_ffi.Pointer<dart_ffi.Void>.fromAddress(ownerId),
+    detach: token,
+  );
+  return token;
+}
+
+void _detachOwnerFinalizer(_OwnerFinalizerToken? token) {
+  if (token == null) {
+    return;
+  }
+  _cachedOwnerFinalizer?.detach(token);
+}
 
 /// Internal factory creating the underlying UniFFI [ffi.CentralInterface] for tests.
 typedef BlengCentralFactory = ffi.CentralInterface Function();
@@ -59,19 +112,34 @@ Future<BlengCentral> createBlengCentralForTesting({
     throw BlengOperationException(toCentralFailure(error));
   }
 
+  _OwnerFinalizerToken? finalizerToken;
   var held = false;
   try {
+    // Synchronously bind a `NativeFinalizer` before any `await` so a Hot Restart or isolate kill
+    // during the async `lifecycle.hold(...)` round-trip still retires this native owner, while
+    // keeping any lookup/FFI error inside `try` so the acquired native lease is cleanly shut down.
+    finalizerToken = _attachOwnerFinalizer(central);
     // Establish the process-level hold before yielding into `start()` so a late start never
     // outlives engine detachment.
     await lifecycle.hold(central.ownerId());
     held = true;
     final started = await central.start();
-    return BlengCentral._(central, started.adapterSnapshot, lifecycle);
+    return BlengCentral._(
+      central,
+      started.adapterSnapshot,
+      lifecycle,
+      finalizerToken,
+    );
   } catch (error) {
     final failure = error is BlengOperationException
         ? error.failure
         : toCentralFailure(error);
-    final cleanup = await _shutdownCentral(central, lifecycle, held: held);
+    final cleanup = await _shutdownCentral(
+      central,
+      lifecycle,
+      held: held,
+      finalizerToken: finalizerToken,
+    );
     if (!cleanup.closed || cleanup.failure != null) {
       var settledClosed = cleanup.closed;
       BlengFailureInfo? retainedFailure = cleanup.failure;
@@ -92,8 +160,12 @@ Future<BlengCentral> createBlengCentralForTesting({
           }
           final attempt = () async {
             try {
-              final retry =
-                  await _shutdownCentral(central, lifecycle, held: held);
+              final retry = await _shutdownCentral(
+                central,
+                lifecycle,
+                held: held,
+                finalizerToken: finalizerToken,
+              );
               if (retry.closed) {
                 settledClosed = true;
                 retainedFailure = retry.failure;
@@ -122,11 +194,17 @@ Future<BlengCentral> createBlengCentralForTesting({
 
 /// One started BLEngine central owner exposing owner-scoped submissions and explicit retirement.
 class BlengCentral {
-  BlengCentral._(this._central, this.adapter, this._lifecycle);
+  BlengCentral._(
+    this._central,
+    this.adapter,
+    this._lifecycle,
+    this._finalizerToken,
+  );
 
   final core.AdapterSnapshot adapter;
   final BlengLifecycleBridge _lifecycle;
   ffi.CentralInterface? _central;
+  _OwnerFinalizerToken? _finalizerToken;
   Future<void>? _closing;
   bool _closingRequested = false;
 
@@ -140,7 +218,11 @@ class BlengCentral {
       throw BlengOperationException(centralClosedFailure());
     }
     return submitScan(
-      ScanOwner(central: central, isAvailable: _isAvailable),
+      ScanOwner(
+        central: central,
+        isAvailable: _isAvailable,
+        isObservationOpen: _isObservationOpen,
+      ),
       options,
     );
   }
@@ -207,9 +289,14 @@ class BlengCentral {
     if (central == null) {
       return Future<void>.value();
     }
-    final pending = _shutdownCentral(central, _lifecycle).then((receipt) {
+    final pending = _shutdownCentral(
+      central,
+      _lifecycle,
+      finalizerToken: _finalizerToken,
+    ).then((receipt) {
       if (receipt.closed) {
         _central = null;
+        _finalizerToken = null;
       } else {
         _closing = null;
       }
@@ -229,12 +316,18 @@ class BlengCentral {
 
   bool _isAvailable() => _central != null && !_closingRequested;
 
+  bool _isObservationOpen() => _central != null;
+
   LaneOwner? _laneOwner() {
     final central = _central;
     if (central == null) {
       return null;
     }
-    return LaneOwner(central: central, isAvailable: _isAvailable);
+    return LaneOwner(
+      central: central,
+      isAvailable: _isAvailable,
+      isObservationOpen: _isObservationOpen,
+    );
   }
 }
 
@@ -249,6 +342,7 @@ Future<_ShutdownOutcome> _shutdownCentral(
   ffi.CentralInterface central,
   BlengLifecycleBridge lifecycle, {
   bool held = true,
+  _OwnerFinalizerToken? finalizerToken,
 }) async {
   try {
     final ownerId = central.ownerId();
@@ -257,6 +351,7 @@ Future<_ShutdownOutcome> _shutdownCentral(
         ? null
         : toBlengFailureInfo(closeReceipt.failure!);
     if (closeReceipt.ownerClosed) {
+      _detachOwnerFinalizer(finalizerToken);
       if (held) {
         try {
           await lifecycle.retire(ownerId);

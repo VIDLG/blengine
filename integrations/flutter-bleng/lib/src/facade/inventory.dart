@@ -36,7 +36,7 @@ BlengPeripheral submitAdoptPeripheral(LaneOwner owner, String key) {
   try {
     return BlengPeripheral(
       owner.central.adoptPeripheral(key: key),
-      owner.isAvailable,
+      owner.isObservationOpen ?? owner.isAvailable,
     );
   } catch (error) {
     throw BlengOperationException(toFfiFailure(error, _adapterBridgeMessage));
@@ -55,7 +55,10 @@ BlengOperation<BlengPeripheral> submitAdoptPlatform(
     return BlengOperation<BlengPeripheral>(
       wait: (timeoutMs) async {
         final peripheral = await adoption.wait(timeoutMs: timeoutMs);
-        return BlengPeripheral(peripheral, owner.isAvailable);
+        return BlengPeripheral(
+          peripheral,
+          owner.isObservationOpen ?? owner.isAvailable,
+        );
       },
       cancel: adoption.cancel,
       bridgeMessage: _adapterBridgeMessage,

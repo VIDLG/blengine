@@ -104,6 +104,9 @@ def _run_without_terminal(
                     flush=True,
                 )
     except BaseException:
+        # Suppress a second SIGTERM while draining the child process group so we
+        # always reach SIGKILL and reap instead of orphaning detached builds.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if process.poll() is None:
             try:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -116,7 +119,10 @@ def _run_without_terminal(
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                process.wait()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
         raise
     finally:
         signal.signal(signal.SIGTERM, original_term)

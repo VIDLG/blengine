@@ -71,11 +71,14 @@ class NativeBlengBridgeModule(private val context: ReactApplicationContext) :
     private val invalidated = AtomicBoolean(false)
     private val installed = AtomicBoolean(false)
 
-    /** Serializes install, hold, retire, and invalidate so an async hold cannot outlive teardown. */
-    private val lifecycleLock = Any()
+    /** Serializes install, hold, retire, invalidate, and teardown wait barriers. */
+    private val lifecycleLock = Object()
 
     /** Map of retained `ownerId -> token` held by this engine (guarded by `lifecycleLock`). */
     private val retainedTokens = LinkedHashMap<Long, Long>()
+
+    /** Count of off-thread native retirements still running (guarded by `lifecycleLock`). */
+    private var activeRetirements = 0
 
     @Volatile
     private var platformUsable = true
@@ -169,33 +172,44 @@ class NativeBlengBridgeModule(private val context: ReactApplicationContext) :
             Log.w(TAG, "hold rejected reason=invalid-owner-id ownerId=$ownerId")
             return false
         }
-        val token = CentralLifetime.hold(raw)
-        if (token <= 0) {
-            Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
-            return false
-        }
-        val retireImmediately = synchronized(lifecycleLock) {
+        var supersededToken: Long? = null
+        val heldToken: Long = synchronized(lifecycleLock) {
             if (invalidated.get()) {
-                true
-            } else {
-                retainedTokens[raw] = token
-                false
+                Log.w(TAG, "hold skipped reason=invalidated ownerId=$ownerId")
+                return false
             }
+            // Non-blocking O(1) Rust map lookup + Arc clone; calling under `lifecycleLock`
+            // eliminates the race between `hold()` and `invalidate()`.
+            val token = CentralLifetime.hold(raw)
+            if (token <= 0) {
+                Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
+                return false
+            }
+            val prev = retainedTokens.put(raw, token)
+            if (prev != null && prev > 0 && prev != token) {
+                supersededToken = prev
+                activeRetirements += 1
+            }
+            token
         }
-        if (retireImmediately) {
-            Log.w(TAG, "hold retiring immediately reason=invalidated ownerId=$ownerId token=$token")
-            retireToken(token, "invalidate")
-            return false
+        supersededToken?.let { prev ->
+            submitTrackedRetire(prev, "replaced")
         }
-        Log.i(TAG, "hold ownerId=$ownerId token=$token")
+        Log.i(TAG, "hold ownerId=$ownerId token=$heldToken")
         return true
     }
 
-    /** Explicit JS-side retirement. Runs off the JS thread without holding `lifecycleLock`. */
-    @ReactMethod
-    override fun retire(ownerId: String) {
-        val tokens: List<Long> = synchronized(lifecycleLock) {
-            if (ownerId.isEmpty()) {
+    /**
+     * Explicit JS-side retirement.
+     *
+     * Synchronous (`Boolean` return) so RN Android TurboModule codegen preserves exact JS ordering
+     * relative to `invalidate()`. Actual native drain still runs off the JS thread while tracked by
+     * `activeRetirements` so `invalidate()` awaits every in-flight retirement.
+     */
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    override fun retire(ownerId: String): Boolean {
+        val activeTokens: List<Long> = synchronized(lifecycleLock) {
+            val drained: List<Long> = if (ownerId.isEmpty()) {
                 val all = retainedTokens.values.toList()
                 retainedTokens.clear()
                 all
@@ -203,52 +217,101 @@ class NativeBlengBridgeModule(private val context: ReactApplicationContext) :
                 val raw = parseOwnerId(ownerId)
                 if (raw == null) {
                     Log.w(TAG, "retire rejected reason=invalid-owner-id ownerId=$ownerId")
-                    emptyList()
-                } else {
-                    val token = retainedTokens.remove(raw)
-                    if (token != null) listOf(token) else emptyList()
+                    return false
                 }
+                val token = retainedTokens.remove(raw)
+                if (token != null) listOf(token) else emptyList()
             }
+            val positive = drained.filter { it > 0 }
+            activeRetirements += positive.size
+            positive
         }
-        if (tokens.isEmpty()) {
+        if (activeTokens.isEmpty()) {
             Log.i(TAG, "retire skipped reason=js detail=not-held")
-            return
+            return true
         }
-        for (token in tokens) {
-            if (token > 0) {
-                retireExecutor.execute {
-                    retireToken(token, "js")
-                }
-            }
+        for (token in activeTokens) {
+            submitTrackedRetire(token, "js")
         }
+        return true
     }
 
     /**
-     * RN engine teardown. Releases `lifecycleLock` before calling into the bounded native drain
-     * so teardown cannot stall a concurrent `install`/`hold` or strand TurboModuleManager.
+     * RN engine teardown. Retires all remaining tokens concurrently and awaits every in-flight
+     * off-thread retirement (from both `retire()` and `invalidate()`) within the bounded barrier
+     * so a successor ReactHost cannot race the Android process lease.
      */
     override fun invalidate() {
-        if (!invalidated.compareAndSet(false, true)) {
-            return
+        val activeTokens: List<Long> = synchronized(lifecycleLock) {
+            if (!invalidated.compareAndSet(false, true)) {
+                return
+            }
+            val drained = retainedTokens.values.filter { it > 0 }
+            retainedTokens.clear()
+            activeRetirements += drained.size
+            drained
         }
         try {
             super.invalidate()
         } catch (error: Throwable) {
             Log.e(TAG, "invalidate super=failed ${error.javaClass.simpleName}", error)
         }
-        val tokens: List<Long> = synchronized(lifecycleLock) {
-            val all = retainedTokens.values.toList()
-            retainedTokens.clear()
-            all
+        if (activeTokens.isEmpty()) {
+            Log.i(TAG, "retire skipped reason=invalidate detail=not-held")
+        } else {
+            for (token in activeTokens) {
+                submitTrackedRetire(token, "invalidate")
+            }
         }
-        if (tokens.isNotEmpty()) {
-            for (token in tokens) {
-                if (token > 0) {
-                    retireToken(token, "invalidate")
+        awaitActiveRetirements(12_000L)
+    }
+
+    private fun submitTrackedRetire(token: Long, reason: String) {
+        try {
+            retireExecutor.execute {
+                try {
+                    retireToken(token, reason)
+                } finally {
+                    finishTrackedRetire()
                 }
             }
-        } else {
-            Log.i(TAG, "retire skipped reason=invalidate detail=not-held")
+        } catch (error: Throwable) {
+            try {
+                retireToken(token, reason)
+            } finally {
+                finishTrackedRetire()
+            }
+            Log.e(TAG, "retire dispatch fallback ${error.javaClass.simpleName}", error)
+        }
+    }
+
+    private fun finishTrackedRetire() {
+        synchronized(lifecycleLock) {
+            if (activeRetirements > 0) {
+                activeRetirements -= 1
+            }
+            if (activeRetirements == 0) {
+                lifecycleLock.notifyAll()
+            }
+        }
+    }
+
+    private fun awaitActiveRetirements(timeoutMillis: Long) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        synchronized(lifecycleLock) {
+            while (activeRetirements > 0) {
+                val remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMillis <= 0L) {
+                    Log.w(TAG, "invalidate timed out waiting for $activeRetirements active retirements")
+                    break
+                }
+                try {
+                    lifecycleLock.wait(remainingMillis)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
         }
     }
 

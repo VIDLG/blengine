@@ -11,6 +11,30 @@ const nodes = new Map<string, HarnessNode>()
 let resetHandler: (() => void) | undefined
 let currentEpoch = 0
 let epochWaiters: Array<{ target: number; resolve: () => void }> = []
+const pendingCentralCloses = new Set<Promise<void>>()
+
+export function trackPendingCentralClose(closing: Promise<void>): void {
+  const settled = closing.catch(() => {})
+  pendingCentralCloses.add(settled)
+  void settled.finally(() => {
+    pendingCentralCloses.delete(settled)
+  })
+}
+
+async function awaitPendingCentralCloses(timeoutMs: number): Promise<void> {
+  if (pendingCentralCloses.size === 0) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.allSettled(Array.from(pendingCentralCloses)),
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 export function registerHarnessNode(id: string, node: HarnessNode): void {
   nodes.set(id, node)
@@ -60,6 +84,7 @@ export async function resetHarnessSurface(timeoutMs = 5_000): Promise<boolean> {
   })
   resetHandler()
   await committed
+  await awaitPendingCentralCloses(timeoutMs)
   return true
 }
 

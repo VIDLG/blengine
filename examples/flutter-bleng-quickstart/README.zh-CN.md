@@ -26,6 +26,5 @@ pixi run just flutter::apps-test
 ```
 
 在目标系统上实际编译运行前，请先执行对应平台的原生产物暂存：
-- **macOS**：`pixi run just flutter::macos-bleng-build`，随后在示例目录运行 `flutter run -d macos`
+- **macOS 与 iOS（SwiftPM 静态 XCFramework）**：`pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple`，随后在示例目录运行 `flutter run -d macos`（iOS 可运行 `flutter build ios --simulator --no-codesign` 验证模拟器构建，或在 Xcode 中配置本地开发者签名后真机运行）
 - **Android**：`pixi run just ffi::android-bleng-build`，随后运行 `flutter run -d <device>`
-- **iOS**：`pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple`，随后使用 `flutter build ios --simulator --no-codesign` 验证模拟器构建或在 Xcode 中配置本地开发者签名后真机运行

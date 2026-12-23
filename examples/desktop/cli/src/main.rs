@@ -163,7 +163,9 @@ impl ScanArgs {
         if let Some(prefix) = &self.name_prefix {
             options.name_prefix = Some(prefix.clone());
         }
-        Ok(options)
+        options
+            .validated()
+            .map_err(|error| CliError::Usage(error.to_string()))
     }
 }
 
@@ -990,6 +992,23 @@ async fn cmd_discover(args: DiscoverArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn resolve_http_options(
+    args: &ServeArgs,
+    socket_path: &std::path::Path,
+) -> Option<serve::HttpOptions> {
+    args.http.map(|addr| {
+        let token_file = args.token_file.clone().or_else(|| {
+            (!args.no_socket).then(|| {
+                let mut name = socket_path.to_path_buf().into_os_string();
+                name.push(".token");
+                PathBuf::from(name)
+            })
+        });
+        serve::HttpOptions { addr, token_file }
+    })
+}
+
 async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
     let socket_path = args.socket.clone().unwrap_or_else(default_socket_path);
     #[cfg(unix)]
@@ -1018,17 +1037,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
             return Ok(());
         }
 
-        let http = args.http.map(|addr| {
-            let token_file = args.token_file.clone().unwrap_or_else(|| {
-                let mut name = socket_path.clone().into_os_string();
-                name.push(".token");
-                PathBuf::from(name)
-            });
-            serve::HttpOptions {
-                addr,
-                token_file: Some(token_file),
-            }
-        });
+        let http = resolve_http_options(&args, &socket_path);
         let socket = if args.no_socket {
             None
         } else {
@@ -2203,3 +2212,7 @@ async fn cmd_unbond(args: UnbondArgs) -> Result<(), CliError> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+#[path = "main_tests.rs"]
+mod tests;

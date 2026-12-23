@@ -68,6 +68,7 @@ FORBIDDEN_DIRECTORIES = frozenset(
         ".build",
         ".cxx",
         ".gradle",
+        ".kotlin",
         ".swiftpm",
         "site",
         "build",
@@ -252,9 +253,11 @@ def check_tree(root: Path) -> list[str]:
 
 
 def _required_entry_points(unpacked: Path, declared: dict) -> list[str]:
-    """Files the manifest's own `files` allowlist promises, plus `main`."""
+    """Files the manifest's own `files` allowlist promises, plus `main` and `LICENSE`."""
     missing: list[str] = []
     package_root = unpacked / "package"
+    if not (package_root / "LICENSE").is_file():
+        missing.append("required file missing: LICENSE")
     main = declared.get("main")
     if isinstance(main, str) and not (package_root / main).is_file():
         missing.append(f"main entry point missing: {main}")
@@ -333,11 +336,24 @@ def package_npm(
         with tarfile.open(tarball) as archive:
             archive.extractall(unpacked, filter="data")
             entries = len(archive.getmembers())
+        package_root = unpacked / "package"
+        injected_license = False
+        if (
+            package_root.is_dir()
+            and not (package_root / "LICENSE").is_file()
+            and (PROJECT_ROOT / "LICENSE").is_file()
+        ):
+            shutil.copy2(PROJECT_ROOT / "LICENSE", package_root / "LICENSE")
+            injected_license = True
         violations = check_tree(unpacked)
         violations += _required_entry_points(unpacked, declared)
         if violations:
             tarball.unlink(missing_ok=True)
             raise PackageError("; ".join(violations))
+        if injected_license:
+            _deterministic_tarball(package_root, tarball)
+            with tarfile.open(tarball) as archive:
+                entries = len(archive.getmembers())
         unpacked_bytes = sum(
             path.stat().st_size for path in unpacked.rglob("*") if path.is_file()
         )
@@ -691,10 +707,17 @@ def package_maven(
         target_dir.mkdir(parents=True, exist_ok=True)
         files = []
         for source_file in sorted(source_dir.iterdir()):
-            if not source_file.is_file() or source_file.name in OS_METADATA_NAMES:
+            if source_file.name in OS_METADATA_NAMES:
+                continue
+            if source_file.is_symlink():
+                shutil.rmtree(destination)
+                raise PackageError(
+                    f"{name}: refusing symlink in maven source: {source_file}"
+                )
+            if not source_file.is_file():
                 continue
             target = target_dir / source_file.name
-            shutil.copy2(source_file, target)
+            shutil.copy2(source_file, target, follow_symlinks=False)
             files.append(
                 {
                     "path": target.relative_to(payload).as_posix(),
@@ -907,7 +930,10 @@ def package_swiftpm(
     version: str | None = None,
 ) -> Packed:
     """Pack a staged Apple SwiftPM tree (`Package.swift` + XCFramework + Swift sources) into `dist/`."""
-    source = Path(source).resolve()
+    raw_source = Path(source)
+    if raw_source.is_symlink():
+        raise PackageError(f"{name}: refusing symlinked SwiftPM root: {raw_source}")
+    source = raw_source.resolve()
     if not source.is_dir():
         raise PackageError(
             f"staged Apple package missing: {source} (run the Apple staging recipe first)"
@@ -932,6 +958,7 @@ def package_swiftpm(
     shutil.copytree(
         pkg.directory,
         target,
+        symlinks=True,
         ignore=shutil.ignore_patterns(
             *SWIFTPM_CACHE_DIRECTORIES,
             *SWIFTPM_STAGING_METADATA_PATTERNS,
@@ -939,6 +966,11 @@ def package_swiftpm(
         ),
         copy_function=copy_file_cow,
     )
+    violations = check_tree(payload)
+    if violations:
+        shutil.rmtree(destination)
+        raise PackageError("; ".join(violations))
+
     frameworks = []
     for target_name, rel_path in pkg.binary_targets:
         framework_dir = target / rel_path
@@ -963,11 +995,6 @@ def package_swiftpm(
                 ],
             }
         )
-
-    violations = check_tree(payload)
-    if violations:
-        shutil.rmtree(destination)
-        raise PackageError("; ".join(violations))
 
     payload_files = sorted(path for path in payload.rglob("*") if path.is_file())
     payload_bytes = sum(path.stat().st_size for path in payload_files)

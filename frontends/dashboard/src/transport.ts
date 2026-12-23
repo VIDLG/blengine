@@ -1,4 +1,4 @@
-import type { ClientRequest, ServerFrame } from "@/protocol";
+import { isServerFrame, isValidWsToken, type ClientRequest, type ServerFrame } from "@/protocol";
 import { tauriTransport } from "@/tauri";
 
 /**
@@ -42,7 +42,19 @@ export function isTauri(): boolean {
  */
 export function webSocketTransport(token: string, events: TransportEvents): Transport {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  const socket = new WebSocket(`${scheme}://${location.host}/ws`, [`bleng-token.${token}`]);
+  let socket: WebSocket;
+  try {
+    if (!isValidWsToken(token)) {
+      throw new SyntaxError("invalid WebSocket subprotocol token");
+    }
+    socket = new WebSocket(`${scheme}://${location.host}/ws`, [`bleng-token.${token}`]);
+  } catch {
+    queueMicrotask(() => events.onClose(false));
+    return {
+      send: () => false,
+      close: () => {},
+    };
+  }
   let opened = false;
 
   socket.addEventListener("open", () => {
@@ -50,13 +62,16 @@ export function webSocketTransport(token: string, events: TransportEvents): Tran
     events.onOpen();
   });
   socket.addEventListener("message", (event) => {
-    let frame: ServerFrame;
+    let parsed: unknown;
     try {
-      frame = JSON.parse(String(event.data)) as ServerFrame;
+      parsed = JSON.parse(String(event.data));
     } catch {
       return;
     }
-    events.onFrame(frame);
+    if (!isServerFrame(parsed)) {
+      return;
+    }
+    events.onFrame(parsed);
   });
   socket.addEventListener("error", () => socket.close());
   socket.addEventListener("close", () => events.onClose(opened));

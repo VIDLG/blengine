@@ -57,7 +57,7 @@ apps-test:
 # Run the combined offline Flutter plugin, generated-binding, and consumer test gate.
 gate: generated-check analyze test apps-test
 
-# Build an R8-minified release APK for the Flutter consumer and verify the 30/30 JNI seam.
+# Build an R8-minified release APK for the Flutter consumer and verify the 33/33 JNI seam.
 consumer-android-minify:
     cd {{ flutter_host }} && flutter build apk --release --target-platform android-arm64,android-x64 --suppress-analytics
     pixi run -e android python -m tools.platform.android.minified_seam --expect-minified --apk {{ flutter_host }}/build/app/outputs/flutter-apk/app-release.apk

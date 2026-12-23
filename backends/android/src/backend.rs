@@ -114,7 +114,15 @@ impl AndroidBackend {
     }
 
     fn dispose_inner(&self) -> Result<(), BackendError> {
-        let _scan = self.scan_gate();
+        let _scan = if self.timers.is_current_thread() {
+            match self.scan_gate.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            }
+        } else {
+            self.scan_gate()
+        };
         let Some(cleanup) = self.shared.lock().take_disposal() else {
             return Ok(());
         };
@@ -143,6 +151,11 @@ impl AndroidBackend {
         if let Some(client) = cleanup.scan_client {
             let _ = jni_bridge::stop_scan(client);
         }
+        // Sweep any native handles left by concurrent commands racing disposal and wait for any
+        // in-flight callback on `bleng-android-gatt-cb` before releasing the process lease.
+        jni_bridge::close_all_gatts();
+        jni_bridge::stop_any_scan();
+        jni_bridge::drain_gatt_callbacks();
         if let Ok(mut lease) = self.lease.lock()
             && let Some(mut lease) = lease.take()
         {
@@ -819,7 +832,7 @@ impl AndroidBackend {
     }
 
     fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError> {
-        let client = self.shared.act(|state, _events| {
+        let dispatch = self.shared.act(|state, _events| {
             require_ready(state)?;
             let Some(link) = state.links.get_mut(&command.connection_id.value) else {
                 return Err(invalid_state(
@@ -829,6 +842,11 @@ impl AndroidBackend {
             if link.phase != LinkPhase::Connected {
                 return Err(invalid_state("the Android link is not connected"));
             }
+            if link.refreshing_gatt {
+                return Err(invalid_state(
+                    "an Android GATT cache refresh is in flight on this link",
+                ));
+            }
             if link.discovery_blocks_io() {
                 return Err(invalid_state("a GATT discovery is pending on this link"));
             }
@@ -837,18 +855,33 @@ impl AndroidBackend {
                     "disable active Android subscriptions before rediscovering GATT",
                 ));
             }
-            if link.has_pending_io() || link.orphan.is_some() {
+            if link.io.has_pending() || link.orphan.is_some() {
                 return Err(invalid_state(
                     "Android GATT discovery cannot replace a database while I/O is pending",
                 ));
             }
+            let dispatched = link.notification_work.is_empty();
             // Keep the previous `gatt_session` and `topology` intact until discovery succeeds.
-            link.pending_discovery = Some((command.command_id, command.gatt_session_id));
+            // If local `ClearNotification` cleanup is still draining (e.g. immediately after
+            // `GattInvalidated`), defer JNI `discoverServices()` until cleanup completes.
+            link.pending_discovery = Some(if dispatched {
+                crate::link::PendingDiscovery::dispatched(
+                    command.command_id,
+                    command.gatt_session_id,
+                )
+            } else {
+                crate::link::PendingDiscovery::waiting_for_cleanup(
+                    command.command_id,
+                    command.gatt_session_id,
+                )
+            });
             let client = link.client;
             let _ = state.arm_watchdog(command.connection_id.value, WatchdogKind::Discovery);
-            Ok(client)
+            Ok(dispatched.then_some(client))
         })?;
-        if let Err(error) = jni_bridge::discover_services(client) {
+        if let Some(client) = dispatch
+            && let Err(error) = jni_bridge::discover_services(client)
+        {
             let actions = self.shared.act(|state, events| {
                 crate::link::on_discovery_dispatch_failed(
                     state,
@@ -996,6 +1029,11 @@ impl AndroidBackend {
                 })?;
             if link.phase != LinkPhase::Connected {
                 return Err(invalid_state("the Android link is not connected"));
+            }
+            if link.refreshing_gatt {
+                return Err(invalid_state(
+                    "an Android GATT cache refresh is in flight on this link",
+                ));
             }
             if link.discovery_blocks_io() {
                 return Err(invalid_state("a GATT discovery is pending on this link"));
@@ -1192,14 +1230,67 @@ impl AndroidBackend {
         &self,
         command: RefreshGattCacheCommand,
     ) -> Result<(), CommandDispatchError> {
+        struct RefreshGuard<'a> {
+            shared: &'a Shared,
+            connection: u64,
+            client: ClientId,
+            active: bool,
+        }
+        impl Drop for RefreshGuard<'_> {
+            fn drop(&mut self) {
+                if self.active {
+                    let drive = self.shared.act(|state, _events| {
+                        let Some(link) = state.links.get_mut(&self.connection) else {
+                            return false;
+                        };
+                        if link.client != self.client {
+                            return false;
+                        }
+                        link.refreshing_gatt = false;
+                        link.phase == LinkPhase::Connected && link.has_undispatched_work()
+                    });
+                    if drive {
+                        jni_bridge::drive_io_loop(self.shared, self.connection);
+                    }
+                }
+            }
+        }
         let client = self.shared.act(|state, _events| {
             require_ready(state)?;
-            require_connected(state, command.connection_id.value, "GATT cache refresh")
+            let Some(link) = state.links.get_mut(&command.connection_id.value) else {
+                return Err(invalid_state(
+                    "the Android connection id does not name a live link",
+                ));
+            };
+            if link.phase != LinkPhase::Connected {
+                return Err(invalid_state(
+                    "the Android link is not connected for GATT cache refresh",
+                ));
+            }
+            if link.refreshing_gatt {
+                return Err(invalid_state(
+                    "an Android GATT cache refresh is already in flight on this link",
+                ));
+            }
+            link.refreshing_gatt = true;
+            Ok(link.client)
         })?;
+        let mut guard = RefreshGuard {
+            shared: &self.shared,
+            connection: command.connection_id.value,
+            client,
+            active: true,
+        };
         let terminal = jni_bridge::refresh_gatt(client)
             .err()
             .map(BridgeError::into_event_error);
         let actions = self.shared.act(|state, events| {
+            guard.active = false;
+            if let Some(link) = state.links.get_mut(&command.connection_id.value)
+                && link.client == client
+            {
+                link.refreshing_gatt = false;
+            }
             let actions = if terminal.is_none() {
                 crate::link::on_gatt_cache_refreshed(
                     state,
@@ -1207,6 +1298,18 @@ impl AndroidBackend {
                     client,
                     events,
                 )
+            } else if state
+                .links
+                .get(&command.connection_id.value)
+                .is_some_and(|link| {
+                    link.client == client
+                        && link.phase == LinkPhase::Connected
+                        && link.has_undispatched_work()
+                })
+            {
+                vec![crate::io::NativeAction::DriveIo(
+                    command.connection_id.value,
+                )]
             } else {
                 Vec::new()
             };
@@ -1334,7 +1437,23 @@ impl AndroidBackend {
             BondRequestKind::Remove => current == Some(BondState::None),
         };
         if satisfied {
-            self.shared.act(|_state, events| {
+            self.shared.act(|state, events| {
+                if state.disposed {
+                    return;
+                }
+                let still_connected = state.links.get(&connection.value).is_some_and(|link| {
+                    link.phase == LinkPhase::Connected && link.address == address
+                });
+                if !still_connected {
+                    events.push(command_completed(
+                        command,
+                        Some(event_error(
+                            BleErrorCategory::Connection,
+                            "the Android link ended before bond state verification completed",
+                        )),
+                    ));
+                    return;
+                }
                 events.push(BleEvent::BondStateChanged {
                     command_id: Some(command),
                     connection_id: connection,
@@ -1386,13 +1505,11 @@ impl AndroidBackend {
                 BondRequestKind::Create => {
                     jni_bridge::create_bond(&address, pin_token, pin.as_deref())
                 }
-                BondRequestKind::Remove => jni_bridge::remove_bond(&address),
+                BondRequestKind::Remove => jni_bridge::remove_bond(&address, pin_token),
             }
         });
         if let Err(error) = started {
-            if kind == BondRequestKind::Create && pin.is_some() {
-                jni_bridge::clear_pending_pin(&address, pin_token);
-            }
+            jni_bridge::clear_pending_pin(&address, pin_token);
             self.shared.act(|state, events| {
                 if state
                     .pending_bonds
@@ -1466,9 +1583,13 @@ fn enqueue_io(
             "the Android link is draining a native callback",
         ));
     }
-    // Link-level work can wait in the FIFO. Discovery still owns the dispatch slot and deadline.
-    if link.pending_discovery.is_some() && operation.is_session_bound() {
-        return Err(invalid_state("a GATT discovery is pending on this link"));
+    // Link-level work can wait in the FIFO. Discovery and cache refresh fence session-bound I/O.
+    if (link.pending_discovery.is_some() || link.refreshing_gatt) && operation.is_session_bound() {
+        return Err(invalid_state(if link.refreshing_gatt {
+            "an Android GATT cache refresh is in flight on this link"
+        } else {
+            "a GATT discovery is pending on this link"
+        }));
     }
     if let Io::Read { characteristic, .. } = &operation {
         notifications::validate_read(
@@ -1495,6 +1616,11 @@ pub(crate) fn resolve_characteristic(
     };
     if link.phase != LinkPhase::Connected {
         return Err(invalid_state("the Android link is not connected"));
+    }
+    if link.refreshing_gatt {
+        return Err(invalid_state(
+            "an Android GATT cache refresh is in flight on this link",
+        ));
     }
     if link.discovery_blocks_io() {
         return Err(invalid_state("a GATT discovery is pending on this link"));
@@ -1532,6 +1658,11 @@ fn resolve_descriptor_target(
     };
     if link.phase != LinkPhase::Connected {
         return Err(invalid_state("the Android link is not connected"));
+    }
+    if link.refreshing_gatt {
+        return Err(invalid_state(
+            "an Android GATT cache refresh is in flight on this link",
+        ));
     }
     if link.discovery_blocks_io() {
         return Err(invalid_state("a GATT discovery is pending on this link"));

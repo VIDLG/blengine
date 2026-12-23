@@ -128,6 +128,19 @@ pub(crate) fn handle_adapter_state_change(
             }
         }
     }
+    // CBCentralManager.h: a transition below PoweredOff invalidates every CBPeripheral and any
+    // restored scan state. Run this before checking `can_replace_manager()` so unadopted restored
+    // handles invalidated by `Resetting` do not permanently block manager replacement.
+    // Initial Unknown is not a transition and may follow willRestoreState.
+    let invalidated = if matches!(
+        code,
+        CBManagerState::Resetting | CBManagerState::Unsupported | CBManagerState::Unauthorized
+    ) || (code == CBManagerState::Unknown && was_known)
+    {
+        state.clear_invalidated_peripherals()
+    } else {
+        Vec::new()
+    };
     let authorized_loss = (was_usable || recovering)
         && matches!(code, CBManagerState::PoweredOff | CBManagerState::Resetting)
         && authorization == CBManagerAuthorization::AllowedAlways;
@@ -142,17 +155,7 @@ pub(crate) fn handle_adapter_state_change(
     if (authorized_loss || transient_unknown) && state.can_replace_manager() {
         state.recovery = Recovery::Lost;
     }
-    // CBCentralManager.h: a transition below PoweredOff invalidates every CBPeripheral.
-    // Initial Unknown is not a transition and may follow willRestoreState.
-    if matches!(
-        code,
-        CBManagerState::Resetting | CBManagerState::Unsupported | CBManagerState::Unauthorized
-    ) || (code == CBManagerState::Unknown && was_known)
-    {
-        state.clear_invalidated_peripherals()
-    } else {
-        Vec::new()
-    }
+    invalidated
 }
 
 /// Whether a scan iOS restored should be stopped now: once the adapter is powered on (stopping

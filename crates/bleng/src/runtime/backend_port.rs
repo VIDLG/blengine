@@ -1,18 +1,19 @@
 //! Backend assembly and non-blocking event ingress for one Bleng runtime.
 
 use std::{
+    collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
 };
 
 use bleng_core::{
     BackendCapabilities, BackendError, BackendGate, BleBackend, BleEvent, BleEventSink,
-    EventSinkError,
+    EventSinkError, SubscriptionId,
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     cleanup::{AssemblyAdmissionError, CleanupError},
@@ -34,34 +35,62 @@ impl From<AssemblyAdmissionError> for AssemblyError {
     }
 }
 
-/// Two independent ingress budgets.
+/// Independent ingress budgets for control events, scan advertisements, and per-subscription
+/// notification values.
 ///
-/// *Data* (advertisements and notification values) is high-rate and individually expendable: when
-/// its budget is exhausted the item is dropped and only the observation it belonged to is affected
-/// (an advertisement is counted, a notification fails its own lane with an overflow). *Control*
-/// (terminals, state changes, discovery, I/O results) is never dropped; exhausting that budget means
-/// the actor has stopped draining and the runtime faults. Keeping them apart is what stops a noisy
-/// peripheral from taking every link down with it.
+/// *Advertisements* are lossy and have their own bounded pool so dense scans can never starve
+/// notification deliveries. *Notification values* are budgeted per [`SubscriptionId`] so one
+/// flooding peripheral can fail only its own subscription with `ValueOverflow` without affecting
+/// sibling subscriptions or links. *Control* events (terminals, state changes, discovery, I/O
+/// results) are never dropped; exhausting that budget means the actor has stopped draining and
+/// the runtime faults.
 #[derive(Clone, Debug)]
 pub(crate) struct IngressPermits {
     control: Arc<Semaphore>,
-    data: Arc<Semaphore>,
+    advertisements: Arc<Semaphore>,
+    notification_capacity: usize,
+    notifications: Arc<Mutex<HashMap<SubscriptionId, Weak<Semaphore>>>>,
 }
 
 impl IngressPermits {
     pub(crate) fn new(control: usize, data: usize) -> Self {
         Self {
             control: Arc::new(Semaphore::new(control)),
-            data: Arc::new(Semaphore::new(data)),
+            advertisements: Arc::new(Semaphore::new(data)),
+            notification_capacity: data,
+            notifications: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    fn pool_for(&self, event: &BleEvent) -> &Arc<Semaphore> {
-        if is_data(event) {
-            &self.data
-        } else {
-            &self.control
+    fn try_acquire(&self, event: &BleEvent) -> Option<OwnedSemaphorePermit> {
+        match event {
+            BleEvent::AdvertisementObserved { .. } => {
+                Arc::clone(&self.advertisements).try_acquire_owned().ok()
+            }
+            BleEvent::NotificationReceived {
+                subscription_id, ..
+            } => {
+                let pool = self.notification_pool(*subscription_id);
+                pool.try_acquire_owned().ok()
+            }
+            _ => Arc::clone(&self.control).try_acquire_owned().ok(),
         }
+    }
+
+    fn notification_pool(&self, subscription_id: SubscriptionId) -> Arc<Semaphore> {
+        let mut pools = self
+            .notifications
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = pools.get(&subscription_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if pools.len() >= 32 {
+            pools.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let created = Arc::new(Semaphore::new(self.notification_capacity));
+        pools.insert(subscription_id, Arc::downgrade(&created));
+        created
     }
 }
 
@@ -183,8 +212,7 @@ impl BleEventSink for BackendPort {
                 detail: "Bleng ingress is closed or faulted".to_owned(),
             });
         }
-        let Ok(permit) = Arc::clone(self.ingress_permits.pool_for(&event)).try_acquire_owned()
-        else {
+        let Some(permit) = self.ingress_permits.try_acquire(&event) else {
             if is_data(&event) {
                 self.drop_data(&event);
                 return Ok(());

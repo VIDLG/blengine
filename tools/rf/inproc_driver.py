@@ -198,7 +198,16 @@ class InProcessIosSceneDriver(NativeSceneDriver):
         self, candidate: Any, *, require_owner: Callable[[], None], deadline: float
     ) -> Callable[[], None]:
         if candidate.identity is not None:
-            return candidate.require_scan_authority
+
+            def require_bound(
+                *, deadline: float | None = None, _limit: float = deadline
+            ) -> None:
+                require_owner()
+                candidate.inspect_running_identity(
+                    deadline=_limit if deadline is None else min(deadline, _limit)
+                )
+
+            return require_bound
         return candidate.bind_native(require_owner=require_owner, deadline=deadline)
 
     def _run_scene_plan(
@@ -314,7 +323,16 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
         self, candidate: Any, *, require_owner: Callable[[], None], deadline: float
     ) -> Callable[[], None]:
         if candidate.bound:
-            return candidate.require_scan_authority
+
+            def require_bound(
+                *, deadline: float | None = None, _limit: float = deadline
+            ) -> None:
+                candidate.verify_bound_installation(
+                    require_owner=require_owner,
+                    deadline=_limit if deadline is None else min(deadline, _limit),
+                )
+
+            return require_bound
         return candidate.bind_native(require_owner=require_owner, deadline=deadline)
 
     def _run_scene_plan(

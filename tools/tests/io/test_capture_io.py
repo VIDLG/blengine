@@ -149,3 +149,60 @@ class CapturePublicationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 api.publish_new_json(path, {"value": float("nan")})
             self.assertFalse(path.exists())
+
+
+class ZipDirectoryBoundTests(unittest.TestCase):
+    @staticmethod
+    def _require(condition: bool, message: str) -> None:
+        if not condition:
+            raise ValueError(message)
+
+    def test_rejects_zip64_eocd_locator_and_out_of_bounds_directory_offset(
+        self,
+    ) -> None:
+        import io
+        import struct
+        import zipfile
+
+        from tools.io import evidence_files
+
+        valid = io.BytesIO()
+        with zipfile.ZipFile(valid, "w") as archive:
+            archive.writestr("a.txt", b"hello")
+        valid.seek(0)
+        self.assertEqual(
+            evidence_files.zip_directory_bound(
+                valid, max_entries=10, require=self._require
+            ),
+            1,
+        )
+
+        # Crafted ZIP64 EOCD Locator immediately preceding a small bogus EOCD must fail closed.
+        eocd_ok = struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, 16, 0, 0)
+        zip64_locator = b"PK\x06\x07" + b"\x00" * 16
+        with self.assertRaisesRegex(ValueError, "ZIP64"):
+            evidence_files.zip_directory_bound(
+                io.BytesIO(b"\x00" * 64 + zip64_locator + eocd_ok),
+                max_entries=10,
+                require=self._require,
+            )
+
+        # Out-of-bounds central directory offset + size exceeding EOCD position must fail closed.
+        eocd_oob = struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, 32, 100, 0)
+        with self.assertRaisesRegex(ValueError, "ZIP64"):
+            evidence_files.zip_directory_bound(
+                io.BytesIO(b"\x00" * 10 + eocd_oob),
+                max_entries=10,
+                require=self._require,
+            )
+
+        # ZIP64 sentinel directory_offset = 0xFFFFFFFF must fail closed.
+        eocd_sentinel = struct.pack(
+            "<4s4H2IH", b"PK\x05\x06", 0, 0, 1, 1, 0, 0xFFFFFFFF, 0
+        )
+        with self.assertRaisesRegex(ValueError, "ZIP64"):
+            evidence_files.zip_directory_bound(
+                io.BytesIO(b"\x00" * 64 + eocd_sentinel),
+                max_entries=10,
+                require=self._require,
+            )

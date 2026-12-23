@@ -457,9 +457,9 @@ export interface ConnectionEndedView {
 /**
  * What `close` proved: the native resources the owner retired, by name.
  *
- * React Native's `close` answers `{ closed, failure? }`; this surface returns the owner's own
- * resource snapshot, which is the stronger receipt (every value must be zero). The verb is shared,
- * the payload says more.
+ * React Native's `close` returns `Promise<void>` (exposing `central.isClosed` and rejecting on
+ * cleanup failure); this surface returns the owner's own resource snapshot, which is the stronger
+ * receipt (every value must be zero). The verb is shared, the payload says more.
  */
 export type CloseView = Record<string, number>;
 
@@ -866,6 +866,12 @@ export async function beginScan(
     },
   };
   return lane;
+}
+
+/** Submits a stop for the window's active scan even when its original ScanLane was dropped (e.g. after reload). */
+export async function beginStopScan(session?: string): Promise<Capability<void>> {
+  const stop = await call<Operation>("begin_scan_stop", session === undefined ? {} : { session });
+  return capability<void>(stop.operation, () => undefined);
 }
 
 // Connections.

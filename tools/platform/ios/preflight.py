@@ -210,6 +210,19 @@ def development_signing(device: str | None = None) -> dict[str, Any]:
     }
 
 
+def _physical_udids(devices: list[Any]) -> set[str]:
+    """Extract canonical physical iPhone/iPad UDIDs, skipping Mac 36-char UUIDs."""
+    udids: set[str] = set()
+    for value in devices:
+        if not isinstance(value, str):
+            continue
+        try:
+            udids.add(canonical_physical_udid(value))
+        except ValueError:
+            continue
+    return udids
+
+
 def _development_profiles(team: str) -> list[dict[str, Any]]:
     """Read every local development profile that could sign for this Team."""
     found: list[dict[str, Any]] = []
@@ -262,11 +275,7 @@ def _development_profiles(team: str) -> list[dict[str, Any]]:
                     "wildcard": application_identifier.endswith("*"),
                     "xcode_managed": profile.get("IsXcodeManaged") is True,
                     "expiration": expiration.isoformat(),
-                    "devices": {
-                        canonical_physical_udid(value)
-                        for value in devices
-                        if isinstance(value, str)
-                    },
+                    "devices": _physical_udids(devices),
                     "identity_name": identity_name,
                 }
             )
@@ -422,7 +431,7 @@ def _profile(
         and signature["get_task_allow"] is True,
         "signed App entitlements do not match its development profile",
     )
-    udids = {canonical_physical_udid(value) for value in devices}
+    udids = _physical_udids(devices)
     if device is not None:
         _require(device in udids, "explicit device is absent from provisioning profile")
     return {
@@ -534,8 +543,13 @@ def _ui_test_runner_inventory(
             "xctestrun runner TeamIdentifier does not match the App",
         )
     runner_profile = _profile(runner_app, runner_info, runner_signature, device)
-    apps = _json_command(ios_sdk.devicectl_device_apps(device)).get("apps")
-    _require(isinstance(apps, list), "CoreDevice app inventory is not a list")
+    apps: Any = None
+    for _attempt in range(3):
+        apps = _json_command(ios_sdk.devicectl_device_apps(device)).get("apps")
+        _require(isinstance(apps, list), "CoreDevice app inventory is not a list")
+        if apps:
+            break
+    _require(bool(apps), "CoreDevice returned an empty installed App inventory")
     families = set(expected["family"].split("|"))
     installed = sorted(
         value.get("bundleIdentifier")
@@ -591,7 +605,6 @@ def preflight(
     if device is not None:
         required.append("device-readiness")
     if xctestrun is not None:
-        _require(device is not None, "--xctestrun requires an explicit device")
         required.extend(["developer-mode", "ui-test-runner-inventory"])
     observations: dict[str, dict[str, Any]] = {
         name: {
@@ -663,6 +676,10 @@ def preflight(
         nonlocal device
         _require(mode in MODES, "unsupported preflight mode")
         _require(mode != "build-signing" or app is None, "--app requires prebuilt mode")
+        _require(
+            xctestrun is None or device is not None,
+            "--xctestrun requires an explicit device",
+        )
         _require(
             mode != "prebuilt" or app is not None,
             "prebuilt mode requires an existing --app",

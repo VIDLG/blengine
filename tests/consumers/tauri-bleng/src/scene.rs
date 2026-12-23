@@ -644,7 +644,20 @@ pub async fn run<R: Runtime>(app: &AppHandle<R>, plan: &Plan, receipt_path: &Pat
     // Releasing the owner is part of the scene, not an exit detail: the receipt carries
     // the snapshot that proves the platform's native resources reached zero.
     let resources = match tauri_plugin_bleng::shutdown(app).await {
-        Ok(snapshot) => Some(snapshot),
+        Ok(snapshot) => {
+            let leaked: Vec<String> = snapshot
+                .iter()
+                .filter(|(_, count)| **count != 0)
+                .map(|(name, count)| format!("{name}={count}"))
+                .collect();
+            if !leaked.is_empty() && failure.is_none() {
+                failure = Some(format!(
+                    "native resources remained nonzero after shutdown: {}",
+                    leaked.join(", ")
+                ));
+            }
+            Some(snapshot)
+        }
         Err(error) => {
             if failure.is_none() {
                 failure = Some(format!("the owner did not retire cleanly: {error}"));
@@ -1328,6 +1341,12 @@ async fn run_step<R: Runtime>(
                                 });
                             }
                             if Instant::now() >= deadline {
+                                if *optional {
+                                    return Ok(Outcome {
+                                        observed: Some(value),
+                                        record: Some((label.clone(), Value::Null)),
+                                    });
+                                }
                                 return Err(StepFailure::with_observed(
                                     format!("`read` found no `{id}` node containing {needle:?}"),
                                     value,

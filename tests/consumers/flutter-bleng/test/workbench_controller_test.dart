@@ -148,6 +148,14 @@ class _FakeDisconnect implements ffi.CentralDisconnect {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _FakeRefreshGattCache implements ffi.CentralRefreshGattCache {
+  @override
+  Future<void> wait({required int timeoutMs}) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _FakeConnection implements ffi.CentralConnection {
   _FakeConnection(this.gattSession);
   final _FakeGattSession gattSession;
@@ -162,6 +170,10 @@ class _FakeConnection implements ffi.CentralConnection {
   @override
   ffi.CentralGattDiscovery beginDiscoverGatt() =>
       _FakeGattDiscovery(gattSession);
+
+  @override
+  ffi.CentralRefreshGattCache beginRefreshGattCache() =>
+      _FakeRefreshGattCache();
 
   @override
   ffi.CentralDisconnect beginDisconnect() => _FakeDisconnect(disconnectGate);
@@ -452,6 +464,122 @@ void main() {
     gate2.complete();
     await connect2;
     expect(controller.linkState, 'connected');
+
+    await controller.closeSession();
+    controller.dispose();
+  });
+
+  test('closeSession awaits in-flight start teardown and preserves retryable startup cleanup', () async {
+    final gatt = _FakeGattSession();
+    final conn = _FakeConnection(gatt);
+    final peripheral = _FakePeripheral(conn);
+    final central = _FakeCentral(peripheral);
+    final createGate = Completer<BlengCentral>();
+    final registry = SceneHarnessRegistry();
+    final controller = WorkbenchController(
+      registry: registry,
+      createCentral: () => createGate.future,
+    );
+
+    final startFuture = controller.startSession();
+    expect(controller.sessionState, 'starting');
+    final close1 = controller.closeSession();
+    final close2 = controller.closeSession();
+    expect(identical(close1, close2), isTrue);
+
+    final created = await createBlengCentralForTesting(
+      lifecycle: _NoopLifecycle(),
+      centralFactory: () => central,
+    );
+    createGate.complete(created);
+    await Future.wait(<Future<void>>[startFuture, close1]);
+    expect(created.isClosed, isTrue);
+    expect(controller.sessionState, 'closed');
+
+    // Retryable central.busy during startup cleanup must keep _pendingStartupClose actionable.
+    var cleanupAttempts = 0;
+    final retryController = WorkbenchController(
+      registry: SceneHarnessRegistry(),
+      createCentral: () async {
+        throw BlengStartupCleanupException(
+          const BlengFailureInfo(
+            domain: FailureDomain.lifecycle,
+            code: 'central.startup_cleanup_failed',
+            message: 'startup failed',
+          ),
+          () async {
+            cleanupAttempts += 1;
+            if (cleanupAttempts == 1) {
+              throw const BlengOperationException(
+                BlengFailureInfo(
+                  domain: FailureDomain.lifecycle,
+                  code: 'central.busy',
+                  message: 'busy',
+                ),
+              );
+            }
+          },
+        );
+      },
+    );
+    await retryController.startSession();
+    expect(retryController.canCloseSession, isTrue);
+    expect(
+      retryController.registry
+          .getNode(WorkbenchIds.closeSession)!
+          .disabled!(),
+      isFalse,
+    );
+    await retryController.closeSession();
+    expect(retryController.sessionState, 'failed');
+    expect(retryController.canCloseSession, isTrue);
+    expect(retryController.canStartSession, isFalse);
+
+    await retryController.closeSession();
+    expect(retryController.sessionState, 'closed');
+    expect(cleanupAttempts, 2);
+    expect(retryController.canStartSession, isTrue);
+
+    controller.dispose();
+    retryController.dispose();
+  });
+
+  test('resetForNextScene preserves failure when close cannot release central and refresh clears subscription', () async {
+    final gatt = _FakeGattSession();
+    final conn = _FakeConnection(gatt);
+    final peripheral = _FakePeripheral(conn);
+    final central = _FakeCentral(peripheral);
+    final registry = SceneHarnessRegistry();
+    final controller = WorkbenchController(
+      registry: registry,
+      createCentral: () => createBlengCentralForTesting(
+        lifecycle: _NoopLifecycle(),
+        centralFactory: () => central,
+      ),
+    );
+
+    await controller.startSession();
+    await controller.startScan();
+    await controller.pullNextScanEvent();
+    await controller.stopScan();
+    // Terminal scan disables pull/stop controls immediately.
+    expect(registry.getNode(WorkbenchIds.nextScanEvent)!.disabled!(), isTrue);
+    expect(registry.getNode(WorkbenchIds.stopScan)!.disabled!(), isTrue);
+
+    await controller.connectSelected();
+    await controller.discoverGatt();
+    controller.gattTargetText = _testCharUuid;
+    await controller.subscribeNotifications();
+    expect(controller.notifyPhase, 'subscribed');
+
+    // Refresh GATT cache must bump `_gattEpoch`, clear stale session/subscription, and disable
+    // pull/disable controls.
+    await controller.refreshGattCache();
+    expect(controller.refreshPhase, 'done');
+    expect(controller.gattPhase, 'none');
+    expect(controller.notifyPhase, 'ended');
+    expect(registry.getNode(WorkbenchIds.disableNotifications)!.disabled!(), isTrue);
+    expect(registry.getNode(WorkbenchIds.pullNotification)!.disabled!(), isTrue);
 
     await controller.closeSession();
     controller.dispose();

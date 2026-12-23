@@ -58,6 +58,34 @@ pub(crate) struct Subscription {
     pub(crate) instance: i32,
 }
 
+/// Pending GATT service discovery tracked on a connected link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PendingDiscovery {
+    pub(crate) command: CommandId,
+    pub(crate) session: GattSessionId,
+    /// True once `BluetoothGatt.discoverServices()` has been handed to JNI.
+    /// False while discovery waits behind in-flight local `ClearNotification` cleanup.
+    pub(crate) dispatched: bool,
+}
+
+impl PendingDiscovery {
+    pub(crate) const fn dispatched(command: CommandId, session: GattSessionId) -> Self {
+        Self {
+            command,
+            session,
+            dispatched: true,
+        }
+    }
+
+    pub(crate) const fn waiting_for_cleanup(command: CommandId, session: GattSessionId) -> Self {
+        Self {
+            command,
+            session,
+            dispatched: false,
+        }
+    }
+}
+
 pub(crate) struct Link {
     pub(crate) client: ClientId,
     pub(crate) peripheral_id: PeripheralId,
@@ -68,9 +96,12 @@ pub(crate) struct Link {
     pub(crate) address: String,
     pub(crate) topology: Option<Topology>,
     pub(crate) gatt_session: Option<GattSessionId>,
-    /// Pending `(command_id, proposed_gatt_session_id)` while service discovery is in flight.
-    /// The proposed session replaces `gatt_session` only when discovery succeeds.
-    pub(crate) pending_discovery: Option<(CommandId, GattSessionId)>,
+    /// Pending service discovery while either waiting behind local notification cleanup or
+    /// awaiting `onServicesDiscovered`. Replaces `gatt_session` only on success.
+    pub(crate) pending_discovery: Option<PendingDiscovery>,
+    /// True while `BluetoothGatt.refresh()` is executing outside the state lock; fences
+    /// concurrent `discover_gatt`, `refresh_gatt_cache`, and session-bound GATT I/O.
+    pub(crate) refreshing_gatt: bool,
     pub(crate) io: OperationLane<Io>,
     pub(crate) watchdog: WatchdogSlot<WatchdogKind>,
     /// An in-flight GATT operation retired by `onServiceChanged`/`refreshGatt` while the link stays
@@ -106,6 +137,7 @@ impl Link {
             topology: None,
             gatt_session: None,
             pending_discovery: None,
+            refreshing_gatt: false,
             io: OperationLane::new(),
             watchdog: WatchdogSlot::new(),
             orphan: None,
@@ -128,7 +160,17 @@ impl Link {
             && self.notification_work.is_empty()
             && self.orphan.is_none()
             && !self.discovery_blocks_io()
+            && !self.refreshing_gatt
             && self.watchdog.active().is_none()
+    }
+
+    /// Whether this link has queued I/O or a deferred discovery waiting to dispatch once a fence
+    /// (such as `refreshing_gatt` or local cleanup) clears.
+    pub(crate) fn has_undispatched_work(&self) -> bool {
+        self.io.has_pending()
+            || self
+                .pending_discovery
+                .is_some_and(|pending| !pending.dispatched)
     }
 
     pub(crate) fn clear_orphan(&mut self, connection: u64, timers: Option<&TimerHandle>) {
@@ -149,10 +191,6 @@ impl Link {
         if self.orphan.is_none() {
             self.orphan_watchdog.disarm(timers, connection);
         }
-    }
-
-    pub(crate) fn has_pending_io(&self) -> bool {
-        self.io.has_pending() || !self.notification_work.is_empty()
     }
 
     pub(crate) fn clear_notification_work(
@@ -178,13 +216,17 @@ impl Link {
         events: &mut Vec<BleEvent>,
         cleanup: &mut Vec<i32>,
     ) -> (Option<GattSessionId>, bool) {
-        let fenced_discovery = if let Some((command, _proposed)) = self.pending_discovery.take() {
+        let fenced_discovery = if let Some(pending) = self.pending_discovery.take() {
             events.push(bleng_backend_kit::command_completed(
-                command,
+                pending.command,
                 Some(error.clone()),
             ));
-            self.orphan_discovery = Some(command);
-            true
+            if pending.dispatched {
+                self.orphan_discovery = Some(pending.command);
+                true
+            } else {
+                false
+            }
         } else {
             false
         };
@@ -224,9 +266,9 @@ impl Link {
         queued_error: &BleEventError,
         events: &mut Vec<BleEvent>,
     ) {
-        if let Some((command, _session)) = self.pending_discovery.take() {
+        if let Some(pending) = self.pending_discovery.take() {
             events.push(bleng_backend_kit::command_completed(
-                command,
+                pending.command,
                 Some(active_error.clone()),
             ));
         }
@@ -234,6 +276,7 @@ impl Link {
             .retire(active_error.clone(), queued_error.clone(), events);
         self.clear_orphan(connection, timers);
         self.clear_notification_work(connection, timers);
+        self.refreshing_gatt = false;
         self.subscriptions.clear();
         self.watchdog.disarm(timers, connection);
     }
@@ -611,6 +654,30 @@ pub(crate) fn on_connect_dispatch_failed(
     }
 }
 
+/// Claims a queued discovery waiting behind local `ClearNotification` cleanup once the link's
+/// cleanup, orphan fences, and active I/O slot are all clear.
+pub(crate) fn take_pending_discovery_to_dispatch(
+    state: &mut crate::model::State,
+    connection: u64,
+) -> Option<(ClientId, CommandId)> {
+    let link = state.links.get_mut(&connection)?;
+    if link.phase != LinkPhase::Connected
+        || link.refreshing_gatt
+        || !link.notification_work.is_empty()
+        || link.orphan.is_some()
+        || link.orphan_discovery.is_some()
+        || link.io.active().is_some()
+    {
+        return None;
+    }
+    let pending = link.pending_discovery.as_mut()?;
+    if pending.dispatched {
+        return None;
+    }
+    pending.dispatched = true;
+    Some((link.client, pending.command))
+}
+
 /// A refused `discoverServices` owes no callback. Invalidation may have already settled the
 /// command while JNI ran outside the lock, or the client may have been replaced entirely.
 pub(crate) fn on_discovery_dispatch_failed(
@@ -627,7 +694,10 @@ pub(crate) fn on_discovery_dispatch_failed(
     if link.client != client || link.phase != LinkPhase::Connected {
         return Vec::new();
     }
-    if link.pending_discovery.is_some_and(|(id, _)| id == command) {
+    if link
+        .pending_discovery
+        .is_some_and(|pending| pending.command == command)
+    {
         link.pending_discovery = None;
         link.watchdog.disarm(state.timers.as_ref(), connection);
         events.push(bleng_backend_kit::command_completed(command, Some(error)));
@@ -659,9 +729,11 @@ pub(crate) fn on_services_discovered(
         link.clear_orphan_discovery(connection, timers.as_ref());
         return vec![NativeAction::DriveIo(connection)];
     }
-    let Some((command, session)) = link.pending_discovery.take() else {
+    let Some(pending) = link.pending_discovery.filter(|pending| pending.dispatched) else {
         return Vec::new();
     };
+    link.pending_discovery = None;
+    let (command, session) = (pending.command, pending.session);
     let drive_io = link.io.has_pending();
     state.cancel_watchdog(connection);
     if invalidated {

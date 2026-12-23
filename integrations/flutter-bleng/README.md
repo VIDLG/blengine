@@ -103,7 +103,7 @@ pixi run just flutter::generated-check          # verify zero drift against fres
 ```sh
 pixi run just flutter::gate                     # generated-check + analyze + unit & app widget tests
 pixi run just flutter::macos-smoke              # live macOS CoreBluetooth FFI + retain/retire smoke
-pixi run just flutter::consumer-android-minify  # build R8-minified APK + verify 30/30 BlengSeam JNI methods
+pixi run just flutter::consumer-android-minify  # build R8-minified APK + verify 33/33 BlengSeam JNI methods
 pixi run just flutter::consumer-ios-device-build # build signed Release Runner.app using blengine.local.toml
 ```
 

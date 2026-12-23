@@ -13,6 +13,11 @@ import 'package:hooks/hooks.dart';
 ///   from the `dev.blengine:bleng` AAR packaged by Gradle.
 /// - **iOS and macOS:** SwiftPM links `BlengFfiNative.xcframework` statically.
 ///   Only standalone macOS development processes may supply a dylib explicitly.
+String? _nonEmptyEnv(Map<String, String> environment, String key) {
+  final value = environment[key];
+  return (value != null && value.isNotEmpty) ? value : null;
+}
+
 Future<void> main(List<String> args) => buildAssets(args, Platform.environment);
 
 Future<void> buildAssets(
@@ -47,9 +52,9 @@ Future<void> buildAssets(
               environment['BLENG_MACOS_SMOKE'] == '1' =>
         null,
       OS.macOS =>
-        environment['BLENG_MACOS_DYLIB'] ??
-            environment['BLENG_FFI_LIBRARY_PATH'],
-      _ => environment['BLENG_FFI_LIBRARY_PATH'],
+        _nonEmptyEnv(environment, 'BLENG_MACOS_DYLIB') ??
+            _nonEmptyEnv(environment, 'BLENG_FFI_LIBRARY_PATH'),
+      _ => _nonEmptyEnv(environment, 'BLENG_FFI_LIBRARY_PATH'),
     };
     if (overridePath != null && overridePath.isNotEmpty) {
       final file = File(overridePath).absolute;

@@ -60,7 +60,7 @@ sequenceDiagram
         UI-->>App: Read 42-field run-status & action-ledger
     end
     App-->>Host: Atomic bleng-scene-receipt.json
-    Host->>Host: Release leases + seal result.json & manifest.json
+    Host->>Host: Release leases + seal bundle.json & session.json
 ```
 
 ### Pinned machine region vs. scrollable human content
@@ -120,5 +120,6 @@ Executed identically across `--surface {rn,flutter,tauri}` and `--platform {andr
 | | `ccc-disable-reject` | Firmware rejects CCCD disable while keeping active delivery honest; retry disables cleanly |
 | **Multi-Cycle Recovery** | `recovery` / `recovery-ten` | 3 / 10 consecutive cycles on **one `Central` owner**: scan → connect → discover → read → peer-initiated `unrequested` drop |
 
-> Interactive OS-popup pairing (`CreateBond` / `RemoveBond` on Android; `not_supported` verification
-> on iOS) runs separately via `python -m tools.rf manual-bonding --surface {rn,flutter,tauri} --platform {android,ios}`.
+> Verify any sealed scene (`bundle.json`) or batched sequence (`session.json`) offline with
+> `pixi run just rf::verify <dir>`. Standalone dual-link (`pair`, `overlap`) and Android permission
+> revocation (`permission`) probes run separately via `python -m tools.rf probe`.

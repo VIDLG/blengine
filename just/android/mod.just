@@ -17,7 +17,7 @@ report:
 
 # Report or require the Android device selected for instrumentation/RF tests.
 device mode="auto":
-    {{ android_run }} python -m tools.platform.android.toolchain device-select --mode {{ mode }}
+    {{ android_run }} python -m tools.platform.android.toolchain device-select --mode {{ quote(mode) }}
 
 # Audited escape hatch for a stale phone lease left by a dead run; refuses a live owner.
 [positional-arguments]

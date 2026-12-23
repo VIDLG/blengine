@@ -59,7 +59,9 @@ def _device_manifest(app: Path) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", required=True, help="physical iPhone UDID")
+    parser.add_argument(
+        "--device", help="physical iPhone UDID (required unless --app is provided)"
+    )
     parser.add_argument(
         "--refresh-spm",
         choices=("true", "false"),
@@ -75,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.app is not None:
         return _report(args.app)
+    if not args.device:
+        parser.error("--device is required unless --app is provided")
     try:
         # The same SwiftPM preparation the signed App build performs: staged image,
         # autolinking sync, then the project.

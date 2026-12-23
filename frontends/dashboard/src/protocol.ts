@@ -43,6 +43,332 @@ export type {
  */
 export const PROTOCOL_VERSION = 12;
 export const MAX_REQUEST_ID_BYTES = 64;
+export const WS_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+export function isValidWsToken(token: string): boolean {
+  return WS_TOKEN_PATTERN.test(token);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function isNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isNullableString(value: unknown): value is string | null {
+  return value === null || isString(value);
+}
+
+function isNullableNumber(value: unknown): value is number | null {
+  return value === null || isNumber(value);
+}
+
+function isNullableBoolean(value: unknown): value is boolean | null {
+  return value === null || typeof value === "boolean";
+}
+
+function isAdapterSnapshot(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isString(value.state) &&
+    isString(value.scanAuthorization) &&
+    isString(value.connectionAuthorization) &&
+    isNullableString(value.name)
+  );
+}
+
+function isScanState(value: unknown): boolean {
+  if (!isPlainObject(value) || !isString(value.state)) return false;
+  if (value.state === "idle") return true;
+  if (value.state === "active") return isString(value.session);
+  return false;
+}
+
+function isSubscriptionRecord(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isString(value.connection) &&
+    isString(value.session) &&
+    isString(value.characteristic) &&
+    isString(value.subscription)
+  );
+}
+
+function isGattDescriptor(value: unknown): boolean {
+  return isPlainObject(value) && isString(value.id) && isString(value.uuid);
+}
+
+function isGattCharacteristic(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isString(value.id) &&
+    isString(value.uuid) &&
+    isPlainObject(value.properties) &&
+    typeof value.properties.readable === "boolean" &&
+    typeof value.properties.writableWithResponse === "boolean" &&
+    typeof value.properties.writableWithoutResponse === "boolean" &&
+    typeof value.properties.notifiable === "boolean" &&
+    typeof value.properties.indicatable === "boolean" &&
+    Array.isArray(value.descriptors) &&
+    value.descriptors.every(isGattDescriptor)
+  );
+}
+
+function isGattService(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isString(value.id) &&
+    isString(value.uuid) &&
+    typeof value.primary === "boolean" &&
+    Array.isArray(value.characteristics) &&
+    value.characteristics.every(isGattCharacteristic)
+  );
+}
+
+function isDeviceRecord(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isString(value.key) &&
+    isNullableString(value.platformId) &&
+    isNullableString(value.localName) &&
+    typeof value.connected === "boolean" &&
+    typeof value.bonded === "boolean"
+  );
+}
+
+function isWireManufacturerData(value: unknown): boolean {
+  return isPlainObject(value) && isNumber(value.companyId) && isString(value.payload);
+}
+
+function isWireServiceData(value: unknown): boolean {
+  return isPlainObject(value) && isString(value.serviceUuid) && isString(value.payload);
+}
+
+function isOptionalPlatformErrorDetails(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    isPlainObject(value) &&
+    isString(value.platform) &&
+    isNullableString(value.code) &&
+    isNullableString(value.name) &&
+    isNullableString(value.message) &&
+    isNullableNumber(value.status) &&
+    isNullableNumber(value.attCode)
+  );
+}
+
+const CONNECTION_FRAME_TYPES = new Set([
+  "connected",
+  "disconnected",
+  "connectionEnded",
+  "gatt",
+  "gattInvalidated",
+  "read",
+  "written",
+  "descriptorRead",
+  "descriptorWritten",
+  "rssi",
+  "mtu",
+  "phy",
+  "prioritySet",
+  "gattCacheRefreshed",
+  "bondState",
+  "subscribed",
+  "notification",
+]);
+
+const SESSION_FRAME_TYPES = new Set([
+  "scanStarted",
+  "watching",
+  "scanDone",
+  "stopRequested",
+  "gatt",
+  "gattInvalidated",
+  "read",
+  "written",
+  "descriptorRead",
+  "descriptorWritten",
+  "subscribed",
+  "notification",
+]);
+
+/**
+ * Runtime structural guard for untrusted WebSocket JSON payloads before they reach the UI reducer.
+ */
+export function isServerFrame(value: unknown): value is ServerFrame {
+  if (!isPlainObject(value) || !isString(value.type)) {
+    return false;
+  }
+  if ("lostGattObservation" in value) {
+    return false;
+  }
+  if ("connection" in value && !CONNECTION_FRAME_TYPES.has(value.type)) {
+    return false;
+  }
+  if ("session" in value && !SESSION_FRAME_TYPES.has(value.type)) {
+    return false;
+  }
+  switch (value.type) {
+    case "hello":
+      return (
+        isNumber(value.protocolVersion) &&
+        isNumber(value.contractVersion) &&
+        isString(value.platform) &&
+        isAdapterSnapshot(value.adapter) &&
+        isString(value.clientId) &&
+        isScanState(value.scan) &&
+        Array.isArray(value.connections) &&
+        value.connections.every(isString) &&
+        Array.isArray(value.subscriptions) &&
+        value.subscriptions.every(isSubscriptionRecord)
+      );
+    case "adapter":
+      return isAdapterSnapshot(value.adapter);
+    case "scanStarted":
+    case "watching":
+    case "scanDone":
+    case "stopRequested":
+      return isString(value.session);
+    case "busy":
+      return isString(value.owner);
+    case "event":
+      return (
+        isString(value.peripheral) &&
+        isNullableNumber(value.rssi) &&
+        isNullableString(value.name) &&
+        Array.isArray(value.services) &&
+        value.services.every(isString) &&
+        (value.manufacturerData === undefined ||
+          (Array.isArray(value.manufacturerData) &&
+            value.manufacturerData.every(isWireManufacturerData))) &&
+        (value.serviceData === undefined ||
+          (Array.isArray(value.serviceData) &&
+            value.serviceData.every(isWireServiceData))) &&
+        (value.connectable === undefined || isNullableBoolean(value.connectable))
+      );
+    case "connected":
+      return (
+        isString(value.connection) &&
+        (value.requestId === undefined || isNullableString(value.requestId))
+      );
+    case "disconnected":
+    case "gattCacheRefreshed":
+      return isString(value.connection);
+    case "connectionEnded":
+      return (
+        isString(value.connection) &&
+        isString(value.reason) &&
+        isNullableString(value.message)
+      );
+    case "gatt":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        Array.isArray(value.services) &&
+        value.services.every(isGattService)
+      );
+    case "gattInvalidated":
+      return isString(value.connection) && isString(value.session);
+    case "read":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        isString(value.characteristic) &&
+        isString(value.value)
+      );
+    case "written":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        isString(value.characteristic)
+      );
+    case "descriptorRead":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        isString(value.characteristic) &&
+        isString(value.descriptor) &&
+        isString(value.value)
+      );
+    case "descriptorWritten":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        isString(value.characteristic) &&
+        isString(value.descriptor)
+      );
+    case "rssi":
+      return isString(value.connection) && isNumber(value.rssi);
+    case "mtu":
+      return (
+        isString(value.connection) &&
+        isNullableNumber(value.mtu) &&
+        isNullableNumber(value.maximumWriteWithResponse) &&
+        isNullableNumber(value.maximumWriteWithoutResponse)
+      );
+    case "phy":
+      return isString(value.connection) && isString(value.txPhy) && isString(value.rxPhy);
+    case "prioritySet":
+      return isString(value.connection) && isString(value.priority);
+    case "bondState":
+      return isString(value.connection) && isString(value.state);
+    case "devices":
+      return (
+        isString(value.kind) &&
+        Array.isArray(value.devices) &&
+        value.devices.every(isDeviceRecord)
+      );
+    case "peripheralAdopted":
+      return isString(value.peripheral) && isString(value.source);
+    case "subscribed":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        isString(value.characteristic) &&
+        isString(value.subscription) &&
+        isNullableString(value.actualMode)
+      );
+    case "unsubscribed":
+      return isString(value.subscription);
+    case "notification":
+      return (
+        isString(value.connection) &&
+        isString(value.session) &&
+        isString(value.characteristic) &&
+        isString(value.subscription) &&
+        isString(value.value)
+      );
+    case "notificationEnded":
+      return isString(value.subscription) && isString(value.reason);
+    case "cancelResult":
+      return (
+        isString(value.outcome) &&
+        isNullableString(value.operation) &&
+        (value.requestId === undefined || isNullableString(value.requestId))
+      );
+    case "error":
+      return (
+        !("lostGattObservation" in value) &&
+        isString(value.category) &&
+        isString(value.domain) &&
+        isString(value.code) &&
+        isString(value.message) &&
+        (value.requestId === undefined || isNullableString(value.requestId)) &&
+        (value.cancelRequestId === undefined || isNullableString(value.cancelRequestId)) &&
+        isOptionalPlatformErrorDetails(value.platform)
+      );
+    case "bye":
+      return true;
+    default:
+      return false;
+  }
+}
 
 /** Admission errors must not carry the original connect's terminal requestId. */
 export function requestIdError(

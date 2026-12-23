@@ -267,7 +267,10 @@ fn discovery_queues_link_io_and_hands_off_one_watchdog_in_fifo_order() {
             link.phase = LinkPhase::Connected;
             link.connect_command = None;
             link.gatt_session = Some(2.into());
-            link.pending_discovery = Some((3.into(), 4.into()));
+            link.pending_discovery = Some(crate::link::PendingDiscovery::dispatched(
+                3.into(),
+                4.into(),
+            ));
             state.insert_link(9, link);
             state.arm_watchdog(9, WatchdogKind::Discovery).unwrap()
         });
@@ -390,7 +393,9 @@ fn discovery_only_releases_queued_mtu_for_its_own_refusal_or_orphan_callback() {
     for (invalidate, callback) in [(false, false), (true, false), (true, true)] {
         let client = ClientId(17);
         let mut state = crate::state_tests::connected_state(9, client);
-        state.links.get_mut(&9).unwrap().pending_discovery = Some((2.into(), 4.into()));
+        state.links.get_mut(&9).unwrap().pending_discovery = Some(
+            crate::link::PendingDiscovery::dispatched(2.into(), 4.into()),
+        );
         state.arm_watchdog(9, WatchdogKind::Discovery);
         let mtu = |id: u64| Io::Mtu {
             command: id.into(),
@@ -492,7 +497,9 @@ fn discovery_does_not_bypass_the_queue_limit_or_an_orphan_io() {
     );
 
     let mut state = crate::state_tests::connected_state(9, ClientId(17));
-    state.links.get_mut(&9).unwrap().pending_discovery = Some((2.into(), 4.into()));
+    state.links.get_mut(&9).unwrap().pending_discovery = Some(
+        crate::link::PendingDiscovery::dispatched(2.into(), 4.into()),
+    );
     let token = state.arm_watchdog(9, WatchdogKind::Discovery).unwrap();
     for offset in 0..bleng_core::MAX_PENDING_IO_PER_CONNECTION {
         enqueue_io(
@@ -859,4 +866,145 @@ fn phy_read_and_update_callbacks_stay_isolated_from_unsolicited_updates() {
     ));
     assert!(state.links[&9].is_free() && state.links[&9].io.is_empty());
     let _ = state.take_disposal();
+}
+
+#[test]
+fn refreshing_gatt_fences_discovery_and_session_io_until_cleared() {
+    use super::*;
+    use crate::io::{IoNativeCall, take_next_to_dispatch};
+    use crate::topology::{CharacteristicNode, ServiceNode, Topology};
+    use bleng_core::{GattCharacteristicId, GattServiceId, GattSessionId};
+
+    let (backend, _sink, gate) = test_backend();
+    let connection_id = ConnectionId { value: 9 };
+    let gatt_session_id = GattSessionId { value: 5 };
+    let characteristic_id = GattCharacteristicId { value: 12 };
+    backend.shared.act(|state, _| {
+        state.initialized = true;
+        let peer = state.peripheral_id("AA:BB:CC:DD:EE:FF").unwrap();
+        let mut link = Link::new(
+            ClientId(1),
+            peer,
+            CommandId { value: 1 },
+            "AA:BB:CC:DD:EE:FF".to_owned(),
+        );
+        link.phase = LinkPhase::Connected;
+        link.connect_command = None;
+        link.gatt_session = Some(gatt_session_id);
+        link.topology = Some(Topology {
+            services: vec![ServiceNode {
+                id: GattServiceId { value: 1 },
+                uuid: "fff0".into(),
+                primary: true,
+                characteristics: vec![CharacteristicNode {
+                    id: characteristic_id,
+                    uuid: "fff1".into(),
+                    instance: 10,
+                    properties: mapper::properties(0x1a),
+                    descriptors: Vec::new(),
+                }],
+            }],
+        });
+        link.refreshing_gatt = true;
+        // Pre-existing queued RSSI stays queued while refresh runs, without dispatching early.
+        link.io
+            .try_push_back(Io::Rssi {
+                command: CommandId { value: 2 },
+            })
+            .unwrap();
+        state.insert_link(connection_id.value, link);
+    });
+
+    // While `refreshing_gatt` is active, discovery, concurrent refresh, and session-bound I/O
+    // are all rejected at dispatch and `take_next_to_dispatch` remains fenced.
+    assert!(matches!(
+        gate.dispatch(DiscoverGattCommand {
+            command_id: CommandId { value: 3 },
+            connection_id,
+            gatt_session_id: GattSessionId { value: 6 },
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    assert!(matches!(
+        gate.dispatch(RefreshGattCacheCommand {
+            command_id: CommandId { value: 4 },
+            connection_id,
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    assert!(matches!(
+        gate.dispatch(ReadCharacteristicCommand {
+            command_id: CommandId { value: 5 },
+            connection_id,
+            gatt_session_id,
+            characteristic_id,
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    assert!(
+        backend
+            .shared
+            .act(|state, _| take_next_to_dispatch(state, connection_id.value))
+            .is_none()
+    );
+
+    // Clearing `refreshing_gatt` lifts the fence so queued link-level RSSI dispatches cleanly.
+    backend.shared.act(|state, _| {
+        state
+            .links
+            .get_mut(&connection_id.value)
+            .unwrap()
+            .refreshing_gatt = false;
+        let dispatched = take_next_to_dispatch(state, connection_id.value).unwrap();
+        assert_eq!(dispatched.call, IoNativeCall::Rssi);
+        let _ = state.take_disposal();
+    });
+}
+
+#[test]
+fn link_has_undispatched_work_detects_deferred_pending_discovery_when_io_empty() {
+    use super::*;
+    use crate::link::{PendingDiscovery, take_pending_discovery_to_dispatch};
+    use bleng_core::GattSessionId;
+
+    let (backend, _sink, _gate) = test_backend();
+    let connection_id = ConnectionId { value: 11 };
+    backend.shared.act(|state, _| {
+        state.initialized = true;
+        let peer = state.peripheral_id("AA:BB:CC:DD:EE:11").unwrap();
+        let mut link = Link::new(
+            ClientId(2),
+            peer,
+            CommandId { value: 1 },
+            "AA:BB:CC:DD:EE:11".to_owned(),
+        );
+        link.phase = LinkPhase::Connected;
+        link.connect_command = None;
+        link.refreshing_gatt = true;
+        link.pending_discovery = Some(PendingDiscovery {
+            command: CommandId { value: 7 },
+            session: GattSessionId { value: 3 },
+            dispatched: false,
+        });
+        assert!(!link.io.has_pending());
+        assert!(link.has_undispatched_work());
+        state.insert_link(connection_id.value, link);
+
+        // While refreshing_gatt is true, discovery remains fenced.
+        assert!(take_pending_discovery_to_dispatch(state, connection_id.value).is_none());
+
+        // Clearing refreshing_gatt allows `has_undispatched_work()` -> `take_pending_discovery_to_dispatch`.
+        state
+            .links
+            .get_mut(&connection_id.value)
+            .unwrap()
+            .refreshing_gatt = false;
+        assert!(state.links[&connection_id.value].has_undispatched_work());
+        assert_eq!(
+            take_pending_discovery_to_dispatch(state, connection_id.value),
+            Some((ClientId(2), CommandId { value: 7 }))
+        );
+        assert!(!state.links[&connection_id.value].has_undispatched_work());
+        let _ = state.take_disposal();
+    });
 }

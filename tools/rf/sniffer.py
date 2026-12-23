@@ -267,13 +267,25 @@ def _stop_process(process: subprocess.Popen[bytes], *, interrupt: bool) -> int:
         return int(process.returncode)
     if os.name == "nt":
         event = signal.CTRL_BREAK_EVENT if interrupt else signal.SIGTERM
-        process.send_signal(event)
+        try:
+            process.send_signal(event)
+        except ProcessLookupError:
+            pass
     else:
-        os.killpg(process.pid, signal.SIGINT if interrupt else signal.SIGTERM)
+        try:
+            os.killpg(process.pid, signal.SIGINT if interrupt else signal.SIGTERM)
+        except ProcessLookupError:
+            pass
     try:
         return int(process.wait(timeout=15))
     except subprocess.TimeoutExpired:
-        process.kill()
+        if os.name == "nt":
+            process.kill()
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         return int(process.wait(timeout=15))
 
 

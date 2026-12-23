@@ -48,6 +48,8 @@ export interface ScanOwner {
   readonly central: CentralLike
   /** False once the owner is closing/closed, so no submission can race shutdown. */
   readonly isAvailable: () => boolean
+  /** False only once owner retirement actually completed (`ownerClosed: true`). */
+  readonly isObservationOpen?: () => boolean
 }
 
 /**
@@ -60,7 +62,7 @@ export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): Ble
 
   try {
     const scan = owner.central.beginScan(toScanOptions(options))
-    return new CentralScanFacade(scan, owner.isAvailable)
+    return new CentralScanFacade(scan, owner.isObservationOpen ?? owner.isAvailable)
   } catch (error) {
     if (error instanceof BlengOperationError) {
       throw error
@@ -123,8 +125,9 @@ class CentralScanFacade implements BlengScan {
       })
     }
     if (!this.isOwnerAvailable()) {
+      const terminal = this.buffered.find((item) => item.kind === 'ended')
       this.buffered = []
-      return { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
+      return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
     }
     const ready = this.buffered.shift()
     if (ready !== undefined) {
@@ -141,11 +144,15 @@ class CentralScanFacade implements BlengScan {
           message: 'scan observation was detached',
         })
       }
+      const items = toScanBatch(batch, this.isOwnerAvailable)
+      // Preserve an explicit native terminal (e.g. failed/overflowed) even if close() finished
+      // concurrently; drop stale non-terminal advertisements once the owner is closed.
       if (!this.isOwnerAvailable()) {
+        const terminal = items.find((item) => item.kind === 'ended')
         this.buffered = []
-        return { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
+        return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
       }
-      this.buffered = toScanBatch(batch, this.isOwnerAvailable)
+      this.buffered = items
       return this.buffered.shift() as BlengScanEvent
     } catch (error) {
       if (error instanceof BlengOperationError) {

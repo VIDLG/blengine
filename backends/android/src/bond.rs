@@ -85,9 +85,7 @@ pub(crate) fn on_bond_state(
     if !finished {
         return actions;
     }
-    if let Some(removed) = state.remove_pending_bond(&normalized)
-        && removed.kind == BondRequestKind::Create
-    {
+    if let Some(removed) = state.remove_pending_bond(&normalized) {
         actions.push(NativeAction::ClearPendingPin {
             address: normalized,
             token: removed.pin_token,

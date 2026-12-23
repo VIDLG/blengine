@@ -135,7 +135,12 @@ def run(
         raise BundleSceneError(
             f"the bundled app exited without writing a receipt: {receipt}"
         )
-    document = json.loads(receipt.read_text(encoding="utf-8"))
+    try:
+        document = json.loads(receipt.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise BundleSceneError(
+            f"the bundled app wrote an unreadable or invalid receipt {receipt}: {error}"
+        ) from error
     failures = validate(
         document, expected_scene=expected_scene, expected_steps=expected_steps
     )

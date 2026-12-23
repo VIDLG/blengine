@@ -23,8 +23,11 @@ import {
   isIdle,
   requestPermissions,
   watchEnd,
+  type Capability,
+  type ConnectionView,
   type PermissionsView,
   type ScanEvent,
+  type ScanLane,
   type StartView,
   type StopListening,
 } from "@blengine/tauri-bleng";
@@ -130,7 +133,31 @@ export default function App() {
 
   // No dialog: the adapter snapshot carries the same word, but only as it was observed at
   // initialization, and the permission is the one fact that can change while the app runs.
+  const mountedRef = useRef(true);
+  const busyRef = useRef(false);
+
+  const retireScanLane = useCallback(async (lane: ScanLane, started: boolean) => {
+    let needsStop = started;
+    if (!needsStop) {
+      await lane.cancelStart().catch(() => {});
+      needsStop = await lane
+        .waitUntilStarted(1_000)
+        .then(
+          () => true,
+          () => false,
+        );
+    }
+    if (needsStop) {
+      await lane
+        .beginStop()
+        .then((op) => op.wait(PULL_TIMEOUT_MS))
+        .catch(() => {});
+    }
+    await lane.detach().catch(() => {});
+  }, []);
+
   useEffect(() => {
+    mountedRef.current = true;
     let cancelled = false;
     checkPermissions()
       .then((view) => {
@@ -139,28 +166,39 @@ export default function App() {
       .catch(() => {});
     return () => {
       cancelled = true;
+      mountedRef.current = false;
     };
   }, []);
 
   const scan = useCallback(async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setPeers([]);
     setError(null);
     setBusy(true);
     setMessage("scanning…");
+    let lane: ScanLane | null = null;
+    let started = false;
+    let ended = false;
     try {
       // Asking is idempotent: a grant answers at once, a definitive denial answers without a
       // dialog, and only the two prompt states actually raise one.
       const asked = await requestPermissions();
+      if (!mountedRef.current) return;
       setPermission(asked);
       if (asked.state === "denied") {
         setError("Bluetooth permission is denied: allow it in the system settings.");
         setMessage("");
         return;
       }
-      const lane = await beginScan({ millis: 10_000 });
-      const started = await lane.waitUntilStarted();
-      setMessage(`scanning ${started.session}`);
+      lane = await beginScan({ millis: 10_000 });
+      if (!mountedRef.current) return;
+      const startedView = await lane.waitUntilStarted();
+      started = true;
+      if (!mountedRef.current) return;
+      setMessage(`scanning ${startedView.session}`);
       for (;;) {
+        if (!mountedRef.current) break;
         let event: ScanEvent;
         try {
           event = await lane.nextEvent(PULL_TIMEOUT_MS);
@@ -170,7 +208,9 @@ export default function App() {
           }
           throw rejection;
         }
+        if (!mountedRef.current) break;
         if (event.kind === "ended") {
+          ended = true;
           setMessage(`scan ended (${event.reason})`);
           break;
         }
@@ -182,39 +222,81 @@ export default function App() {
         );
       }
     } catch (rejection) {
-      setError(failureText(rejection));
+      if (mountedRef.current) setError(failureText(rejection));
     } finally {
-      setBusy(false);
+      if (lane !== null && !ended) {
+        await retireScanLane(lane, started);
+      }
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }, [retireScanLane]);
+
+  const retireConnect = useCallback(async (link: Capability<ConnectionView>) => {
+    await link.cancel().catch(() => {});
+    const late = await link.wait(1_000).catch(() => null);
+    if (late !== null) {
+      await beginDisconnect(late.connection)
+        .then((op) => op.wait(PULL_TIMEOUT_MS))
+        .catch(() => {});
     }
   }, []);
 
   const connect = useCallback(async (peer: Peer) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setError(null);
     setBusy(true);
     setMessage(`connecting to ${peer.peripheral}…`);
+    let link: Capability<ConnectionView> | null = null;
     try {
-      const link = await beginConnect(peer.peripheral);
+      link = await beginConnect(peer.peripheral);
+      if (!mountedRef.current) {
+        await retireConnect(link);
+        return;
+      }
       const view = await link.wait();
+      link = null;
+      if (!mountedRef.current) {
+        await beginDisconnect(view.connection)
+          .then((op) => op.wait(PULL_TIMEOUT_MS))
+          .catch(() => {});
+        return;
+      }
       stopEndWatchRef.current?.();
       stopEndWatchRef.current = null;
       setConnection(view.connection);
       setMessage(`connected ${view.connection}`);
       // The link's end is a retained fact, so watching resolves even if the peer drops before we ask.
       const stop = await watchEnd(view.connection, (end) => {
+        if (!mountedRef.current) return;
         setConnection((current) => (current === view.connection ? null : current));
         setMessage(
           `link ended by ${end.reason}` + (end.message === null ? "" : `: ${end.message}`),
         );
       });
+      if (!mountedRef.current) {
+        stop();
+        await beginDisconnect(view.connection)
+          .then((op) => op.wait(PULL_TIMEOUT_MS))
+          .catch(() => {});
+        return;
+      }
       stopEndWatchRef.current = stop;
     } catch (rejection) {
-      setError(failureText(rejection));
+      if (link !== null && isIdle(rejection)) {
+        await retireConnect(link);
+      }
+      if (mountedRef.current) setError(failureText(rejection));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
-  }, []);
+  }, [retireConnect]);
 
   const disconnect = useCallback(async (id: string) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setError(null);
     setBusy(true);
     try {
@@ -222,12 +304,15 @@ export default function App() {
       await capability.wait();
       stopEndWatchRef.current?.();
       stopEndWatchRef.current = null;
-      setConnection((current) => (current === id ? null : current));
-      setMessage(`disconnected ${id}`);
+      if (mountedRef.current) {
+        setConnection((current) => (current === id ? null : current));
+        setMessage(`disconnected ${id}`);
+      }
     } catch (rejection) {
-      setError(failureText(rejection));
+      if (mountedRef.current) setError(failureText(rejection));
     } finally {
-      setBusy(false);
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }, []);
 

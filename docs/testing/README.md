@@ -59,8 +59,8 @@ On macOS, pack matching Flutter and Apple artifacts before `pixi run just flutte
 
 ### Targeted hardware checks
 
-- `pixi run just tauri::apple-peer-loss 10` uses both managed nRF fixtures on macOS. The optional duration is a 0–300 second dwell split across DK-A's unrequested disconnect. The check requires a fresh read on DK-B with the original connection ID, firmware advertising recovery and clean shutdown. See the [dual-link evidence](reports/2026-12/2026-12-14-apple-multi-link-recovery.md).
-- `python -m tools.rf probe --surface tauri --platform android --probe service-changed` requires a pinned workbench APK, designated phone, DK-A, explicit fixture and install authorizations and a fresh output directory. Follow the [full invocation](reports/2026-12/2026-12-14-android-service-changed-preflight.md) with the current candidate. The probe explicitly subscribes to `2A05`, adds a temporary service, waits for the database to expire without pulling notification values, rediscovers, reads back a challenge and verifies the same peer and connection epochs. It removes its service and restores the original value on close.
+- `pixi run just rf::rust-apple` runs all 21 Layer 1 live macOS CoreBluetooth RF scenes directly in Rust against DK-A/DK-B from `blengine.local.toml`, including dual-DK peer loss (`DK-A` unrequested disconnect while `DK-B` keeps its link), Service Changed rediscovery, LE 2M PHY + large MTU + `WriteWithoutResponse` flow, queued-read cancellation, mid-IO disconnect + `AbortFault`, standing `auto_connect`, and 5 s Apple I/O watchdog retirement.
+- `python -m tools.rf probe --surface <rn|flutter|tauri> --platform <android|ios> --probe <pair|overlap|permission>` runs standalone mobile experiments outside the 18-scene `smoke`/`gate`/`full` sequences (two-link survival `pair`, held-read overlap `overlap`, and Android Tauri `BLUETOOTH_CONNECT` revocation `permission`). See [Mobile in-process RF scene lanes](mobile-scene-lanes.md) for the exact pinned CLI/manifest flags.
 
 ## Delivery benchmark
 

@@ -6,6 +6,7 @@
 
 - 架构、公共契约与阶段准出条件的唯一权威源为 [`.plan/PLAN.md`](../../.plan/PLAN.md)，日常工程护栏见 [`AGENTS.md`](../../AGENTS.md)。
 - 历史 Windows/Linux 桌面后端、Android Kotlin / Apple Swift 后端、QEMU/BLESS 与 `react-native-internal` 等已退役或延后链路不再属于当前测试图。
+- 测试分层职责与证据边界请先阅读 [测试分层职责](../research/cross-cutting/testing-layer-responsibilities.md)。
 - 单次候选运行事实、失败边界与封存回执统一归档在 [`reports/`](reports/README.zh-CN.md)（按 `YYYY-MM/` 分月存放）；构建、模拟器或 `in-memory` 假后端通过绝不等同于真实 RF 通过。
 
 ## Just 命令命名空间
@@ -52,8 +53,8 @@ Rust、Dashboard、跨端契约、React Native 宿主、Flutter、打包和工�
 
 ### 硬件专项检查
 
-- `pixi run just tauri::apple-peer-loss 10` 在 macOS 使用两块受管 nRF。可选参数为 0–300 秒，均分到 DK-A 非预期断开前后。验证 DK-B 保留原连接并完成新的读取、固件恢复广播以及关闭时资源归零。见[双设备实测报告](reports/2026-12/2026-12-14-apple-multi-link-recovery.md)。
-- `python -m tools.rf probe --surface tauri --platform android --probe service-changed` 需要指定工作台 APK 与哈希、测试手机、DK-A、安装及夹具授权和新的输出目录。按[完整命令](reports/2026-12/2026-12-14-android-service-changed-preflight.md)替换当前候选参数。探针显式订阅 `2A05`，添加临时服务，不拉取通知值，等待数据库失效后重新发现并读回随机值，核对外设和连接代次。退出时移除自建服务并恢复原值。
+- `pixi run just rf::rust-apple` 直接在 Rust 层执行全部 21 个 Layer 1 macOS CoreBluetooth 真机 RF 场景（从 `blengine.local.toml` 自动读取 DK-A/DK-B），覆盖双板对端丢失（DK-A 非预期断开期间 DK-B 保留原连接）、Service Changed 重新发现、LE 2M PHY 与大 MTU / `WriteWithoutResponse` 吞吐、排队读取消、传输中断链与 `AbortFault`、常驻 `auto_connect` 及 5 秒 Apple I/O 看门狗退役。
+- `python -m tools.rf probe --surface <rn|flutter|tauri> --platform <android|ios> --probe <pair|overlap|permission>` 用于独立移动端专项实验（双连接存活 `pair`、挂起读交叠 `overlap` 及 Android Tauri 撤销 `BLUETOOTH_CONNECT` 权限 `permission`），独立于 18 场景 `smoke`/`gate`/`full` 序列；完整参数见 [移动端 3×2 进程内射频场景链路](mobile-scene-lanes.zh-CN.md)。
 
 ## 数据交付基准
 

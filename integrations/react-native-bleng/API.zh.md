@@ -34,6 +34,7 @@ ubrn（`uniffi-bindgen-react-native`）JSI 桥接将其投影到 TypeScript，�
 - [Companion 伴随在场观察](#companion-伴随在场观察)
 - [GATT](#gatt)
 - [MTU](#mtu)
+- [连接 PHY](#连接-phy)
 - [连接优先级](#连接优先级)
 - [配对与绑定](#配对与绑定)
 - [GATT 缓存刷新](#gatt-缓存刷新)
@@ -513,7 +514,7 @@ const next = await scan.nextEvent(5_000) // { kind: 'advertisement', advertiseme
 ```
 
 - 选项：`serviceUuids`、`namePrefix`、`exactName`、`companyId`、`minRssi`、`manufacturerData`、
-  `android`（仅 Android，Apple 传入会以 `not_supported` 拒绝）、`allowDuplicates`（默认 `false`）。
+  `android`（仅 Android，含 `scanMode`、`phy`、`reportDelayMs`、`legacy`，Apple 传入会以 `not_supported` 拒绝）、`allowDuplicates`（默认 `false`）。
 - 数值选项：`beginScan` 在原生编码前要求以下字段为有限整数：`companyId` 和 `manufacturerData.companyId`
   为 `0..65535`，`minRssi` 为 `-32768..32767`，`android.reportDelayMs` 为 `0..4294967295`。
   不符合要求时同步抛出 `BlengOperationError`（`input` / `invalid_scan_options`）。
@@ -551,7 +552,8 @@ const connection = await restored.beginConnect().wait(10_000)
 ```
 
 - `beginDeviceQuery(kind, serviceUuids = [])` 支持 `'connected' | 'bonded' | 'companion'`
-  （Apple 仅支持带 UUID 的 `'connected'`，其余以 `not_supported` 拒绝）。
+  （Apple 仅支持带 UUID 的 `'connected'`，其余以 `not_supported` 拒绝），返回 `BlengDeviceInfo[]`
+  （`{ key, platformId?, localName?, connected, bonded }`）。
 - `adoptPeripheral(key)` 同步返回 `BlengPeripheral`；`beginAdoptPlatform(platformId)` 返回异步
   `BlengOperation<BlengPeripheral>`。
 
@@ -606,8 +608,8 @@ const negotiated = await connection.beginRequestMtu(247).wait(5_000)
 
 - `mtu` 必须为 `23…517` 范围内的整数。非法值在提交到原生层之前同步抛出
   `BlengOperationError`（`input` / `invalid_mtu`）。
-- Android 支持协商与查询；Apple 仅在 `beginQueryMtu()` 中返回写入上限
-  （`mtu` 为 `undefined`），并对 `beginRequestMtu` 返回 `bleng.dispatch_rejected.not_supported`。
+- Android 支持协商与查询，返回 `{ mtu?, maximumWriteWithResponse?, maximumWriteWithoutResponse? }`；Apple 仅在 `beginQueryMtu()` 中返回写入上限
+  （`maximumWriteWithResponse` / `maximumWriteWithoutResponse`，`mtu` 为 `undefined`），并对 `beginRequestMtu` 返回 `bleng.dispatch_rejected.not_supported`。
 
 ## 连接 PHY
 
@@ -776,7 +778,8 @@ const unsubscribe = shared.subscribe((event) => {
 ```
 
 `shareLane` 内部维护单一拉取循环，无监听者时也会持续排空原生队列防止溢出，静默重试 `bleng.timeout`，
-向后加入的订阅者重放 `{ kind: 'ended', ended }`，并将非超时异常交给 `onError`。
+向后加入的订阅者重放 `{ kind: 'ended', ended }`，并将非超时异常交给 `onError`。调用 `shared.close()`
+可停止拉取循环并调用底层 `lane.detach?.()`（同样不会停止原生扫描或停用远端订阅）。
 
 ## 回调风格辅助函数
 

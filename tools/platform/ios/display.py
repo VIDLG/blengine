@@ -18,6 +18,7 @@ import math
 import struct
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -127,22 +128,32 @@ def display_state(
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise DisplayUnavailableError("display timeout must be finite and positive")
     runner = subprocess.run if run is None else run
+    deadline = time.monotonic() + float(timeout)
     with tempfile.TemporaryDirectory(prefix="bleng-ios-display-") as scratch:
         root = Path(scratch)
         shot, sample = root / "screen.png", root / "sample.bmp"
-        remaining = max(1.0, float(timeout) / 2)
         for command in (
             screenshot_command(device, shot),
             downsample_command(shot, sample),
         ):
-            completed = runner(
-                command,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                check=False,
-                timeout=remaining,
-            )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DisplayUnavailableError(
+                    "read-only screen capture timed out: display budget exhausted"
+                )
+            try:
+                completed = runner(
+                    command,
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    check=False,
+                    timeout=remaining,
+                )
+            except (OSError, subprocess.SubprocessError) as error:
+                raise DisplayUnavailableError(
+                    f"read-only screen capture failed: {error}"
+                ) from error
             if completed.returncode:
                 detail = (completed.stderr or b"").decode("utf-8", "replace").strip()
                 raise DisplayUnavailableError(

@@ -1082,3 +1082,120 @@ async fn http_100_continue_before_101_disarms_header_timeout() {
     assert_eq!(&buf, b"ping");
     client_task.await.expect("client task");
 }
+
+#[test]
+fn authorize_accepts_case_insensitive_and_port_80_omitted_host_and_origin() {
+    let endpoint = Endpoint::new("127.0.0.1:80".parse().unwrap(), "tok".to_owned());
+    let mut headers = HeaderMap::new();
+    headers.insert(header::HOST, HeaderValue::from_static("LOCALHOST"));
+    headers.insert(header::ORIGIN, HeaderValue::from_static("http://LOCALHOST"));
+    headers.insert(
+        header::SEC_WEBSOCKET_PROTOCOL,
+        HeaderValue::from_static("bleng-token.tok"),
+    );
+    assert!(authorize(&endpoint, &headers).is_ok());
+
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1"));
+    headers.insert(header::ORIGIN, HeaderValue::from_static("http://127.0.0.1"));
+    assert!(authorize(&endpoint, &headers).is_ok());
+
+    headers.insert(header::HOST, HeaderValue::from_static("evil.example"));
+    assert!(authorize(&endpoint, &headers).is_err());
+}
+
+#[tokio::test]
+async fn serve_http_removes_token_file_on_shutdown() {
+    let root = std::env::temp_dir().join(format!("bleng-token-cleanup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let token_path = root.join("http.token");
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let path_for_server = token_path.clone();
+    let server = tokio::spawn(async move {
+        crate::serve::serve_config_with_ready_and_shutdown(
+            OwnerSource::backend(
+                Arc::new(bleng_backend_in_memory::FakeBackend::new()),
+                "fake",
+            ),
+            None,
+            Some(crate::serve::HttpOptions {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                token_file: Some(path_for_server),
+            }),
+            ServeOptions::default(),
+            None,
+            move |_| {
+                let _ = ready_tx.send(());
+            },
+            async move {
+                let _ = stop_rx.await;
+            },
+        )
+        .await
+    });
+    ready_rx.await.expect("server ready");
+    assert!(
+        token_path.is_file(),
+        "token file should exist while serving"
+    );
+    let _ = stop_tx.send(());
+    server.await.expect("join").expect("clean shutdown");
+    assert!(
+        !token_path.exists(),
+        "token file must be unlinked on shutdown"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn slow_reader_times_out_and_releases_http_permit() {
+    const LARGE_BODY: &[u8] = &[b'a'; 8 * 1024 * 1024];
+
+    fn large_lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
+        match path {
+            "large.js" => Some(("application/javascript", LARGE_BODY)),
+            _ => test_lookup(path),
+        }
+    }
+
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(5),
+            queue_capacity: 64,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+    let (listener, endpoint) = bind("127.0.0.1:0".parse().expect("addr"))
+        .await
+        .expect("bind");
+    let task = tokio::spawn(serve_with_limits(
+        Arc::clone(&daemon),
+        listener,
+        endpoint.clone(),
+        Some(DashboardAssets {
+            index: test_index,
+            lookup: large_lookup,
+        }),
+        1,
+        Duration::from_millis(150),
+    ));
+
+    // Client 1 requests an 8 MiB asset (far larger than loopback TCP buffers) and never reads.
+    let mut stalled = TcpStream::connect(endpoint.addr).await.expect("connect 1");
+    let req = format!("GET /large.js HTTP/1.1\r\nHost: {}\r\n\r\n", endpoint.addr);
+    stalled.write_all(req.as_bytes()).await.expect("write req");
+
+    // Once the non-upgraded write deadline expires, the server must abort client 1 and free the
+    // single permit so client 2 succeeds well within 2 seconds.
+    let resp = tokio::time::timeout(Duration::from_secs(2), http_get(&endpoint, "/", None))
+        .await
+        .expect("slow reader must not starve HTTP permit pool");
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    drop(stalled);
+
+    task.abort();
+    daemon.shutdown_host().await.expect("clean shutdown");
+}

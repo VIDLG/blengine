@@ -12,7 +12,7 @@ flowchart LR
     S2 --> S3["3. 单场景 scan 冒烟"]
     S3 --> S4["4. 核心序列 (17 场景)"]
     S4 --> S5["5. 十轮断链恢复验证"]
-    S5 --> S6["6. 交互式系统配对专项"]
+    S5 --> S6["6. 离线证据验签 (just rf::verify)"]
 ```
 
 ## 2. 三条跨端表面共用一套 `tools.rf` 18 场景内核
@@ -21,8 +21,8 @@ React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景�
 
 | 表面（`--surface`） | 测试宿主目录 | 托管真机 RF 入口 | 进程内执行器 |
 |---|---|---|---|
-| **React Native**（`rn`） | [`tests/consumers/react-native-bleng`](../../tests/consumers/react-native-bleng/README.zh-CN.md) | `just react-native::formal-host-{android,ios}-managed-{scene,sequence}` | `src/sceneRunner.ts` + `SceneBridgeModule.kt` / iOS `Documents/` |
-| **Flutter**（`flutter`） | [`tests/consumers/flutter-bleng`](../../tests/consumers/flutter-bleng/README.zh-CN.md) | `just flutter::consumer-{android,ios}-managed-{scene,sequence}` | `lib/scene/scene_runner.dart` + 原子文件 IPC |
+| **React Native**（`rn`） | [`tests/consumers/react-native-bleng`](../../tests/consumers/react-native-bleng/README.zh-CN.md) | `just rf::{scene,sequence} rn {android,ios}` | `src/sceneRunner.ts` + `SceneBridgeModule.kt` / iOS `Documents/` |
+| **Flutter**（`flutter`） | [`tests/consumers/flutter-bleng`](../../tests/consumers/flutter-bleng/README.zh-CN.md) | `just rf::{scene,sequence} flutter {android,ios}` | `lib/scene/scene_runner.dart` + 原子文件 IPC |
 | **Tauri 2**（`tauri`） | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md) | `just rf::{scene,sequence} tauri {android,ios}`（另有离线模拟门 `just tauri::{android,ios}-scenes`） | Tauri WebView + `tauri-plugin-bleng` + 原子文件 IPC |
 
 严格区分三类证据边界：
@@ -51,7 +51,7 @@ React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景�
 - **Android 手机**：
   - USB 调试仅连接目标手机（或显式传入 `--device <serial>`），**屏幕保持点亮且已解锁**，且被测包处于停止状态。若发现运行中的进程，停止本次操作并核实其归属。
   - 候选 APK 已基于最新原生产物构建（`just ffi::android-bleng-build`；Tauri 若改过 `frontends/dashboard` 须重新打包 APK，且使用系统 `rustup` 工具链编译 Android 目标）。
-  - 驱动要求 `--authorize-bluetooth-permissions`。RN 还需提供 `--app-id` 和 `--activity`。仅在获授权后使用 `--use-root`，限测试宿主权限和场景 IPC。
+  - 所有 Android 表面（`rn`、`flutter`、`tauri`）均须传入 `--authorize-bluetooth-permissions`、`--app-id` 和 `--activity`。仅在获授权后使用 `--use-root`，限测试宿主权限和场景 IPC。
   - 单场景、探针和批处理均以普通 shell 身份执行 `adb shell pm install -r` 安装宿主 APK。若 Android 阻止安装或要求确认，须交由操作人员处理，禁止以 root 重试或关闭系统提示。即使请求已授权使用 root 管理权限和执行 IPC，场景和批处理复核仍要求安装回执明确记录 `use_root=false`、`test_only=false` 和 `grant=false`。
 - **iPhone 真机**：
   - 屏幕点亮且已解锁（可先跑只读预检 `pixi run just apple::ios-device-doctor`）。
@@ -76,7 +76,7 @@ iOS 驱动以 `--bleng-test-run-id <uuid>` 启动宿主，在 `Documents/bleng-t
 
 `scene` 和 `sequence` 必须显式指定 `--fixture-backend native` 与 Rust DK 输入（`zephyr-v2` 与 `--reference-only` 已正式退役），不提供默认后端。A 板运行 Rust 镜像时使用[原生制品参数](../../tests/peripherals/README.zh-CN.md#使用-rust-cli-的受管场景)。核验失败立即停止，不自动切换协议。
 
-原生批次只安装、启动一次 App 并持有一份手机租约。每个场景有独立运行 ID 和 DK 所有者。每个场景前后都通过 UART → SWD → UART 只读检查。下一个场景从已核验的关闭快照开始。释放手机会话并完成整批复验后，才发布 `index.json` 并打印其 SHA-256。保留失败时的 `failed.json` 和同级私有目录。日常反馈使用 `--tier quick`（三个场景），它明确不算门禁；合并前使用 `--tier gate`，完整验收使用 `--tier full`。[提速报告](reports/2026-12/2026-12-20-managed-speed.md)记录了六宿主 quick/full 的实测时间和独立保留的失败。
+原生批次只安装、启动一次 App 并持有一份手机租约。每个场景有独立运行 ID 和 DK 所有者。会话开始前与收尾后各执行一次 `nrfix inspect` 空闲鉴证，每个子场景在 `WireInspection` 归零后封存 `<scene>/bundle.json`。释放手机会话并完成整批自检后，封存 `session.json` 并打印 `managed_native=passed`。日常反馈使用 `--tier quick`（三个场景），它明确不算门禁；合并前使用 `--tier gate`，完整验收使用 `--tier full`。[提速报告](reports/2026-12/2026-12-20-managed-speed.md)记录了六宿主 quick/full 的实测时间和独立保留的失败。
 
 ### 第 1 步 — 先跑零硬件离线门禁与 R8 混淆接缝审计
 
@@ -85,20 +85,20 @@ iOS 驱动以 `--bleng-test-run-id <uuid>` 启动宿主，在 `Documents/bleng-t
 ```sh
 pixi run just test::tools                              # 场景计划词表、nrfix 外设协议与驱动守卫单测
 pixi run just binding::api-parity                      # RN / Tauri / Flutter 三端 API 与错误码对齐
-pixi run just react-native::formal-host-android-minify # RN R8 混淆 APK：审计 30/30 个 BlengSeam JNI 方法
+pixi run just react-native::formal-host-android-minify # RN R8 混淆 APK：审计 33/33 个 BlengSeam JNI 方法
 pixi run just flutter::gate                            # Flutter 绑定新鲜度 + 静态分析 + 单测与组件测试
-pixi run just flutter::consumer-android-minify         # Flutter R8 混淆 APK：审计 30/30 个 BlengSeam JNI 方法
+pixi run just flutter::consumer-android-minify         # Flutter R8 混淆 APK：审计 33/33 个 BlengSeam JNI 方法
 pixi run just tauri::gate                              # Tauri 插件、工作台、快速开始与场景控件对齐门禁
 ```
 
 ### 第 2 步 — Android 真机射频（`--platform android`）
 
-Android 系统对同一应用施加 **30 秒内最多启动 5 次扫描** 的节流限制：若背靠背手动连续触发扫描场景，第 6 次扫描会被系统静默丢弃（列表出现 0 条广播）。`managed-sequence` 已自动在高频扫描场景间插入安全冷却间隔。
+Android 系统对同一应用施加 **30 秒内最多启动 5 次扫描** 的节流限制：若背靠背手动连续触发扫描场景，第 6 次扫描会被系统静默丢弃（列表出现 0 条广播）。`just rf::sequence` 已自动在高频扫描场景间插入安全冷却间隔。注意 `just rf::{scene,sequence}` 会自动注入 `--fixture-backend native`，直接调用 `python -m tools.rf {scene,sequence}` 时仍须显式传入。
 
 ```sh
 # 1. 日常 quick 档（io + disconnect + write-reject；每个 Surface 分别执行）
 pixi run just rf::sequence flutter android \
-  --fixture-backend native --tier quick \
+  --tier quick \
   --output .work/flutter-android-managed/$(date +%F)-quick-a <准入参数>
 
 # 2. 单场景 scan 冒烟（--surface 可选 rn | flutter | tauri）
@@ -107,17 +107,17 @@ pixi run python -m tools.rf scene --surface flutter --platform android \
   --output .work/flutter-android-managed/$(date +%F)-scan \
   <设备 / 候选哈希 / 外设 / --authorize-* 参数，详见 --help>
 
-# 3. 无人值守核心门禁序列（--tier gate：17 个自动化场景，不含 recovery-ten 与配对弹窗）
+# 3. 无人值守核心门禁序列（--tier gate：17 个自动化场景，不含 recovery-ten）
 pixi run just rf::sequence rn android \
-  --fixture-backend native --tier gate \
+  --tier gate \
   --output .work/android-native-sequence/$(date +%F)-rn-a <准入参数>
 
 pixi run just rf::sequence flutter android \
-  --fixture-backend native --tier gate \
+  --tier gate \
   --output .work/flutter-android-managed/$(date +%F)-gate-a <准入参数>
 
 pixi run just rf::sequence tauri android \
-  --fixture-backend native --tier gate \
+  --tier gate \
   --output .work/tauri-android-managed/$(date +%F)-gate-a <准入参数>
 
 # 4. 十轮被动断链恢复耐力验证（--only recovery-ten，或直接用 --tier full 一次跑满 18 场景）
@@ -128,31 +128,31 @@ pixi run python -m tools.rf sequence --surface flutter --platform android \
 
 ### 第 3 步 — iOS 真机单会话批处理射频（`--platform ios`）
 
-在 iOS 上，生产 `managed-sequence` 采用**单会话批处理架构**（`open_ios_session`）：整条序列只冻结、安装并启动一次签名 `.app`，只获取一次 `IosRadioLease`（`SCAN_OBSERVATION_SCOPE`）并完成一次原生身份挑战握手；随后每条场景由单轨 `NrfixGattController`（`nrfix gatt`）打开独立 DK 会话并写出封存证据包（`<scene>/bundle.json`）；序列收尾时记录后置 `nrfix inspect` 空闲证明与单次手机释放到 `session.json`。双端离线复验见第 4 节。
+在 iOS 上，生产 `just rf::sequence` 采用**单会话批处理架构**（`open_ios_session`）：整条序列只冻结、安装并启动一次签名 `.app`，只获取一次 `IosRadioLease`（`SCAN_OBSERVATION_SCOPE`）并完成一次原生身份挑战握手；随后每条场景由单轨 `NrfixGattController`（`nrfix gatt`）打开独立 DK 会话并写出封存证据包（`<scene>/bundle.json`）；序列收尾时记录后置 `nrfix inspect` 空闲证明与单次手机释放到 `session.json`。双端离线复验见第 5 节。
 
 ```sh
 # 在单一批处理会话内跑完 18 场景完整套件（--tier full）或 17 场景核心套件（--tier gate）：
 pixi run just rf::sequence rn ios \
-  --fixture-backend native --tier full \
+  --tier full \
   --output .work/ios-native-sequence/$(date +%F)-rn-a <准入参数>
 
 pixi run just rf::sequence flutter ios \
-  --fixture-backend native --tier full \
+  --tier full \
   --output .work/flutter-ios-managed/$(date +%F)-full-a <准入参数>
 
 pixi run just rf::sequence tauri ios \
-  --fixture-backend native --tier full \
+  --tier full \
   --output .work/tauri-ios-managed/$(date +%F)-full-a <准入参数>
 
 # 按依赖拓扑顺序仅补跑指定场景子集（--only）：
 pixi run just rf::sequence flutter ios \
-  --fixture-backend native --only inventory-adopt,cancel-connect,recovery \
+  --only inventory-adopt,cancel-connect,recovery \
   --output .work/flutter-ios-managed/$(date +%F)-subset-a <准入参数>
 ```
 
 若 iOS 序列在链路尚未断开时被人工中断（`Ctrl-C`），iOS `bluetooth-central` 后台模式可能继续维持物理连接，导致下一轮外设启动报 `fixture startup refuses an unowned connected peer` 拒绝启动。此时请仅终止本仓库测试 App（`just react-native::formal-host-ios-release-app`）、归档中断的观察租约（`python -m tools.platform.ios.radio_lease archive-observation … --authorize-archive`），待外设侧确认 `peer_present=false` 后再发起新运行。
 
-## 4. 结果判读与封存复核规则
+## 5. 结果判读与封存复核规则
 
 - **场景通过**要求应用达到计划声明的状态、单轨 `nrfix gatt` 结束后的 `WireInspection` 归零空闲（`mode == 0`、`active_connections == 0`、`active_fault_rules == 0`）且 `cleanup_errors=[]`。`managed_native` 完成封存与自检后打印 `managed_native=passed`。
 - **首屏固定视口不得溢出**：自动化计划绝不执行手势滚动；`action-ledger` 是首屏固定视口的最底部锚点，若新增控件将其挤出屏幕，Android 驱动会立即报 `PlanError: the pinned surface overflows the screen` 失败，此时必须压缩 UI 布局而非修改计划。
@@ -168,14 +168,13 @@ pixi run just rf::sequence flutter ios \
 - 核对前后置 `nrfix inspect` 空闲状态以及 `image_sha256`、`profile_sha256` 一致性；
 - 核对每个子场景由 SHA-256 钉死的 `driver/record.json`、`fixture.json`、互异 `run_id`、标准观测轨迹与干净关闭证明；
 - 对故障注入场景（`cancellation`、`write-reject`、`ccc-enable-reject`、`ccc-disable-reject`），核对 `peer_hold.terminal`（`event == "fault-completed"`、数字 `outcome` `1=commit`/`2=reject` 及拒绝时的 `att_code == 14`）。
-- **历史记录**缺少 wheel 身份或与当前固定值不符时，可用 `read_historical_scan_bundle()` 核对封存清单和文件哈希，无需当前 SDK。结果标为 `historical_inventory_only`，不核验现行规则或借用的会话。
 
 ### 故障证据
 
 复验 `cancellation`、`write-reject`、`ccc-enable-reject` 和 `ccc-disable-reject` 时，[离线证据核验器](../../tools/rf/evidence.py)会结合 `driver/record.json` 中的 `peer_hold`、`completed_handoffs` 与 `fixture.json` 中的单轨 `nrfix gatt` 终态记录，核对原始故障规则、挂起事件、处理决定及终态 `outcome` / `att_code`。
 有序交接记录、分阶段回执和应用的 `action-ledger` 必须指向同一次操作。`cancellation` 中，外设完成挂起的第一笔读取（`outcome=1`），应用取消排队的第二笔读取。`write-reject` 中，首次挂起的写等待必须收到 ATT 拒绝（`outcome=2`、`att_code=14`），重试必须成功。超时或残缺记录无法证明外设拒绝了操作。
 
-## 5. 独立移动端 RF 探针
+## 6. 独立移动端 RF 探针
 
 使用 `python -m tools.rf probe` 单独验证一项行为。`scene` 和 `sequence` 从 18 场景目录中选取场景。探针独立运行，不计入 `smoke`、`gate` 或 `full`。
 
@@ -187,36 +186,44 @@ pixi run just rf::sequence flutter ios \
 
 单场景真机验证直接通过 `python -m tools.rf scene --fixture-backend native --scene <name> …` 运行（完整支持全部 18 个目录场景，含 `recovery` 与 `recovery-ten`）。
 
-使用[两块原生 DK](../../tests/peripherals/README.zh-CN.md#两块原生-dk)时传入两套冻结输入（`--manifest-a` / `--manifest-b` 与 `--dk-a-identity` / `--dk-b-identity`）。
+使用[两块原生 DK](../../tests/peripherals/README.zh-CN.md)时，在 `blengine.local.toml` 中配置 `dk_a` 与 `dk_b`，并传入 `--native-cli <cli> <sha256>` 以及两套冻结清单（`--manifest-a <path> <sha256>` 与 `--manifest-b <path> <sha256>`）。
 
 运行 `pair` 和 `overlap` 时，RN 和 Flutter 都会生成含 `dualProbe` 阶段的 harness 计划（`pair` 对应 `dual-link-survival`，`overlap` 对应 `dual-att-progress`）。`tools/rf/probe_native.py` 生成计划，并按运行 ID 严格核对步骤顺序与回执。Tauri 使用 `tools/rf/probe_tauri.py` 生成的 Dashboard 步骤。`tools/scenes/plan_schema.py` 校验常规场景计划。动态探针单独校验，常规场景（包括 Tauri harness 计划）仍不能使用 `dualProbe`。
 
 ### 运行探针
 
-先满足第 3 节的前置条件，再将引号内的占位符替换为获授权的设备、候选产物及 `dk_a` / `dk_b` 映射对应的规范 USB 标识。每次使用新的输出目录。两种双链路探针都要求两块不同的 DK，分别租用独立串口，且禁止传入 `--authorize-revoke-connect`。所有 Android 探针均须传入 `--authorize-bluetooth-permissions --use-root`，权限范围限于测试宿主权限管理与场景 IPC。仅 `permission` 要求显式授权撤权且只使用 DK A。
+先满足第 3 节的前置条件，再将引号内的占位符替换为获授权的设备、候选产物及固定 `nrfix` CLI / manifest 摘要（DK 串口与 J-Link 序号从 `blengine.local.toml` 或 `--config` 解析）。每次使用新的输出目录。双链路探针（`pair`、`overlap`）要求两块不同的 DK 分别租用独立串口（同时传入 `--manifest-a` 与 `--manifest-b`）。所有 Android 探针均须传入 `--app-id`、`--activity` 以及 `--authorize-bluetooth-permissions --use-root`（权限范围限于测试宿主权限管理与场景 IPC）。所有 iOS 探针均须传入 `--team` 与 `--identity`。`permission` 只使用 DK A。
 
 ```sh
 pixi run python -m tools.rf probe --surface rn --platform ios --probe pair \
   --device "<udid>" --app "<host.app>" --app-tree-sha256 "<tree-hash>" \
-  --dk-a-identity "<identity-a>" --dk-b-identity "<identity-b>" \
+  --team "<team-id>" --identity "<Apple Development: ...>" \
+  --native-cli "<nrfix>" "<cli-sha256>" \
+  --manifest-a "<manifest-a.json>" "<manifest-a-sha256>" \
+  --manifest-b "<manifest-b.json>" "<manifest-b-sha256>" \
   --authorize-install --authorize-fixture-start --output .work/probes/rn-ios-pair-a
 
 pixi run python -m tools.rf probe --surface flutter --platform android --probe overlap \
   --device "<serial>" --apk "<host.apk>" --apk-sha256 "<apk-hash>" \
-  --dk-a-identity "<identity-a>" --dk-b-identity "<identity-b>" \
+  --app-id "<app-id>" --activity "<activity>" \
+  --native-cli "<nrfix>" "<cli-sha256>" \
+  --manifest-a "<manifest-a.json>" "<manifest-a-sha256>" \
+  --manifest-b "<manifest-b.json>" "<manifest-b-sha256>" \
   --authorize-install --authorize-fixture-start --authorize-bluetooth-permissions --use-root \
   --output .work/probes/flutter-android-overlap-a
 
 pixi run python -m tools.rf probe --surface tauri --platform android --probe permission \
   --device "<serial>" --apk "<host.apk>" --apk-sha256 "<apk-hash>" \
-  --dk-a-identity "<identity-a>" --authorize-revoke-connect \
+  --app-id "<app-id>" --activity "<activity>" \
+  --native-cli "<nrfix>" "<cli-sha256>" \
+  --manifest-a "<manifest-a.json>" "<manifest-a-sha256>" \
   --authorize-install --authorize-fixture-start --authorize-bluetooth-permissions --use-root \
   --output .work/probes/tauri-android-permission-a
 ```
 
 ### 判读探针证据
 
-将 `plan.json`、`receipt.json` 与 `probe-result.json`（含 DK-A/DK-B 干净关闭的 `WireInspection`）一并保留。探针独立于 18 场景 `smoke` / `gate` / `full` 序列之外运行。
+将 `plan.json`、`receipt.json` 与 `probe-result.json`（含 DK-A/DK-B 干净关闭的 `WireInspection`）一并保留。探针独立于 18 场景 `smoke` / `gate` / `full` 序列之外运行，均保留 `host_gate_status=pending`，第 5 节的场景复验命令不用于认证探针。
 
 - 对于 `pair` 和 `overlap`，`receipt.json` 必须与运行 ID、场景、驱动及步骤顺序一致，能区分两条连接并确认 B 存活，同时证明只读值与冻结的 profile 一致且关闭后资源归零。`overlap` 还要求外设记录同一张 B 端票据的 `hold-arm`、`hold-verify` 和 `hold-release`。
 - 对于 `permission`，核对 A 端读取挂起记录、`system-start.json` 和 `permission.json`，确认原进程身份、CONNECT 已被拒绝及系统退出原因 8（`PERMISSION CHANGE`）。执行器在应答挂起确认前停止 IPC，随后在清理阶段恢复权限。常规 IPC 回执、超时、强制停止或替换进程都不能证明此次退出。进程死亡本身也不能证明资源归零。

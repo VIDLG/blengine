@@ -614,16 +614,19 @@ class PackageComponentTests(unittest.TestCase):
 
     def test_macos_symbol_audit_checks_each_architecture_independently(self) -> None:
         layout = package._package_layout()
+        retention = "".join(
+            f"{sym}\n" for sym in sorted(package.REQUIRED_RETENTION_SYMBOLS)
+        )
         core = "_ffi_bleng_core_uniffi_contract_version\n"
         ffi = "_ffi_bleng_ffi_uniffi_contract_version\n"
 
         def inspect(cmd, **kwargs):
-            symbols = core + ffi
+            symbols = retention + core + ffi
             if (
                 cmd[-1] == str(ARCHIVES["macos"])
                 and cmd[cmd.index("-arch") + 1] == arch
             ):
-                symbols = remaining
+                symbols = retention + remaining
             return subprocess.CompletedProcess(cmd, 0, symbols, "")
 
         for arch in ("arm64", "x86_64"):
@@ -649,12 +652,23 @@ class PackageComponentTests(unittest.TestCase):
             ):
                 package._validate_component_symbols("nm", archive, layout)
 
+        retention_symbols = tuple(
+            f"{sym}\n" for sym in sorted(package.REQUIRED_RETENTION_SYMBOLS)
+        )
         component_symbols = (
             "_uniffi_bleng_core_checksum_func_x\n",
             "_uniffi_bleng_ffi_checksum_func_z\n",
         )
-        all_components = "".join(component_symbols)
+        all_components = "".join(retention_symbols + component_symbols)
         check(all_components, bleng)
+        for missing in retention_symbols:
+            with (
+                self.subTest(missing_retention=missing.strip()),
+                self.assertRaisesRegex(
+                    RuntimeError, "missing required retention symbols"
+                ),
+            ):
+                check(all_components.replace(missing, ""), bleng)
         for missing in component_symbols:
             with (
                 self.subTest(missing=missing),
@@ -691,6 +705,7 @@ class PackageComponentTests(unittest.TestCase):
             "_uniffi_bleng_ffi_checksum_method_asyncprobe_run",
             "_uniffi_bleng_core_fn_func_ffi_test_harness_run",
             "_uniffi_bleng_ffi_async_spike_run",
+            "_bleng_ffi_test_non_uniffi_export",
         ):
             with (
                 self.subTest(probe=probe),
@@ -717,8 +732,82 @@ class PackageComponentTests(unittest.TestCase):
         ):
             package._validate_component_symbols("nm", archive, bleng)
 
+    def test_header_symbol_parity_checks_every_exported_uniffi_symbol(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            layout = replace(package._package_layout(), work_root=Path(temp))
+            layout.bindings_root.mkdir()
+            (layout.bindings_root / "bleng_coreFFI.h").write_text(
+                "uint32_t ffi_bleng_core_uniffi_contract_version(void);\n",
+                encoding="utf-8",
+            )
+            (layout.bindings_root / "bleng_ffiFFI.h").write_text(
+                "uint32_t ffi_bleng_ffi_uniffi_contract_version(void);\n"
+                "uint16_t uniffi_bleng_ffi_checksum_func_open(void);\n",
+                encoding="utf-8",
+            )
+            expected = package._header_uniffi_symbols(layout)
+            self.assertEqual(
+                expected,
+                {
+                    "_ffi_bleng_core_uniffi_contract_version",
+                    "_ffi_bleng_ffi_uniffi_contract_version",
+                    "_uniffi_bleng_ffi_checksum_func_open",
+                },
+            )
+            base = "".join(
+                f"{sym}\n"
+                for sym in sorted(package.REQUIRED_RETENTION_SYMBOLS | expected)
+            )
+            with patch.object(
+                package.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, base, ""),
+            ):
+                package._validate_component_symbols(
+                    "nm", ARCHIVES, layout, expected_symbols=expected
+                )
+            with (
+                patch.object(
+                    package.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        [],
+                        0,
+                        base.replace("_uniffi_bleng_ffi_checksum_func_open\n", ""),
+                        "",
+                    ),
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "unexpected ios-device UniFFI symbol surface"
+                ),
+            ):
+                package._validate_component_symbols(
+                    "nm", ARCHIVES, layout, expected_symbols=expected
+                )
+            with (
+                patch.object(
+                    package.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(
+                        [],
+                        0,
+                        base + "_uniffi_bleng_ffi_checksum_func_extra\n",
+                        "",
+                    ),
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "unexpected ios-device UniFFI symbol surface"
+                ),
+            ):
+                package._validate_component_symbols(
+                    "nm", ARCHIVES, layout, expected_symbols=expected
+                )
+
     def test_archive_components_use_generated_symbol_family_boundaries(self) -> None:
         layout = package._package_layout()
+        retention = "".join(
+            f"{sym}\n" for sym in sorted(package.REQUIRED_RETENTION_SYMBOLS)
+        )
         for suffix in (
             "fn_constructor_owner_new",
             "uniffi_contract_version",
@@ -730,7 +819,7 @@ class PackageComponentTests(unittest.TestCase):
                 f"{prefix}{component}_{suffix}\n" for component in layout.components
             ]
             for missing in (None, *lines):
-                symbols = "".join(line for line in lines if line != missing)
+                symbols = retention + "".join(line for line in lines if line != missing)
                 with (
                     self.subTest(suffix=suffix, missing=missing),
                     patch.object(

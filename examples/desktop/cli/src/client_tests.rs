@@ -390,3 +390,91 @@ fn an_error_frame_renders_the_platform_identity_the_engine_uses() {
         "write failed"
     );
 }
+
+#[test]
+fn uuid_eq_rejects_empty_non_hex_and_arbitrary_short_prefixes() {
+    let full = "fff30000000040008000000000000000";
+    for bad in ["", "f", "ff", "fff", "fff30", "fff3000", "zzzz", "fffg"] {
+        assert!(!uuid_eq(bad, full), "unexpected match for {bad:?}");
+        assert!(!uuid_eq(full, bad), "unexpected reverse match for {bad:?}");
+    }
+    assert!(uuid_eq("fff3", full));
+    assert!(uuid_eq("fff30000", full));
+}
+
+#[tokio::test]
+async fn resolve_peer_watching_another_scan_does_not_send_scan_stop() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let mut daemon_side = Framed::new(server, bleng_server::frame::ServerCodec::new());
+    let mut session = Session {
+        framed: Framed::new(client, ClientCodec::new()),
+        hello: HelloReport {
+            client_id: "watcher".into(),
+            contract_version: bleng_core::BLENG_CONTRACT_VERSION,
+            platform: Platform::Apple,
+            adapter: AdapterSnapshot {
+                state: bleng_wire::AdapterState::PoweredOn,
+                scan_authorization: bleng_wire::AuthorizationState::NotRequired,
+                connection_authorization: bleng_wire::AuthorizationState::NotRequired,
+                name: None,
+            },
+            scan_session: Some("1".into()),
+            connections: vec![],
+        },
+    };
+    let server_task = tokio::spawn(async move {
+        let first = daemon_side.next().await.unwrap().unwrap();
+        assert!(matches!(first, ClientRequest::ScanStart { .. }));
+        daemon_side
+            .send(ServerFrame::Busy {
+                owner: "other".into(),
+            })
+            .await
+            .unwrap();
+        let watch = daemon_side.next().await.unwrap().unwrap();
+        assert!(matches!(watch, ClientRequest::ScanWatch));
+        daemon_side
+            .send(ServerFrame::Watching {
+                session: "1".into(),
+            })
+            .await
+            .unwrap();
+        daemon_side
+            .send(ServerFrame::Event {
+                peripheral: "42".into(),
+                name: Some("Target-Peer".into()),
+                rssi: Some(-50),
+                services: vec![],
+                manufacturer_data: vec![],
+                service_data: vec![],
+                connectable: Some(true),
+            })
+            .await
+            .unwrap();
+        // The watcher must NOT send ScanStop; the next request should be our follow-up Connect.
+        let next = daemon_side.next().await.unwrap().unwrap();
+        assert!(
+            matches!(next, ClientRequest::Connect { ref peripheral, .. } if peripheral == "42"),
+            "watcher sent unexpected request before Connect: {next:?}"
+        );
+        daemon_side
+            .send(ServerFrame::Connected {
+                request_id: None,
+                connection: "7".into(),
+            })
+            .await
+            .unwrap();
+    });
+    let selector = PeerSelector {
+        peripheral: None,
+        name: Some("Target".into()),
+        scan_timeout: Duration::from_secs(2),
+    };
+    let peer = resolve_peer(&mut session, &selector).await.unwrap();
+    assert_eq!(peer, "42");
+    let conn = connect_peer(&mut session, &peer, false, Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(conn, "7");
+    server_task.await.unwrap();
+}

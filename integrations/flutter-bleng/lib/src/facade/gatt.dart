@@ -356,10 +356,14 @@ class BlengSubscription {
     _guard.acquire();
     try {
       if (!_isOwnerAvailable()) {
+        final terminal = _buffered
+            .whereType<BlengSubscriptionEnded>()
+            .firstOrNull;
         _buffered.clear();
-        return const BlengSubscriptionEnded(
-          BlengEnd(reason: BlengEndReason.ownerClosed),
-        );
+        return terminal ??
+            const BlengSubscriptionEnded(
+              BlengEnd(reason: BlengEndReason.ownerClosed),
+            );
       }
       if (_buffered.isNotEmpty) {
         return _buffered.removeFirst();
@@ -378,13 +382,15 @@ class BlengSubscription {
           ),
         );
       }
-      if (!_isOwnerAvailable()) {
-        _buffered.clear();
-        return const BlengSubscriptionEnded(
-          BlengEnd(reason: BlengEndReason.ownerClosed),
-        );
-      }
       final items = _toSubscriptionBatch(batch);
+      if (!_isOwnerAvailable()) {
+        final terminal = items.whereType<BlengSubscriptionEnded>().firstOrNull;
+        _buffered.clear();
+        return terminal ??
+            const BlengSubscriptionEnded(
+              BlengEnd(reason: BlengEndReason.ownerClosed),
+            );
+      }
       final first = items.first;
       for (var i = 1; i < items.length; i++) {
         _buffered.addLast(items[i]);

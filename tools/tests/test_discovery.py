@@ -1,6 +1,7 @@
 """Keep offline discovery complete and responsibility filters on the same test roots."""
 
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -82,3 +83,23 @@ class DiscoveryTests(unittest.TestCase):
             [],
             "move uncollected tests under a discovery root or name them in a recipe",
         )
+
+    def test_rf_scene_and_sequence_drop_positional_args_before_forwarding(self) -> None:
+        # `just` executes non-shebang lines in separate subshells, which breaks `shift`.
+        # Exercising `--help` through the real recipes catches argument leakage immediately.
+        for args in (
+            ("rf::scene", "flutter", "ios", "discovery", "--help"),
+            ("rf::sequence", "flutter", "ios", "--help"),
+        ):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ["just", *args],
+                    cwd=ROOT,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--fixture-backend", result.stdout)

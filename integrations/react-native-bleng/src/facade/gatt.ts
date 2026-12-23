@@ -424,8 +424,9 @@ class CentralSubscriptionFacade implements BlengSubscription {
       })
     }
     if (!this.isOwnerAvailable()) {
+      const terminal = this.buffered.find((item) => item.kind === 'ended')
       this.buffered = []
-      return { kind: 'ended', ended: { reason: 'ownerClosed' } }
+      return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed' } }
     }
     const ready = this.buffered.shift()
     if (ready !== undefined) {
@@ -442,11 +443,13 @@ class CentralSubscriptionFacade implements BlengSubscription {
           message: 'notification observation was detached',
         })
       }
+      const items = toSubscriptionBatch(batch)
       if (!this.isOwnerAvailable()) {
+        const terminal = items.find((item) => item.kind === 'ended')
         this.buffered = []
-        return { kind: 'ended', ended: { reason: 'ownerClosed' } }
+        return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed' } }
       }
-      this.buffered = toSubscriptionBatch(batch)
+      this.buffered = items
       return this.buffered.shift() as BlengSubscriptionEvent
     } catch (error) {
       if (error instanceof BlengOperationError) {

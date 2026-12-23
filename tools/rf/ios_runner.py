@@ -13,6 +13,7 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
+from tools.io import evidence_io
 from tools.io.capture import publish_new_json
 from tools.platform.ios.app_artifact import fingerprint
 from tools.platform.ios.candidate import IosCandidateOwner
@@ -20,7 +21,7 @@ from tools.platform.ios.device import canonical_physical_udid
 from tools.platform.ios.display import require_awake_display
 from tools.platform.ios.preflight import RN_HOST_SCHEME
 from tools.platform.ios.radio_lease import SCAN_OBSERVATION_SCOPE, IosRadioLease
-from tools.rf.evidence import IOS_SESSION_SCOPE
+from tools.rf.evidence import IOS_SESSION_SCOPE, MAX_JSON_BYTES
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -66,7 +67,7 @@ def _error(error: BaseException) -> str:
 
 
 def app_identity(app: Path) -> tuple[str, str]:
-    info = plistlib.loads((app / "Info.plist").read_bytes())
+    info = plistlib.loads(evidence_io.read_small(app / "Info.plist", MAX_JSON_BYTES))
     if type(info) is not dict:
         raise ValueError("App Info.plist is not a dictionary")
     bundle_id, executable = (
@@ -133,13 +134,19 @@ def _freeze_app(
     source: Path, destination: Path, expected: str, deadline: float
 ) -> None:
     _remaining(deadline)
+    if fingerprint(source, require_current=lambda: _remaining(deadline)) != expected:
+        raise RuntimeError("candidate App tree differs from the reviewed fingerprint")
+    _remaining(deadline)
     try:
         shutil.copytree(source, destination, symlinks=True)
     except (OSError, shutil.Error) as error:
         raise RuntimeError(
             f"candidate App tree could not be frozen: {error}"
         ) from error
-    if fingerprint(destination) != expected:
+    if (
+        fingerprint(destination, require_current=lambda: _remaining(deadline))
+        != expected
+    ):
         raise RuntimeError("frozen App tree differs from the reviewed fingerprint")
     _remaining(deadline)
 

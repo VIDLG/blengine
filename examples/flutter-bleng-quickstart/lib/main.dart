@@ -40,13 +40,61 @@ class QuickstartHomePage extends StatefulWidget {
 class _QuickstartHomePageState extends State<QuickstartHomePage> {
   BlengCentral? _central;
   BlengScan? _scan;
+  BlengScan? _pendingScan;
+  Future<bool>? _pendingScanStart;
+  Future<void>? _scanTeardown;
   StreamSubscription<BlengScanEvent>? _scanSub;
+  int _scanGeneration = 0;
   bool _busy = false;
   bool _scanning = false;
   String _status = 'idle';
   String? _error;
   final Map<String, BlengScanAdvertisement> _seen =
       <String, BlengScanAdvertisement>{};
+
+  Future<void> _runScanTeardown(Future<void> Function() task) {
+    final previous = _scanTeardown;
+    final Future<void> next = previous == null
+        ? task()
+        : previous.catchError((_) {}).then((_) => task());
+    _scanTeardown = next;
+    unawaited(
+      next.whenComplete(() {
+        if (identical(_scanTeardown, next)) {
+          _scanTeardown = null;
+          if (mounted) setState(() {});
+        }
+      }),
+    );
+    return next;
+  }
+
+  Future<void> _stopStartedScan(BlengScan scan) async {
+    try {
+      await scan.beginStop().wait(const Duration(seconds: 5));
+    } catch (_) {
+      // Best-effort stop during UI toggle/close/recovery.
+    }
+    scan.detach();
+  }
+
+  Future<void> _retireFailedScanStart(BlengScan scan) async {
+    try {
+      await scan.cancelStart();
+    } catch (_) {}
+    var started = scan.isScanning;
+    if (!started) {
+      try {
+        await scan.waitUntilStarted(const Duration(seconds: 1));
+        started = true;
+      } catch (_) {}
+    }
+    if (started) {
+      await _stopStartedScan(scan);
+    } else {
+      scan.detach();
+    }
+  }
 
   Future<void> _startSession() async {
     if (_busy || _central != null) return;
@@ -58,12 +106,19 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
     try {
       final central = await widget.createCentral();
       if (!mounted) {
-        await central.close();
+        await central.close().catchError((_) {});
         return;
       }
       setState(() {
         _central = central;
         _status = 'started (${central.adapter.state.name})';
+      });
+    } on BlengStartupCleanupException catch (error) {
+      await error.close().catchError((_) {});
+      if (!mounted) return;
+      setState(() {
+        _status = 'failed';
+        _error = error.failure.toString();
       });
     } on BlengOperationException catch (error) {
       if (!mounted) return;
@@ -88,77 +143,187 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
 
   Future<void> _toggleScan() async {
     final central = _central;
-    if (central == null) return;
+    if (_busy || _scanTeardown != null || central == null) return;
     if (_scanning) {
       await _stopScan();
       return;
     }
+    final generation = ++_scanGeneration;
     setState(() {
       _seen.clear();
       _error = null;
       _scanning = true;
       _status = 'scanning';
     });
+    final BlengScan scan;
     try {
-      final scan = central.beginScan();
-      _scan = scan;
-      await scan.waitUntilStarted(const Duration(seconds: 5));
-      _scanSub = scan
-          .events(pollTimeout: const Duration(seconds: 2))
-          .listen(
-            (event) {
-              if (!mounted || !identical(_scan, scan)) return;
-              switch (event) {
-                case BlengScanAdvertisement():
-                  setState(() {
-                    _seen[event.peripheral.key] = event;
-                  });
-                case BlengScanEnded(:final end):
-                  setState(() {
-                    _scanning = false;
-                    _status = 'scan ended (${end.reason.name})';
-                  });
-              }
-            },
-            onError: (Object error) {
-              if (!mounted || !identical(_scan, scan)) return;
-              setState(() {
-                _scanning = false;
-                _error = error is BlengOperationException
-                    ? error.failure.toString()
-                    : error.toString();
-                _status = 'scan error';
-              });
-            },
-          );
+      scan = central.beginScan();
     } on BlengOperationException catch (error) {
-      if (!mounted) return;
+      if (!mounted || _scanGeneration != generation) return;
       setState(() {
         _scanning = false;
         _error = error.failure.toString();
         _status = 'scan failed';
       });
+      return;
+    } catch (error) {
+      if (!mounted || _scanGeneration != generation) return;
+      setState(() {
+        _scanning = false;
+        _error = error.toString();
+        _status = 'scan failed';
+      });
+      return;
     }
+
+    Object? startError;
+    // Share one `waitUntilStarted` Future so `_stopScan()` never collides on Rust's
+    // single-consumer `ResultSlot`.
+    final startFuture = scan
+        .waitUntilStarted(const Duration(seconds: 5))
+        .then(
+          (_) => true,
+          onError: (Object error) {
+            startError = error;
+            return false;
+          },
+        );
+    _pendingScan = scan;
+    _pendingScanStart = startFuture;
+
+    final started = await startFuture;
+    final stillOwned = identical(_pendingScan, scan);
+    if (stillOwned) {
+      _pendingScan = null;
+      _pendingScanStart = null;
+    }
+    if (!stillOwned) {
+      // `_stopScan()` or `dispose()` already took ownership of retiring `scan`.
+      return;
+    }
+    if (!started) {
+      await _runScanTeardown(() => _retireFailedScanStart(scan));
+      if (!mounted || _scanGeneration != generation) return;
+      setState(() {
+        _scanning = false;
+        _error = startError is BlengOperationException
+            ? (startError as BlengOperationException).failure.toString()
+            : startError.toString();
+        _status = 'scan failed';
+      });
+      return;
+    }
+    if (!mounted ||
+        _scanGeneration != generation ||
+        !identical(_central, central)) {
+      await _runScanTeardown(() => _stopStartedScan(scan));
+      return;
+    }
+
+    _scan = scan;
+    _scanSub = scan
+        .events(pollTimeout: const Duration(seconds: 2))
+        .listen(
+          (event) {
+            if (!mounted || !identical(_scan, scan)) return;
+            switch (event) {
+              case BlengScanAdvertisement():
+                setState(() {
+                  _seen[event.peripheral.key] = event;
+                });
+              case BlengScanEnded(:final end):
+                _scan = null;
+                _scanSub = null;
+                if (end.reason == BlengEndReason.overflowed) {
+                  unawaited(_runScanTeardown(() => _stopStartedScan(scan)));
+                } else {
+                  scan.detach();
+                }
+                setState(() {
+                  _scanning = false;
+                  _status = 'scan ended (${end.reason.name})';
+                });
+            }
+          },
+          onError: (Object error) {
+            if (!mounted || !identical(_scan, scan)) return;
+            _scan = null;
+            _scanSub = null;
+            unawaited(_runScanTeardown(() => _stopStartedScan(scan)));
+            setState(() {
+              _scanning = false;
+              _error = error is BlengOperationException
+                  ? error.failure.toString()
+                  : error.toString();
+              _status = 'scan error';
+            });
+          },
+        );
   }
 
-  Future<void> _stopScan() async {
+  Future<void> _stopScan({bool updateStatus = true}) async {
+    final stopGeneration = ++_scanGeneration;
+    final pending = _pendingScan;
+    final pendingStart = _pendingScanStart;
     final scan = _scan;
     final sub = _scanSub;
+    _pendingScan = null;
+    _pendingScanStart = null;
     _scan = null;
     _scanSub = null;
-    await sub?.cancel();
-    if (scan == null) return;
-    try {
-      await scan.beginStop().wait(const Duration(seconds: 5));
-    } on BlengOperationException {
-      // Best-effort stop during UI toggle/close.
+    if (pending == null && scan == null && sub == null) {
+      if (_scanTeardown != null) {
+        await _scanTeardown;
+      }
+      if (mounted &&
+          updateStatus &&
+          !_busy &&
+          _central != null &&
+          _scanGeneration == stopGeneration) {
+        setState(() {
+          _scanning = false;
+          _status = 'started (${_central!.adapter.state.name})';
+        });
+      } else if (mounted && _scanGeneration == stopGeneration) {
+        setState(() {
+          _scanning = false;
+        });
+      }
+      return;
     }
-    scan.detach();
-    if (!mounted) return;
-    setState(() {
-      _scanning = false;
-      _status = 'started (${_central?.adapter.state.name ?? "unknown"})';
+    await _runScanTeardown(() async {
+      await sub?.cancel();
+      if (pending != null) {
+        try {
+          await pending.cancelStart();
+        } catch (_) {}
+        final started = pendingStart != null
+            ? await pendingStart
+            : pending.isScanning;
+        if (started) {
+          await _stopStartedScan(pending);
+        } else {
+          await _retireFailedScanStart(pending);
+        }
+      }
+      if (scan != null) {
+        await _stopStartedScan(scan);
+      }
     });
+    if (mounted &&
+        updateStatus &&
+        !_busy &&
+        _central != null &&
+        _scanGeneration == stopGeneration) {
+      setState(() {
+        _scanning = false;
+        _status = 'started (${_central!.adapter.state.name})';
+      });
+    } else if (mounted && _scanGeneration == stopGeneration) {
+      setState(() {
+        _scanning = false;
+      });
+    }
   }
 
   Future<void> _closeSession() async {
@@ -167,9 +332,9 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
       _busy = true;
       _status = 'closing';
     });
+    final central = _central;
     try {
-      await _stopScan();
-      final central = _central;
+      await _stopScan(updateStatus: false);
       if (central == null) return;
       await central.close();
       if (!mounted) return;
@@ -181,6 +346,9 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
     } on BlengOperationException catch (error) {
       if (!mounted) return;
       setState(() {
+        if (central != null && central.isClosed) {
+          _central = null;
+        }
         _status = 'close failed';
         _error = error.failure.toString();
       });
@@ -195,11 +363,20 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
 
   @override
   void dispose() {
-    unawaited(_scanSub?.cancel());
-    _scan?.detach();
+    _scanGeneration++;
+    final pending = _pendingScan;
+    final scan = _scan;
+    final sub = _scanSub;
+    _pendingScan = null;
+    _pendingScanStart = null;
+    _scan = null;
+    _scanSub = null;
+    unawaited(sub?.cancel());
+    pending?.detach();
+    scan?.detach();
     final central = _central;
     if (central != null) {
-      unawaited(central.close());
+      unawaited(central.close().catchError((_) {}));
     }
     super.dispose();
   }
@@ -235,7 +412,9 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
                 ),
                 ElevatedButton(
                   key: const Key('quickstart-scan'),
-                  onPressed: !_busy && _central != null ? _toggleScan : null,
+                  onPressed: !_busy && _scanTeardown == null && _central != null
+                      ? _toggleScan
+                      : null,
                   child: Text(_scanning ? 'Stop Scan' : 'Start Scan'),
                 ),
                 OutlinedButton(

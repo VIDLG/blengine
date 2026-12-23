@@ -330,3 +330,38 @@ fn clear_restored_allows_manager_replacement_after_adoption() {
     state.clear_restored_identifier("restored-peer-2");
     assert!(state.can_replace_manager());
 }
+
+#[test]
+fn resetting_invalidates_restored_state_before_arming_manager_recovery() {
+    let mut state = loss_with_missing_terminal();
+    let restored_id = state.identities.allocate("unadopted-restored").unwrap();
+    state.pin_restored(PeripheralId { value: restored_id });
+    state.restored_scan = true;
+    // Before Resetting, unadopted restored state holds back manager replacement.
+    assert!(!state.can_replace_manager());
+
+    // Transitioning to Resetting invalidates all restored CBPeripherals and any restored scan
+    // before evaluating `can_replace_manager()`, so recovery arms and later PoweredOn queues it.
+    let mut events = Vec::new();
+    handle_adapter_state_change(
+        &mut state,
+        CBManagerState::PoweredOn,
+        CBManagerAuthorization::AllowedAlways,
+        &mut events,
+    );
+    handle_adapter_state_change(
+        &mut state,
+        CBManagerState::Resetting,
+        CBManagerAuthorization::AllowedAlways,
+        &mut events,
+    );
+    assert!(state.restored.is_empty());
+    assert!(!state.restored_scan);
+    assert!(state.can_replace_manager());
+    assert_eq!(state.recovery, Recovery::Lost);
+    assert!(state.queue_recovery(
+        CBManagerState::PoweredOn,
+        CBManagerAuthorization::AllowedAlways,
+    ));
+    assert_eq!(state.recovery, Recovery::Queued);
+}

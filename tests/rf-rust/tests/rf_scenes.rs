@@ -1474,6 +1474,13 @@ async fn hardware_apple_dynamic_advertising_and_gatt_mutation() {
         .scan_for(None, Some(&dynamic_name), Duration::from_secs(15))
         .await
         .expect("scan dynamically updated local name");
+    assert!(
+        adv.manufacturer_data
+            .iter()
+            .any(|entry| entry.company_id == 0x0059 && entry.payload == [0xca, 0xfe]),
+        "expected updated manufacturer_data (0x0059: cafe), got: {:?}",
+        adv.manufacturer_data
+    );
     let (conn_id, _handoff) = central.connect(adv.peripheral_id).await.expect("connect");
     let _board_conn = owner.wait_connected().expect("peer-connected");
 
@@ -1944,14 +1951,18 @@ async fn hardware_apple_watchdog_expiry_retires_held_read() {
     assert!(held_handle > 0);
 
     // Let the 5s AppleBackend I/O watchdog expire without resolving the fault.
+    // Explicitly assert backend Operation(Timeout), rejecting caller-side BlengError::Timeout.
     let read_err = read_op
         .wait(12_000)
         .await
         .expect_err("held read must fail on Apple watchdog expiry");
-    let err_text = format!("{read_err:?}");
     assert!(
-        err_text.contains("Timeout"),
-        "expected Timeout from Apple watchdog expiry, got: {err_text}"
+        matches!(
+            &read_err,
+            bleng::BlengError::Operation { error }
+                if error.category == bleng_core::BleErrorCategory::Timeout
+        ),
+        "expected backend Operation(Timeout) from Apple watchdog expiry, got: {read_err:?}"
     );
 
     // Watchdog expiry must retire the link fail-closed and invalidate the GATT session.
@@ -2373,7 +2384,8 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
         large_payload
     );
 
-    // 5. 16-packet WriteWithoutResponse burst exercising CoreBluetooth write capacity pacing.
+    // 5. 16-packet WriteWithoutResponse burst exercising CoreBluetooth write capacity pacing,
+    // plus a verified WriteWithoutResponse sentinel on read-write proving air-link delivery.
     let wnr_len = usize::from(max_wnr).min(64);
     for seq in 0u8..16 {
         let mut pkt = vec![seq; wnr_len];
@@ -2390,6 +2402,26 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
             .await
             .expect("write-without-response packet");
     }
+    let mut wnr_sentinel = vec![0x5Au8; wnr_len];
+    wnr_sentinel[0] = 0xA5;
+    wnr_sentinel[wnr_len - 1] = 0xFE;
+    live.central
+        .write(
+            live.conn_id,
+            live.db.gatt_session_id,
+            rw.id,
+            wnr_sentinel.clone(),
+            WriteType::WithoutResponse,
+        )
+        .await
+        .expect("write-without-response sentinel on read-write");
+    assert_eq!(
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
+            .await
+            .expect("read back write-without-response sentinel"),
+        wnr_sentinel
+    );
 
     // Confirm link remains completely healthy after high-speed burst.
     assert_eq!(

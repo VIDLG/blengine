@@ -9,7 +9,7 @@ use std::{
 use bleng_backend_in_memory::FakeBackend;
 use bleng_core::BleBackend;
 
-use super::{Central, CentralFfiError, CentralState};
+use super::{Central, CentralFfiError, CentralState, InFlightShutdown, InFlightStart};
 use crate::BlengFfiError;
 use bleng_core::ScanOptions;
 
@@ -28,7 +28,9 @@ fn blank_options() -> ScanOptions {
 fn close_view_distinguishes_busy_from_poison_without_caching_either() {
     let central = Central {
         owner_id: 1,
-        inner: Mutex::new(CentralState::Starting),
+        inner: Mutex::new(CentralState::Starting {
+            in_flight: Arc::new(Mutex::new(InFlightStart::default())),
+        }),
         close_view: Mutex::new(None),
     };
     let busy = runtime().block_on(central.shutdown_receipt());
@@ -54,7 +56,9 @@ fn close_view_distinguishes_busy_from_poison_without_caching_either() {
 fn close_view_reports_mutex_contention_without_waiting_for_its_holder() {
     let central = Arc::new(Central {
         owner_id: 2,
-        inner: Mutex::new(CentralState::Starting),
+        inner: Mutex::new(CentralState::Starting {
+            in_flight: Arc::new(Mutex::new(InFlightStart::default())),
+        }),
         close_view: Mutex::new(None),
     });
     let guard = central.inner.lock().unwrap();
@@ -77,7 +81,9 @@ fn close_view_reports_mutex_contention_without_waiting_for_its_holder() {
 fn submission_rejects_mutex_contention_without_waiting_for_its_holder() {
     let central = Arc::new(Central {
         owner_id: 3,
-        inner: Mutex::new(CentralState::Starting),
+        inner: Mutex::new(CentralState::Starting {
+            in_flight: Arc::new(Mutex::new(InFlightStart::default())),
+        }),
         close_view: Mutex::new(None),
     });
     let guard = central.inner.lock().unwrap();
@@ -375,7 +381,7 @@ fn track_startup(mut backend: StartupBackend) -> (Arc<Central>, mpsc::Receiver<(
 fn startup_rollback_only_schedules_unclaimed_backends_and_never_runs_a_queued_job_inline() {
     for claimed in [false, true] {
         let backend = Arc::new(StartupBackend::default());
-        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = tokio::sync::watch::channel(None);
         let mut candidate = super::AssemblyBackend {
             backend: backend.clone(),
             rollback: Mutex::new(Some(tx)),
@@ -395,7 +401,7 @@ fn startup_rollback_only_schedules_unclaimed_backends_and_never_runs_a_queued_jo
             job();
             assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
         }
-        assert_eq!(rx.try_recv().unwrap(), Ok(()));
+        assert_eq!(rx.borrow().clone().unwrap(), Ok(()));
     }
 }
 
@@ -412,7 +418,7 @@ fn startup_rollback_spawn_failure_disposes_once_even_after_cancellation() {
             callbacks,
             ..Default::default()
         });
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, rx) = tokio::sync::watch::channel(None);
         let mut candidate = super::AssemblyBackend {
             backend: backend.clone(),
             rollback: Mutex::new(Some(tx)),
@@ -421,8 +427,8 @@ fn startup_rollback_spawn_failure_disposes_once_even_after_cancellation() {
         candidate.rollback_with(|_| Err(std::io::ErrorKind::WouldBlock.into()));
         drop(candidate);
         assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
-        if let Some(mut receiver) = receiver {
-            let result = receiver.try_recv().expect("rollback result");
+        if let Some(receiver) = receiver {
+            let result = receiver.borrow().clone().expect("rollback result");
             if fail_dispose {
                 assert!(result.unwrap_err().contains("simulated cleanup failure"));
             } else if callbacks != 0 {
@@ -698,7 +704,7 @@ async fn startup_cancel_during_rollback_preserves_primary_and_rejects_concurrent
         () = async {
             // The actor can begin disposal before the init error reaches Central.
             backend.disposing.notified().await;
-            while matches!(*central.inner.lock().unwrap(), CentralState::Starting) {
+            while matches!(*central.inner.lock().unwrap(), CentralState::Starting { .. }) {
                 tokio::task::yield_now().await;
             }
         } => (),
@@ -724,7 +730,14 @@ async fn startup_cancel_during_rollback_preserves_primary_and_rejects_concurrent
 
 #[test]
 fn adopt_peripheral_rejects_starting_and_shutting_down_as_busy() {
-    for state in [CentralState::Starting, CentralState::ShuttingDown] {
+    for state in [
+        CentralState::Starting {
+            in_flight: Arc::new(Mutex::new(InFlightStart::default())),
+        },
+        CentralState::ShuttingDown {
+            in_flight: InFlightShutdown::dummy(),
+        },
+    ] {
         let central = Arc::new(Central {
             owner_id: 99,
             inner: Mutex::new(state),
@@ -785,4 +798,230 @@ async fn gatt_session_await_invalidated_completes_across_central_shutdown() {
         .await
         .expect("join")
         .expect("invalidation must resolve cleanly across owner shutdown");
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_cancelled_shutdown_disposal_barrier_before_returning() {
+    let (resume, paused) = mpsc::channel();
+    let backend = Arc::new(StartupBackend {
+        resume: Some(Mutex::new(paused)),
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let mut shutdown = Box::pin(central.shutdown());
+    assert!(
+        shutdown
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    backend.disposing.notified().await;
+    drop(shutdown);
+
+    // Follow-up shutdown() must wait until background disposal completes rather than racing
+    // ProcessLease on immediate owner recreation.
+    let mut waiter = tokio::spawn({
+        let central = Arc::clone(&central);
+        async move { central.shutdown().await }
+    });
+    tokio::select! {
+        res = &mut waiter => panic!("shutdown returned before disposal finished: {res:?}"),
+        () = tokio::time::sleep(Duration::from_millis(80)) => {}
+    }
+    resume.send(()).unwrap();
+    let err = waiter.await.expect("join").expect_err("interrupted close");
+    assert!(err.to_string().contains("unverified"), "{err}");
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn cancelled_start_before_gate_waits_for_unattached_rollback_disposal_barrier() {
+    let (resume, paused) = mpsc::channel();
+    let backend = Arc::new(StartupBackend {
+        resume: Some(Mutex::new(paused)),
+        ..Default::default()
+    });
+    let central = Central::from_backend(backend.clone());
+    let mut start = Box::pin(central.start_with(async move |_bleng, candidate| {
+        // Never call `assemble_backend` so `candidate` drops unattached on cancel.
+        let _keep = candidate;
+        std::future::pending().await
+    }));
+    assert!(
+        start
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    drop(start);
+    backend.disposing.notified().await;
+
+    let mut receipt_waiter = tokio::spawn({
+        let central = Arc::clone(&central);
+        async move { central.shutdown_receipt().await }
+    });
+    tokio::select! {
+        res = &mut receipt_waiter => panic!("shutdown_receipt returned before unattached rollback finished: {res:?}"),
+        () = tokio::time::sleep(Duration::from_millis(80)) => {}
+    }
+    resume.send(()).unwrap();
+    let receipt = receipt_waiter.await.expect("join");
+    assert!(receipt.owner_closed);
+    assert!(receipt.failure.is_some());
+    assert_eq!(backend.counts.disposals.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn force_retire_aborts_abandoned_starting_and_shutting_down_futures_without_busy_spin() {
+    use std::time::Instant;
+
+    // 1. Abandoned `start()` future still alive (never dropped!) in `CentralState::Starting`:
+    //    `retention::retire(token)` must force-retire it cleanly in < 2s without a 10s Busy spin.
+    let backend_start = Arc::new(StartupBackend::default());
+    let central_start = Central::from_backend(backend_start.clone());
+    let token_start = crate::retention::hold(central_start.owner_id());
+    assert!(token_start > 0);
+    let mut abandoned_start = Box::pin(central_start.start_with(async move |_bleng, candidate| {
+        // Hold `candidate` forever inside the abandoned foreign `RustFuture`.
+        let _leaked = candidate;
+        std::future::pending().await
+    }));
+    assert!(
+        abandoned_start
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    let started = Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || crate::retention::retire(token_start))
+        .await
+        .expect("join");
+    assert_eq!(outcome, crate::retention::RETIRED);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "abandoned Starting future took too long to force-retire: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(backend_start.counts.disposals.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        crate::retention::hold(central_start.owner_id()),
+        crate::retention::INVALID_HANDLE
+    );
+    // Dropping the leaked future afterwards must be a complete no-op (no double dispose).
+    drop(abandoned_start);
+    assert_eq!(backend_start.counts.disposals.load(Ordering::Relaxed), 1);
+
+    // 2. Abandoned `shutdown()` future still alive in `CentralState::ShuttingDown` AND
+    //    `hold()` rejected as soon as `ShuttingDown` starts.
+    let (resume, paused) = mpsc::channel();
+    let backend_stop = Arc::new(StartupBackend {
+        resume: Some(Mutex::new(paused)),
+        ..Default::default()
+    });
+    let central_stop = Central::from_backend(backend_stop.clone());
+    let token_stop = crate::retention::hold(central_stop.owner_id());
+    assert!(token_stop > 0);
+    let mut abandoned_shutdown = Box::pin(central_stop.shutdown());
+    assert!(
+        abandoned_shutdown
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    backend_stop.disposing.notified().await;
+    // C1-HIGH-3: once `ShuttingDown` begins, a fresh `hold(owner_id)` must be refused.
+    assert_eq!(
+        crate::retention::hold(central_stop.owner_id()),
+        crate::retention::INVALID_HANDLE
+    );
+
+    let retire_task = tokio::task::spawn_blocking(move || crate::retention::retire(token_stop));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    resume.send(()).unwrap();
+    let stop_outcome = tokio::time::timeout(Duration::from_secs(2), retire_task)
+        .await
+        .expect("force_retire must not stall on abandoned ShuttingDown future")
+        .expect("join");
+    assert_eq!(stop_outcome, crate::retention::RETIRED);
+    assert_eq!(backend_stop.counts.disposals.load(Ordering::Relaxed), 1);
+    drop(abandoned_shutdown);
+    assert_eq!(backend_stop.counts.disposals.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn force_retire_preserves_created_disposal_error_and_seals_on_timeout_drop() {
+    // 1. R2-A1: Failed unstarted disposal during an abandoned `shutdown()` must propagate its
+    //    `RetirementCleanup` error through `force_retire()` and stay sealed on `last_close()`.
+    let (resume, paused) = mpsc::channel();
+    let backend_err = Arc::new(StartupBackend {
+        fail_dispose: true,
+        resume: Some(Mutex::new(paused)),
+        ..Default::default()
+    });
+    let central_err = Central::from_backend(backend_err.clone());
+    let mut abandoned = Box::pin(central_err.shutdown());
+    assert!(
+        abandoned
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    backend_err.disposing.notified().await;
+
+    let retire_fut = tokio::spawn({
+        let central = Arc::clone(&central_err);
+        async move { central.force_retire().await }
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    resume.send(()).unwrap();
+    let forced = tokio::time::timeout(Duration::from_secs(2), retire_fut)
+        .await
+        .expect("force_retire joined failed Created disposal")
+        .expect("join");
+    assert!(
+        matches!(forced, Err(CentralFfiError::RetirementCleanup { .. })),
+        "force_retire must preserve Created disposal error, got {forced:?}"
+    );
+    let receipt = central_err.last_close().expect("sealed close view");
+    assert!(receipt.owner_closed && receipt.failure.is_some());
+    drop(abandoned);
+
+    // 2. R2-A2: Dropping `force_retire()` mid-await (e.g., on SHUTDOWN_BUDGET timeout) must run
+    //    `ForceRetireGuard` and seal `Closed` rather than leaving `Central` wedged in `ShuttingDown`.
+    let (resume_stuck, paused_stuck) = mpsc::channel();
+    let backend_stuck = Arc::new(StartupBackend {
+        resume: Some(Mutex::new(paused_stuck)),
+        ..Default::default()
+    });
+    let central_stuck = Central::from_backend(backend_stuck.clone());
+    let mut abandoned_shutdown = Box::pin(central_stuck.shutdown());
+    assert!(
+        abandoned_shutdown
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    backend_stuck.disposing.notified().await;
+
+    let mut stalled_force = Box::pin(central_stuck.force_retire());
+    assert!(
+        stalled_force
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    // Drop both futures while disposal is still paused: `ForceRetireGuard` must seal `Closed`
+    // with the disposal barrier attached, never leaving `Central` wedged in `ShuttingDown`.
+    drop(abandoned_shutdown);
+    drop(stalled_force);
+    assert!(
+        central_stuck.last_close().is_some(),
+        "dropping force_retire must seal Closed instead of wedging ShuttingDown"
+    );
+    resume_stuck.send(()).unwrap();
+    let receipt = tokio::time::timeout(Duration::from_secs(2), central_stuck.shutdown_receipt())
+        .await
+        .expect("shutdown_receipt must not wedge after dropped force_retire");
+    assert!(receipt.owner_closed);
+    assert_eq!(backend_stuck.counts.disposals.load(Ordering::Relaxed), 1);
 }

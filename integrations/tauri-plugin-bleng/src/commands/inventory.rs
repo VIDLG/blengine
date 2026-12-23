@@ -56,8 +56,7 @@ pub async fn begin_adopt_platform(
 #[tauri::command]
 pub async fn begin_companion_presence(state: State<'_, Arc<HostState>>) -> CommandResult<String> {
     state.ask_permission();
-    let generation = state.owner_generation();
-    let bleng = state.owner()?;
+    let (generation, bleng) = state.owner_with_generation()?;
     let lane = bleng
         .observe_companion_presence()
         .map_err(companion_presence_submission_failure)?;

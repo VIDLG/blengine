@@ -320,7 +320,11 @@ class AndroidCandidateOwner:
             output, record["returncode"] = result.stdout, result.returncode
         except BaseException as error:
             record["error"] = "".join(format_exception_only(error)).strip()
-            cause_output = getattr(error.__cause__, "stdout", "") or ""
+            cause_output = (
+                getattr(error, "stdout", None)
+                or getattr(error.__cause__, "stdout", "")
+                or ""
+            )
             output = (
                 cause_output.decode(errors="replace")
                 if isinstance(cause_output, bytes)
@@ -476,11 +480,37 @@ class AndroidCandidateOwner:
             )
 
     def _await_stopped(
-        self, deadline: float, launch: android_sdk.AndroidAppIdentity
+        self,
+        deadline: float,
+        launch: android_sdk.AndroidAppIdentity,
+        *,
+        allow_pid_replacement: bool = False,
     ) -> None:
         # am force-stop can return while ps still shows the dying task's
         # bracketed, 15-byte Linux comm. Only a clean inventory proves exit.
         until = min(deadline, time.monotonic() + _STOP_SETTLE_SECONDS)
+        if allow_pid_replacement:
+            while rows := self._app_processes(until, launch.uid, cleanup=True):
+                for _pid, uid, comm in rows:
+                    if uid != launch.uid or comm not in (
+                        launch.package,
+                        f"[{launch.package[-15:]}]",
+                    ):
+                        raise RuntimeError(
+                            "unexpected Android App/UID process after force-stop"
+                        )
+                boot = self._adb(
+                    "exit-boot",
+                    until,
+                    "shell",
+                    "cat",
+                    "/proc/sys/kernel/random/boot_id",
+                    cleanup=True,
+                )
+                if boot.removesuffix("\n") != launch.boot_id:
+                    raise RuntimeError("Android boot_id changed after force-stop")
+                time.sleep(min(_STOP_POLL_SECONDS, self._remaining(until)))
+            return
         path = f"/proc/{launch.pid}/stat"
         missing = f"cat: {path}: No such file or directory"
         gone = False
@@ -604,7 +634,9 @@ class AndroidCandidateOwner:
         publish()
         guard()
 
-    def install_and_launch(self) -> None:
+    def install_and_launch(
+        self, *, before_launch: Callable[[], None] | None = None
+    ) -> None:
         if self._started:
             raise RuntimeError("Android install/launch is one-shot")
         self._started = True
@@ -655,6 +687,10 @@ class AndroidCandidateOwner:
             raise RuntimeError("installed Android package UID is missing")
         self._require_installed_apk(self._deadline, detail=" before launch")
         self._require_absent(self._deadline, self._uid)
+        if before_launch is not None:
+            before_launch()
+            self._guard(self._deadline)
+            self._require_absent(self._deadline, self._uid)
         launched = self._adb(
             "launch",
             self._deadline,
@@ -834,7 +870,9 @@ class AndroidCandidateOwner:
                 "own process"
             )
         try:
+            require_owner()
             identity = self._read_identity(self._deadline)
+            require_owner()
             if identity != self._identity:
                 raise RuntimeError(
                     "Android process identity changed before driver binding"
@@ -850,37 +888,49 @@ class AndroidCandidateOwner:
         self._bound = True
 
         def require_current(*, deadline: float | None = None) -> None:
-            """Re-prove the installation this run owns, and poison the candidate if it moved.
-
-            A failed check is not a transient observation: an identity that changed under a
-            bound candidate means the process or package this run took is no longer provably
-            its own. Cleanup must then refuse rather than adopt whatever is there now, which
-            is why the failure is recorded here — a checker that only raised would let
-            finalization stop a stranger's process.
-            """
-            budget = (
-                self._deadline if deadline is None else min(deadline, self._deadline)
+            self.verify_bound_installation(
+                require_owner=require_owner, deadline=deadline
             )
-            try:
-                self._guard(budget)
-                # The process may have been replaced by this lane's own instrumented run,
-                # which executes inside the target package; the installation is what must be
-                # ours.
-                if self._user_and_uid(budget) != self._uid:
-                    raise RuntimeError("Android package UID changed during the scene")
-                self._require_installed_apk(budget, detail=" during the scene")
-            except Exception as error:
-                # The SDK preserves subprocess timeouts as AndroidSdkError causes. Budget
-                # expiry alone must still allow fresh, pinned cleanup checks.
-                timed_out = isinstance(error, TimeoutError) or (
-                    isinstance(error, android_sdk.AndroidSdkError)
-                    and isinstance(error.__cause__, subprocess.TimeoutExpired)
-                )
-                if not (timed_out and time.monotonic() >= budget):
-                    self._failure = error
-                raise
 
         return require_current
+
+    def verify_bound_installation(
+        self,
+        *,
+        require_owner: Callable[[], None],
+        deadline: float | None = None,
+    ) -> None:
+        """Re-prove the bound Android installation on the device, poisoning on drift.
+
+        A failed check is not a transient observation: an identity that changed under a
+        bound candidate means the process or package this run took is no longer provably
+        its own. Cleanup must then refuse rather than adopt whatever is there now, which
+        is why the failure is recorded here — a checker that only raised would let
+        finalization stop a stranger's process.
+        """
+        if not self._bound:
+            raise RuntimeError("managed Android candidate is not bound")
+        budget = self._deadline if deadline is None else min(deadline, self._deadline)
+        try:
+            require_owner()
+            self._guard(budget)
+            # The process may have been replaced by this lane's own instrumented run,
+            # which executes inside the target package; the installation is what must be
+            # ours.
+            if self._user_and_uid(budget) != self._uid:
+                raise RuntimeError("Android package UID changed during the scene")
+            self._require_installed_apk(budget, detail=" during the scene")
+            require_owner()
+        except Exception as error:
+            # The SDK preserves subprocess timeouts as AndroidSdkError causes. Budget
+            # expiry alone must still allow fresh, pinned cleanup checks.
+            timed_out = isinstance(error, TimeoutError) or (
+                isinstance(error, android_sdk.AndroidSdkError)
+                and isinstance(error.__cause__, subprocess.TimeoutExpired)
+            )
+            if not (timed_out and time.monotonic() >= budget):
+                self._failure = error
+            raise
 
     def finalize(
         self,
@@ -983,7 +1033,13 @@ class AndroidCandidateOwner:
                     cleanup=True,
                     hash_apk=False,
                 )
-                self._await_stopped(deadline, self._identity)
+                self._await_stopped(
+                    deadline,
+                    self._identity,
+                    allow_pid_replacement=(
+                        self._driver_runs_in_app_process and pinned_cleanup is None
+                    ),
+                )
             self._guard(deadline, cleanup=True)
             result["status"] = "passed"
         except BaseException as error:

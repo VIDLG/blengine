@@ -138,7 +138,7 @@ flowchart LR
 |---|---|---|
 | **capability** | `beginConnect`、`beginReadCharacteristic`、`beginBond` | `wait(ms)` 只能消费一次终态结果；遇到 `bleng.timeout` 可再次等待，也可在操作挂起时请求 `cancel()` |
 | **cursor（游标 / lane）** | `beginScan`、`beginSubscription`、`adapterNext`、`connectionEnd` | `nextEvent(ms)` / 拉取本身，同一时刻只允许一个 |
-| **保留型** | `connectionEnd`、`awaitGattInvalidated`、`bondNext` | 保留期内可重复等待读取同一结果 |
+| **保留型** | `connectionEnd`、`awaitGattInvalidated` | 保留期内可重复等待读取同一结果 |
 
 每个 `begin*()` 都是**提交**，resolve 为 `{ operation }`（或带有同一 `operation` 的 lane）。它
 从不等待，也从不表示 BLE 操作成功：
@@ -174,7 +174,7 @@ const value = await pending;
 **扫描**
 
 - `begin_scan` → `wait_scan_started`（确认的会话与 cursor）→ `scan_next` / `scan_next_batch`
-- `begin_scan_stop` —— 停止当前扫描；lane 的 `ended` 仍然是一次拉取
+- `begin_scan_stop` —— 停止当前扫描（同时暴露为 `scan.beginStop()` 与顶层 `beginStopScan(session?)`）；lane 的 `ended` 仍然是一次拉取
 - `detach_scan` —— 仅分离本地扫描观察 lane，不停止原生扫描
 
 **连接**
@@ -247,7 +247,7 @@ const stop = await bleng.watchEnd(connection, (end) => {
 });
 ```
 
-**扫描去重：同一设备多次上报广播如何处理。** 即使使用默认的 `allow_duplicates: false`，扫描 lane 仍可能
+**扫描去重：同一设备多次上报广播如何处理。** 即使使用默认的 `allowDuplicates: false`，扫描 lane 仍可能
 合法地为同一台设备投递多条 `"advertisement"`：Rust 后端会在单次扫描会话内合并完全相同、仅 RSSI 变化
 与字段子集的重复包（单会话上限 4,096 个对端），但会放行 `SCAN_RSP` 带来的增量字段（如 `name`、
 `serviceData`、`manufacturerData`）、动态信标载荷或新一轮扫描的结果。宿主列表请始终以
@@ -469,14 +469,15 @@ owner 关闭后仍可读取保留的失效记录，重新打开时会清空这�
 ```ts
 const bond = await bleng.beginBond(connection, "123456");   // pin 仅 Android，永不记录日志
 for (;;) {
-  const step = await bond.nextState(60_000);               // { state, ended }
-  if (step.ended) break;
+  const step = await bond.nextState(60_000);               // { kind: "state", state, ended } | { kind: "ended" }
+  if (step.kind === "ended" || step.ended) break;
 }
 const { state } = await bond.wait(60_000);                 // 'bonded'
 ```
 
-- `nextState` 只是观察；终止回执仍在 `wait` 上。lane 结束或失败是类型化失败
-  （`bond.ended` / `bond.failed`），调用方停止拉取。
+- `nextState` 只是观察；终止回执仍在 `wait` 上。正常结束返回 `{ kind: "ended" }`；异常结束会以类型化失败
+  （`delivery.start_failed`、`bond_progress.overflow`、`bond_progress.owner_retired` 或 `ble`）拒绝，
+  调用方停止拉取。
 - `beginRemoveBond` 报告平台的 `none` 状态。
 - Apple 没有发起配对的公开 API，因此两个方向在那里都会被拒绝。
 
@@ -608,6 +609,7 @@ export const isIdle = isBlengTimeout;
 
 - iOS：App 需要 `NSBluetoothAlwaysUsageDescription`；后台订阅需要
   `UIBackgroundModes: bluetooth-central`。
-- Android：`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`（API 31+），旧版本用位置权限；后台订阅需要
+- Android（`minSdk = 31`）：需要 `BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`（API 31+）；后台订阅需要
   `connectedDevice` 前台服务。
-- 本插件不显示任何权限 UI，也不申请任何权限：宿主 App 负责声明、申请与解释。
+- `checkPermissions()` 无弹窗读取当前系统运行时授权，`requestPermissions()` 按需拉起 Android
+  运行时权限弹窗；权限说明文案与清单声明由宿主 App 负责。

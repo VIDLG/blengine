@@ -118,7 +118,11 @@ def parse_background_payload(raw: str, *, default: float = 3.0) -> BackgroundReq
         return BackgroundRequest(seconds=default)
     if isinstance(payload, dict):
         raw_seconds = payload.get("seconds")
-        if isinstance(raw_seconds, (int, float)) and raw_seconds > 0:
+        if (
+            type(raw_seconds) in (int, float)
+            and math.isfinite(raw_seconds)
+            and raw_seconds > 0
+        ):
             seconds = float(raw_seconds)
         raw_after = payload.get("after_dwell")
         if isinstance(raw_after, list):

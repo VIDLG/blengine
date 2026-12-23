@@ -6,14 +6,9 @@ import "freeze.just"
 # `crates/bleng-ffi` is the sole Stable UniFFI image (strictly `bleng_core` + `bleng_ffi`).
 uniffi_manifest := "crates/bleng-ffi/Cargo.toml"
 generated_root := ".work/api-snapshot-generated"
-target_dir := env_var_or_default("CARGO_TARGET_DIR", ".work/cargo-target")
-uniffi_library := if os() == "windows" {
-    target_dir + "/debug/bleng_ffi.dll"
-} else if os() == "macos" {
-    target_dir + "/debug/libbleng_ffi.dylib"
-} else {
-    target_dir + "/debug/libbleng_ffi.so"
-}
+export CARGO_TARGET_DIR := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() + "/.work/cargo-target")
+target_dir := CARGO_TARGET_DIR
+uniffi_library := if os() == "windows" { target_dir + "/debug/bleng_ffi.dll" } else if os() == "macos" { target_dir + "/debug/libbleng_ffi.dylib" } else { target_dir + "/debug/libbleng_ffi.so" }
 
 [private]
 build:
@@ -22,12 +17,12 @@ build:
 [private]
 kotlin: build
     rm -rf {{ generated_root }}/kotlin
-    cargo run --quiet --locked --manifest-path {{ uniffi_manifest }} --features bindgen --bin uniffi-bindgen -- generate {{ uniffi_library }} --language kotlin --config uniffi.toml --out-dir {{ generated_root }}/kotlin --no-format
+    cargo run --quiet --locked --manifest-path {{ uniffi_manifest }} --features bindgen --bin uniffi-bindgen -- generate {{ quote(uniffi_library) }} --language kotlin --config uniffi.toml --out-dir {{ generated_root }}/kotlin --no-format
 
 [private]
 swift: build
     rm -rf {{ generated_root }}/swift
-    cargo run --quiet --locked --manifest-path {{ uniffi_manifest }} --features bindgen --bin uniffi-bindgen -- generate {{ uniffi_library }} --language swift --config uniffi.toml --out-dir {{ generated_root }}/swift --no-format
+    cargo run --quiet --locked --manifest-path {{ uniffi_manifest }} --features bindgen --bin uniffi-bindgen -- generate {{ quote(uniffi_library) }} --language swift --config uniffi.toml --out-dir {{ generated_root }}/swift --no-format
 
 # Generate Kotlin and Swift UniFFI bindings into `.work/api-snapshot-generated/`.
 generate: kotlin swift

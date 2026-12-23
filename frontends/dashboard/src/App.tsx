@@ -20,7 +20,7 @@ import {
   type GattCharacteristic,
   type GattService,
 } from "@/protocol";
-import { useDaemon, type ConnectionView, type Daemon, type DaemonState } from "@/useDaemon";
+import { ownGet, useDaemon, type ConnectionView, type Daemon, type DaemonState } from "@/useDaemon";
 import { isTauri } from "@/transport";
 import { SceneHarness } from "@/sceneHarness/SceneHarness";
 import { PRODUCT_NAME } from "./brand";
@@ -408,7 +408,7 @@ function ConnectionSection(props: {
   const { state, send, select } = props;
   const ids = Object.keys(state.connections);
   const active = state.activeConnection;
-  const view = active === null ? undefined : state.connections[active];
+  const view = active === null ? undefined : ownGet(state.connections, active);
 
   const pendingBanner =
     state.pending.length === 0 ? null : state.pending.map(({ requestId, peripheral }) => (
@@ -601,8 +601,8 @@ function CharacteristicView(props: {
   const [mode, setMode] = useState<"notification" | "indication">(
     properties.notifiable ? "notification" : "indication",
   );
-  const subscription = view.subscriptions[characteristic.id];
-  const value = view.values[`c${characteristic.id}`];
+  const subscription = ownGet(view.subscriptions, characteristic.id);
+  const value = ownGet(view.values, `c${characteristic.id}`);
   const hexBytes = hex ? parseHexBytes(text) : null;
   const writeValue = hex
     ? hexBytes === null
@@ -760,7 +760,7 @@ function DescriptorView(props: {
   const { descriptorId, uuid, characteristicId, characteristicUuid, view, session, send } = props;
   const connection = view.connection;
   const [text, setText] = useState("");
-  const value = view.values[`d${descriptorId}`];
+  const value = ownGet(view.values, `d${descriptorId}`);
 
   return (
     <HStack gap={2} wrap="wrap" align="center" data-testid="descriptor">

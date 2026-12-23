@@ -45,6 +45,11 @@ jobs:
           fi
           python3 -m tools.fixture_runtime
           python3 -m tools.abi.shared_js check
+          for tree in src/generated cpp/generated cpp/includes; do
+            (cd "integrations/react-native-bleng/${tree}" && sha256sum -c --status SHA256SUMS)
+          done
+          (cd integrations/flutter-bleng/lib/src/generated && sha256sum -c --status SHA256SUMS)
+          python3 integrations/flutter-bleng/scripts/generate-ios-ffi-anchor.py --check
           python3 -m unittest tools.tests.packaging.test_versions tools.tests.abi.test_api_parity -v
           echo "tag=${raw_tag}" >> "${GITHUB_OUTPUT}"
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
@@ -95,8 +100,8 @@ jobs:
           export ANDROID_HOME="${sdk}"
           export ANDROID_SDK_ROOT="${sdk}"
           pixi run -e android python -m tools.packaging.android_aar
-          pixi run python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist dist-android
-          pixi run python -m tools.packaging.dist verify dist-android
+          pixi run -e android python -m tools.packaging.dist maven --repo .work/staged/android-bleng-maven --dist dist-android
+          pixi run -e android python -m tools.packaging.dist verify dist-android
 
       - uses: actions/upload-artifact@v7
         with:

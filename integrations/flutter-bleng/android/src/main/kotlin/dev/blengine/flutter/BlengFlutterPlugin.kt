@@ -15,6 +15,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Thin lifecycle-only Android plugin for `flutter_bleng`.
@@ -30,8 +31,11 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
 
     private var channel: MethodChannel? = null
     private val detached = AtomicBoolean(false)
-    private val lifecycleLock = Any()
+    private val lifecycleLock = Object()
     private val retainedTokens = LinkedHashMap<Long, Long>()
+    private var activeIsolateSession: String? = null
+    private var activeRetirements = 0
+    private val pendingReadyResults = ArrayList<Result>()
 
     @Volatile
     private var platformUsable = true
@@ -53,24 +57,95 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null)
         channel = null
-        if (!detached.compareAndSet(false, true)) {
-            return
-        }
-        val tokens: List<Long> = synchronized(lifecycleLock) {
-            val all = retainedTokens.values.toList()
+        val (activeTokens, abandonedWaiters) = synchronized(lifecycleLock) {
+            if (!detached.compareAndSet(false, true)) {
+                return
+            }
+            activeIsolateSession = null
+            val drained = retainedTokens.values.filter { it > 0 }
             retainedTokens.clear()
-            all
+            val waiters = ArrayList(pendingReadyResults)
+            pendingReadyResults.clear()
+            activeRetirements += drained.size
+            Pair(drained, waiters)
         }
-        if (tokens.isEmpty()) {
+        if (abandonedWaiters.isNotEmpty()) {
+            mainHandler.post {
+                for (waiter in abandonedWaiters) {
+                    waiter.success(false)
+                }
+            }
+        }
+        if (activeTokens.isEmpty()) {
             Log.i(TAG, "retire skipped reason=detach detail=not-held")
-            return
+        } else {
+            for (token in activeTokens) {
+                submitTrackedRetire(token, "detach", null)
+            }
         }
-        for (token in tokens) {
-            if (token > 0) {
-                // Retire synchronously on engine teardown (matching RN's invalidate()) so an
-                // immediate successor FlutterEngine in the same process does not race the
-                // "one Android owner per process" guard.
-                retireToken(token, "detach")
+        awaitActiveRetirements(12_000L)
+    }
+
+    private fun awaitActiveRetirements(timeoutMillis: Long) {
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        synchronized(lifecycleLock) {
+            while (activeRetirements > 0) {
+                val remainingMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMillis <= 0L) {
+                    Log.w(TAG, "detach timed out waiting for $activeRetirements active retirements")
+                    break
+                }
+                try {
+                    lifecycleLock.wait(remainingMillis)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+        }
+    }
+
+    private fun submitTrackedRetire(token: Long, reason: String, onTokenDone: (() -> Unit)?) {
+        try {
+            retireExecutor.execute {
+                try {
+                    retireToken(token, reason)
+                } finally {
+                    onTokenDone?.invoke()
+                    finishTrackedRetire()
+                }
+            }
+        } catch (error: Throwable) {
+            try {
+                retireToken(token, reason)
+            } finally {
+                onTokenDone?.invoke()
+                finishTrackedRetire()
+            }
+            Log.e(TAG, "retire dispatch fallback ${error.javaClass.simpleName}", error)
+        }
+    }
+
+    private fun finishTrackedRetire() {
+        val waiters: List<Result> = synchronized(lifecycleLock) {
+            if (activeRetirements > 0) {
+                activeRetirements -= 1
+            }
+            if (activeRetirements == 0) {
+                lifecycleLock.notifyAll()
+                val drained = ArrayList(pendingReadyResults)
+                pendingReadyResults.clear()
+                drained
+            } else {
+                emptyList()
+            }
+        }
+        if (waiters.isNotEmpty()) {
+            mainHandler.post {
+                val ready = platformUsable && !detached.get()
+                for (waiter in waiters) {
+                    waiter.success(ready)
+                }
             }
         }
     }
@@ -78,11 +153,47 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
             "ensureReady" -> {
-                result.success(platformUsable && !detached.get())
+                val isolateSession = call.argument<String>("isolateSession")
+                var replyNow: Boolean? = null
+                var staleTokens: List<Long> = emptyList()
+                synchronized(lifecycleLock) {
+                    if (detached.get()) {
+                        replyNow = false
+                    } else {
+                        if (!isolateSession.isNullOrEmpty()) {
+                            val previous = activeIsolateSession
+                            activeIsolateSession = isolateSession
+                            if (previous != null && previous != isolateSession) {
+                                staleTokens = retainedTokens.values.filter { it > 0 }
+                                retainedTokens.clear()
+                            }
+                        }
+                        if (staleTokens.isNotEmpty()) {
+                            activeRetirements += staleTokens.size
+                            pendingReadyResults.add(result)
+                        } else if (activeRetirements > 0) {
+                            // Also wait for any explicit `retire()` or replacement still draining so a
+                            // restarted isolate never races the Android process lease.
+                            pendingReadyResults.add(result)
+                        } else {
+                            replyNow = platformUsable
+                        }
+                    }
+                }
+                if (replyNow != null) {
+                    result.success(replyNow)
+                } else if (staleTokens.isNotEmpty()) {
+                    // Hot Restart replaced the Dart isolate over the same FlutterEngine: retire
+                    // every token concurrently before returning.
+                    for (token in staleTokens) {
+                        submitTrackedRetire(token, "hot-restart", null)
+                    }
+                }
             }
             "hold" -> {
                 val ownerId = call.argument<String>("ownerId") ?: ""
-                result.success(hold(ownerId))
+                val isolateSession = call.argument<String>("isolateSession")
+                result.success(hold(ownerId, isolateSession))
             }
             "retire" -> {
                 val ownerId = call.argument<String>("ownerId") ?: ""
@@ -106,8 +217,8 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
         return if (raw == 0L) null else raw
     }
 
-    private fun hold(ownerId: String): Boolean {
-        if (!platformUsable || detached.get()) {
+    private fun hold(ownerId: String, isolateSession: String? = null): Boolean {
+        if (!platformUsable) {
             Log.w(TAG, "hold skipped reason=unavailable")
             return false
         }
@@ -116,35 +227,47 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
             Log.w(TAG, "hold rejected reason=invalid-owner-id ownerId=$ownerId")
             return false
         }
-        val token = CentralLifetime.hold(raw)
-        if (token <= 0) {
-            Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
-            return false
-        }
         var supersededToken: Long? = null
-        val retireImmediately = synchronized(lifecycleLock) {
+        val heldToken: Long = synchronized(lifecycleLock) {
+            val staleSession =
+                !isolateSession.isNullOrEmpty() &&
+                    activeIsolateSession != null &&
+                    activeIsolateSession != isolateSession
             if (detached.get()) {
-                true
-            } else {
-                supersededToken = retainedTokens.put(raw, token)
-                false
+                Log.w(TAG, "hold skipped reason=detach ownerId=$ownerId")
+                return false
             }
+            if (staleSession) {
+                Log.w(TAG, "hold skipped reason=stale-isolate ownerId=$ownerId")
+                return false
+            }
+            // Non-blocking O(1) Rust map lookup + Arc clone; never block the UI main thread on
+            // `retireToken(...)` in any rejection or supersede path.
+            val token = CentralLifetime.hold(raw)
+            if (token <= 0) {
+                Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
+                return false
+            }
+            if (!isolateSession.isNullOrEmpty() && activeIsolateSession == null) {
+                activeIsolateSession = isolateSession
+            }
+            val prev = retainedTokens.put(raw, token)
+            if (prev != null && prev > 0 && prev != token) {
+                supersededToken = prev
+                activeRetirements += 1
+            }
+            token
         }
-        if (supersededToken != null && supersededToken!! > 0 && supersededToken != token) {
-            retireToken(supersededToken!!, "replaced")
+        supersededToken?.let { prev ->
+            submitTrackedRetire(prev, "replaced", null)
         }
-        if (retireImmediately) {
-            Log.w(TAG, "hold retiring immediately reason=detached ownerId=$ownerId token=$token")
-            retireToken(token, "detach")
-            return false
-        }
-        Log.i(TAG, "hold ownerId=$ownerId token=$token")
+        Log.i(TAG, "hold ownerId=$ownerId token=$heldToken")
         return true
     }
 
     private fun retire(ownerId: String, onComplete: () -> Unit) {
-        val tokens: List<Long> = synchronized(lifecycleLock) {
-            if (ownerId.isEmpty()) {
+        val activeTokens: List<Long> = synchronized(lifecycleLock) {
+            val drained: List<Long> = if (ownerId.isEmpty()) {
                 val all = retainedTokens.values.toList()
                 retainedTokens.clear()
                 all
@@ -158,22 +281,23 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
                     if (token != null) listOf(token) else emptyList()
                 }
             }
+            val positive = drained.filter { it > 0 }
+            activeRetirements += positive.size
+            positive
         }
-        val activeTokens = tokens.filter { it > 0 }
         if (activeTokens.isEmpty()) {
             Log.i(TAG, "retire skipped reason=dart detail=not-held")
             onComplete()
             return
         }
-        // Run retirement off the main thread, then resolve the Dart Future once every token
-        // finishes retiring so `await lifecycle.retire(...)` is a true completion barrier.
-        retireExecutor.execute {
-            try {
-                for (token in activeTokens) {
-                    retireToken(token, "dart")
+        // Run every token concurrently off the main thread while tracking each in the unified
+        // `activeRetirements` barrier, resolving the Dart Future once this call's tokens finish.
+        val remaining = AtomicInteger(activeTokens.size)
+        for (token in activeTokens) {
+            submitTrackedRetire(token, "dart") {
+                if (remaining.decrementAndGet() == 0) {
+                    onComplete()
                 }
-            } finally {
-                onComplete()
             }
         }
     }

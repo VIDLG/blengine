@@ -9,7 +9,7 @@ ABI 未冻结。本文列出机械门禁、历史候选证据和人工复核项�
 |---|---|---|
 | `bleng_core` + `bleng_ffi` 已审公共 API 形状 | `pixi run just binding snapshot-check` | `verified 6 reviewed API snapshots` |
 | Android managed 场景（历史上 20 条，一次运行） | `formal-host-android-managed-sequence` | **20/20 通过**（2026-11-26，11.9 min，20 份 bundle 离线 `integrity=passed`、`cleanup_errors=[]`）；**2026-11-29 已按当前候选重跑 21/21**（含 `adopt`，12.3 min，21 份 bundle `cleanup_errors=[]`，`host_gate=pending`） |
-| iOS managed 场景（统一进程内 harness） | `pixi run just react-native formal-host-ios-managed-sequence`（`python -m tools.rf sequence --surface rn --platform ios`） | 历史 20/20（2026-11-26）后，2026-12-04 批处理 22/22 通过（1 143 s，见 [`2026-12-04-ios-rf-gate-passed.md`](../../testing/reports/2026-12/2026-12-04-ios-rf-gate-passed.md)）；冻结前须在同一最终候选重跑 |
+| iOS managed 场景（统一进程内 harness） | `pixi run just rf::sequence rn ios`（`python -m tools.rf sequence --surface rn --platform ios --fixture-backend native`） | 历史 20/20（2026-11-26）后，2026-12-04 批处理 22/22 通过（1 143 s，见 [`2026-12-04-ios-rf-gate-passed.md`](../../testing/reports/2026-12/2026-12-04-ios-rf-gate-passed.md)）；冻结前须在同一最终候选重跑 |
 | 两端预编译二进制与混淆守卫 | `ffi android-bleng-build`、`ffi apple-bleng-package`、`react-native formal-host-android-minify` | 2026-11-30 退役 Kotlin 后端；2026-12-04 删除 Swift backend 与 BleHub-only consumer；2026-12-06 随跨平台包形态收敛退役独立原生 Swift/Kotlin artifact consumer，保留双端预编译二进制构建/ELF 符号审计与 R8 dex seam 校验 |
 | Android native contract | `formal-host-android-native-test <device>` | 2026-11-26 通过；2026-12-03 该 Nitro 门禁随 Android Nitro 实现一起退役，改由 managed sequence 与 `ubrn` JSI 桥覆盖 |
 | Android native lane（7 次运行） | `formal-host-android-native-*` | **2026-11-26 全过**：`notification`（single/sequence/overflow）、`adapter-transition`（radio OFF→ON，`radio=restored`）、`permission-transition`（`death_reason=8`、`hold=held`）、`multi-link`（2 peers，1 轮与 2 轮）；同一 App/测试 APK（`a1fcb8ef…` / `0578d9b2…`），见 [`2026-11-26-android-native-lanes.md`](../../testing/reports/2026-11/2026-11-26-android-native-lanes.md)。这些 Nitro lane 已于 2026-12-03 随实现删除；保留的 Android 设备覆盖是 companion presence / engine reload 与 managed sequence（`ubrn` 路径） |
@@ -32,7 +32,7 @@ ABI 未冻结。本文列出机械门禁、历史候选证据和人工复核项�
 这些都是**现在改便宜、冻结后改贵**的语义决定，必须由 review 拍板，代码无法自证：
 
 1. **哪两个 component 是产品面。** 2026-12-05 四层架构大一统后，唯一 FFI 镜像严格导出两个 UniFFI component：`bleng_core` + `bleng_ffi`（原 `blehub` / `bleng-supervisor` 已合并或清理）。冻结前要确认没有任何 candidate 脚手架漏进默认产物。
-2. **错误 taxonomy。** `BackendError` / `OperationFailure` / `BlengFfiError`（历史评审名 `BleErrorCategory` / `BlengError`）由 `crates/bleng/src/failure.rs` 单表跨 RN 与 Tauri 投影；新增分类在冻结后是破坏性变更。
+2. **错误 taxonomy。** `BackendError` / `OperationFailure` / `BlengFfiError`（历史评审名 `BleErrorCategory` / `BlengError`）由 `crates/bleng/src/failure.rs` 单表跨 RN、Tauri 与 Flutter 投影；新增分类在冻结后是破坏性变更。
 3. **deadline 表示。** 显式 `timeout_ms: u32` 与绝对 monotonic 时间戳语义必须确认是长期表示。
 4. **取消语义。** `begin_*` 同步有界提交、独立 cancel、取消回执与「被动终止」的区分是文档承诺。
 5. **单 reader 事件面。** 观察/事件游标只有一个逻辑 reader；这是 API 形状，不是实现细节。
@@ -54,7 +54,7 @@ D8 明确开发阶段不承诺版本兼容性。生成清单包含 D7 的 JS 导
 |---|---|---|---|
 | 超时预算 | foreign 面 `timeout_ms: u32`，`validate_timeout` 是唯一转换与上界校验入口，内部一律毫秒预算 | 2026-12-05 ABI 收敛后由 `u32` 直接表达有界毫秒超时（无 JS BigInt 问题，无无效 NaN/负数浮点），经 `validate_timeout` 统一检验 | `tools/tests/abi/test_api_snapshots.py::test_every_exported_timeout_is_u32_and_validated` 扫描 FFI 源码，漏调 `validate_timeout` 即失败 |
 | 统一抛错与值返回（替代旧 Option-soup 双臂记录） | 所有可失败 FFI 操作直接返回 payload 或抛出 `BlengFfiError::Operation(OperationFailure)`；观察流用 tagged enum（`ForeignScanObservation`、`ForeignNotificationObservation`、`ForeignAdapterObservation` 等） | 2026-12-05 ABI 收敛移除旧 Nitro Option-soup 包装记录与 Swift/Kotlin Hybrid 桥，RN 侧统一为 `ubrn` JSI 桥直接调 `crates/bleng-ffi` C-ABI，避免手写双端解包分支 | 6 份 `api-snapshots/bleng-{core-,}{rust,kotlin,swift}.txt` + `tools/tests/abi/test_api_snapshots.py` + `just binding::api-parity` |
-| 失败投影单一真源 | 全部操作失败经 `crates/bleng/src/failure.rs` 单表投影至 `BlengFfiError::Operation` 与 Tauri 错误体（历史 `bleng-supervisor` / `SupervisorFfiError` 已于 2026-12-05 架构收敛中移除） | RN（`ubrn` JSI）与 Tauri 插件共享同一错误 taxonomy 与机器可读错误码，不各自维护映射表 | `crates/bleng` failure 投影测试 + `tools/tests/abi/test_api_parity.py` |
+| 失败投影单一真源 | 全部操作失败经 `crates/bleng/src/failure.rs` 单表投影至 `BlengFfiError::Operation` 与 Tauri 错误体（历史 `bleng-supervisor` / `SupervisorFfiError` 已于 2026-12-05 架构收敛中移除） | RN（`ubrn` JSI）、Flutter（`uniffi-dart`）与 Tauri 插件共享同一错误 taxonomy 与机器可读错误码，不各自维护映射表 | `crates/bleng` failure 投影测试 + `tools/tests/abi/test_api_parity.py` |
 | lane 拉取命名 | `next_state` / `next_observation` / `next_adapter_observation` / `await_end` | `next_adapter_observation` 与它返回的 `ForeignAdapterObservation` 同名同形；`await_end` 与 RN 的 `connection.awaitEnd` 逐字对齐，改名会动已评审 JS 面而收益低 | 6 份快照（`bleng-core` + `bleng` × Rust/Kotlin/Swift）+ `just binding::snapshot-check` |
 
 ## 3. 明确不属于冻结条件的项

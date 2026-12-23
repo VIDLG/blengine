@@ -56,6 +56,8 @@ REQUIRED_JNI_EXPORTS = {
     "Java_dev_blengine_bleng_rust_BlengSeam_nativeCompanionPresence",
     "Java_dev_blengine_bleng_rust_CentralLifetime_hold",
     "Java_dev_blengine_bleng_rust_CentralLifetime_retire",
+    # C-ABI Dart NativeFinalizer hook for Flutter Android isolate teardown / GC safety.
+    "bleng_central_finalize_owner",
 }
 
 
@@ -194,7 +196,7 @@ def audit_aar(
 
 def gradle(project: Path, *tasks: str) -> list[str]:
     return [
-        "gradle",
+        shutil.which("gradle") or "gradle",
         "-p",
         str(project),
         "--project-cache-dir",
@@ -261,7 +263,7 @@ def main() -> int:
             TARGET_ROOT
             / "release"
             / (
-                "libbleng_ffi.dll"
+                "bleng_ffi.dll"
                 if sys.platform == "win32"
                 else "libbleng_ffi.dylib"
                 if sys.platform == "darwin"

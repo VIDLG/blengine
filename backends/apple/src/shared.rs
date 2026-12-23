@@ -185,9 +185,11 @@ pub(crate) fn cancel_native_link(state: &State, connection_id: ConnectionId) {
     };
     unsafe {
         peripheral.as_ref().setDelegate(None);
-        manager
-            .as_ref()
-            .cancelPeripheralConnection(peripheral.as_ref());
+        if manager.as_ref().state() == objc2_core_bluetooth::CBManagerState::PoweredOn {
+            manager
+                .as_ref()
+                .cancelPeripheralConnection(peripheral.as_ref());
+        }
     }
 }
 

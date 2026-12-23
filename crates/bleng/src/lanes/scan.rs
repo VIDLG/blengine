@@ -207,6 +207,8 @@ pub struct ScanDelivery {
     start_command_id: CommandId,
     state: Mutex<DeliveryState>,
     changed: Notify,
+    start_failed_notify: Notify,
+    native_ended_tx: tokio::sync::watch::Sender<bool>,
     pulling: AtomicBool,
     start_failed: AtomicBool,
 }
@@ -243,9 +245,22 @@ impl ScanDelivery {
                 terminal: None,
             }),
             changed: Notify::new(),
+            start_failed_notify: Notify::new(),
+            native_ended_tx: tokio::sync::watch::channel(false).0,
             pulling: AtomicBool::new(false),
             start_failed: AtomicBool::new(false),
         }
+    }
+
+    fn signal_native_ended(&self) {
+        let _ = self.native_ended_tx.send_if_modified(|ended| {
+            if *ended {
+                false
+            } else {
+                *ended = true;
+                true
+            }
+        });
     }
 
     /// Lock-free signal from runtime failure paths that the start command failed.
@@ -253,6 +268,7 @@ impl ScanDelivery {
     pub(crate) fn mark_start_failed(&self) {
         self.start_failed.store(true, Ordering::Release);
         self.changed.notify_one();
+        self.start_failed_notify.notify_waiters();
     }
 
     fn lock(&self) -> MutexGuard<'_, DeliveryState> {
@@ -263,7 +279,10 @@ impl ScanDelivery {
             state
         });
         if self.start_failed.load(Ordering::Acquire) {
-            state.native_ended = true;
+            if matches!(state.route, Route::Pending(_)) {
+                state.native_ended = true;
+                self.signal_native_ended();
+            }
             if state.terminal.is_none() {
                 state.detached = true;
                 state.fail(ScanDeliveryError::StartFailed);
@@ -298,6 +317,9 @@ impl ScanDelivery {
                     Route::Bound(_) => {}
                 },
                 _ => {}
+            }
+            if state.native_ended {
+                self.signal_native_ended();
             }
             return;
         }
@@ -362,6 +384,9 @@ impl ScanDelivery {
                 }
             }
         }
+        if state.native_ended {
+            self.signal_native_ended();
+        }
         drop(state);
         self.changed.notify_one();
     }
@@ -370,6 +395,7 @@ impl ScanDelivery {
         let mut state = self.lock();
         state.native_ended = true;
         state.fail(ScanDeliveryError::Unavailable);
+        self.signal_native_ended();
         drop(state);
         self.changed.notify_one();
     }
@@ -378,6 +404,7 @@ impl ScanDelivery {
         let mut state = self.lock();
         state.native_ended = true;
         state.fail(ScanDeliveryError::OwnerRetired);
+        self.signal_native_ended();
         drop(state);
         self.changed.notify_one();
     }
@@ -413,6 +440,26 @@ impl ScanDelivery {
     /// Whether the underlying native scan has ended (even if local observation was detached first).
     pub fn is_native_ended(&self) -> bool {
         self.lock().native_ended
+    }
+
+    /// Waits until the underlying native scan ends (even if local observation overflowed or was
+    /// detached before the native `ScanStopped` terminal arrived).
+    pub async fn wait_native_ended(&self) {
+        let mut rx = self.native_ended_tx.subscribe();
+        loop {
+            // Use `start_failed_notify` rather than `self.changed` so we never steal a single-waiter
+            // `notify_one()` permit meant for `next_event()` / `next_events()`.
+            let failed = self.start_failed_notify.notified();
+            tokio::pin!(failed);
+            failed.as_mut().enable();
+            if self.is_native_ended() {
+                return;
+            }
+            tokio::select! {
+                _ = rx.wait_for(|ended| *ended) => {}
+                () = failed => {}
+            }
+        }
     }
 
     pub(crate) fn can_replace(&self) -> bool {

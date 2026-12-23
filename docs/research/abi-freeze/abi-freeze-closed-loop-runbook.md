@@ -59,7 +59,7 @@ step that was skipped is **not** a pass.
 - **Android**: the formal App device (OnePlus PHB110) reachable over `adb`; the SDK from the pixi
   env; the host APK/test APK built by the lane (`formal-host-android-build`).
 - **iPhone**: unlocked, display **bright** (a sleeping screen accepts every command and answers none;
-  `run_ios_scan` refuses a black screen — set Auto-Lock to Never); the signed App from
+  `open_ios_session` refuses a black screen via `require_awake_display` — set Auto-Lock to Never); the signed App from
   `formal-host-ios-device-build` / `formal-host-ios-device-test-build` (uses only signing material
   already on this Mac; the unified in-process file-IPC runner no longer requires an `.xctestrun` UI
   test bundle).
@@ -87,13 +87,16 @@ The cross-platform package scope in `PLAN.md` §1.6 retired standalone native Sw
 
 Device gates (real phone/DK; flags owned by each lane — see the lane docs):
 
-8. `pixi run just react-native formal-host-android-managed-sequence --fixture-backend native <native device/output + app/apk + DK/CLI/image/worker/binding pins>`
-9. `pixi run just react-native formal-host-ios-managed-sequence --fixture-backend native <native device/output + app + DK/CLI/image/worker/binding pins>`
+8. `pixi run just rf::sequence rn android <device/output + apk/app-id/activity + --native-cli/--manifest + --authorize-* flags>`
+9. `pixi run just rf::sequence rn ios <device/output + app/team/identity + --native-cli/--manifest + --authorize-* flags>`
 
-The closed loop uses the Rust `nrfix` fixture owner. Supply the native runner's required
-`--native`, `--frozen-host`, `--image`, `--worker`, `--binding`, `--snapshot`,
-`--dk-a-identity` and authorization flags in the placeholder above. `zephyr-v2` remains an
-explicit reference/replay backend and is not a production closed-loop step.
+The closed loop uses the Rust `nrfix` fixture owner (`just rf::sequence` injects
+`--fixture-backend native` automatically; `zephyr-v2` and `--reference-only` are retired). Supply
+the native runner's required `--device`, `--output`, `--authorize-install`,
+`--authorize-fixture-start`, `--native-cli PATH SHA256`, and `--manifest PATH SHA256` flags (plus
+iOS `--app`/`--app-tree-sha256`/`--team`/`--identity` or Android
+`--apk`/`--apk-sha256`/`--app-id`/`--activity`/`--authorize-bluetooth-permissions`) in the
+placeholder above.
 
 Optional Android device checks outside the core closed-loop sequence:
 `pixi run just react-native formal-host-android-companion-presence <serial>` and

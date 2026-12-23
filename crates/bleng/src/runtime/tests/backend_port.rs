@@ -17,14 +17,20 @@ fn port(control: usize, data: usize) -> (BackendPort, mpsc::UnboundedReceiver<In
     (port, inbox_rx)
 }
 
-fn notification() -> BleEvent {
+fn notification_for(connection: u64, subscription: u64) -> BleEvent {
     BleEvent::NotificationReceived {
-        connection_id: ConnectionId { value: 1 },
+        connection_id: ConnectionId { value: connection },
         gatt_session_id: GattSessionId { value: 2 },
-        subscription_id: SubscriptionId { value: 3 },
+        subscription_id: SubscriptionId {
+            value: subscription,
+        },
         characteristic_id: GattCharacteristicId { value: 4 },
         value: vec![0xaa],
     }
+}
+
+fn notification() -> BleEvent {
+    notification_for(1, 3)
 }
 
 fn advertisement() -> BleEvent {
@@ -55,10 +61,38 @@ fn exhausted_data_budget_drops_data_without_faulting_the_runtime() {
     assert!(port.on_event(notification()).is_ok());
     assert!(port.on_event(notification()).is_ok());
     assert!(port.on_event(advertisement()).is_ok());
+    assert!(port.on_event(advertisement()).is_ok());
     assert!(port.lifecycle.is_open());
     assert!(port.on_event(terminal(1)).is_ok());
     assert_eq!(port.dropped_notifications.load(Ordering::Relaxed), 1);
     assert_eq!(port.dropped_advertisements.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn noisy_scan_advertisements_cannot_starve_notification_subscription() {
+    let (port, _inbox) = port(4, 1);
+    // Exhaust advertisement ingress completely.
+    assert!(port.on_event(advertisement()).is_ok());
+    assert!(port.on_event(advertisement()).is_ok());
+    assert_eq!(port.dropped_advertisements.load(Ordering::Relaxed), 1);
+    // Unrelated notification subscription still has its own untouched budget.
+    assert!(port.on_event(notification()).is_ok());
+    assert_eq!(port.dropped_notifications.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn flooding_subscription_cannot_starve_sibling_subscription() {
+    let (port, mut inbox) = port(4, 1);
+    assert!(port.on_event(notification_for(1, 10)).is_ok());
+    assert!(port.on_event(notification_for(1, 10)).is_ok());
+    assert_eq!(port.dropped_notifications.load(Ordering::Relaxed), 1);
+    // Sibling subscription on another link is unaffected.
+    assert!(port.on_event(notification_for(2, 20)).is_ok());
+    assert_eq!(port.dropped_notifications.load(Ordering::Relaxed), 1);
+    // Draining permits releases the per-subscription semaphore cleanly.
+    while inbox.try_recv().is_ok() {}
+    assert!(port.on_event(notification_for(1, 10)).is_ok());
+    assert_eq!(port.dropped_notifications.load(Ordering::Relaxed), 1);
 }
 
 #[test]

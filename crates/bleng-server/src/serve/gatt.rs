@@ -114,7 +114,7 @@ impl SessionContext<'_> {
         frame: ServerFrame,
     ) -> Control {
         let Ok(permit) = self.tx.reserve().await else {
-            return Control::Close;
+            return Control::Abrupt;
         };
         let state = self.daemon.lock_state();
         let Some(link) = state

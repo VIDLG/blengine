@@ -639,12 +639,17 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
                         for p in driver.phases_for(scene)
                     ],
                     "peer_hold": {
+                        "seq": 1,
                         "operation": "read",
                         "role": "read-write",
                         "decision": "commit",
-                        "held": {"event": "fault-held"},
+                        "held": {"event": "fault-held", "seq": 1},
                         # JSON true == 1 in Python; must be rejected by strict int check!
-                        "terminal": {"event": "fault-completed", "outcome": True},
+                        "terminal": {
+                            "event": "fault-completed",
+                            "seq": 1,
+                            "outcome": True,
+                        },
                     },
                     "status": "passed",
                 }
@@ -656,9 +661,11 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             "protocol": "nrfix-gatt-v1",
             "scene": scene.name,
             "run_id": run_id,
+            "advertising_event": {"event": "advertising"},
             "closing_inspection": _idle_inspection(),
             "host_actions": [
                 {"action": "hold-arm"},
+                {"action": "hold-verify"},
                 {"action": "hold-release"},
             ],
         }

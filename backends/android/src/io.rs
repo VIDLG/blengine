@@ -491,7 +491,7 @@ pub(crate) fn cancel_queued(
             .is_some_and(|operation| operation.command_id() == target)
             || link
                 .pending_discovery
-                .is_some_and(|(command, _)| command == target)
+                .is_some_and(|pending| pending.command == target)
             || link.connect_command == Some(target)
             || is_disconnect
         {

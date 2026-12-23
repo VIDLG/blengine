@@ -22,7 +22,9 @@ pub(crate) use messages::{
     BeginSetConnectionPriority, BeginStop, BeginWrite, BeginWriteDescriptor, BondAction,
     OperationSpec,
 };
-pub(crate) use operation::{CompletionProbe, OperationControl, OperationHandoff, ResultSlot};
+pub(crate) use operation::{
+    ClaimedWait, CompletionProbe, OperationControl, OperationHandoff, ResultSlot,
+};
 pub(super) use owner::{RuntimeOwner, TaskFailure};
 pub(crate) use shared::{
     AttachStart, IdGenerator, OperationSubmission, StartFailureTarget, bond_survives_disconnect,

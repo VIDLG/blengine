@@ -54,6 +54,12 @@ void main() {
       DynamicLoadingBundled(),
       file: dylib.uri,
     );
+    await checkAsset(
+      OS.macOS,
+      {'BLENG_MACOS_DYLIB': '', 'BLENG_FFI_LIBRARY_PATH': dylib.path},
+      DynamicLoadingBundled(),
+      file: dylib.uri,
+    );
     await checkAsset(OS.macOS, {
       'BLENG_MACOS_SMOKE': '1',
       'BLENG_MACOS_DYLIB': dylib.path,

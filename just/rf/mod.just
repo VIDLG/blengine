@@ -8,20 +8,25 @@ rust:
 
 # Run the 21 live macOS CoreBluetooth + nRF52840 DK direct Rust RF scenes.
 [macos]
+[positional-arguments]
 rust-apple *args:
-    CARGO_TARGET_DIR=.work/cargo-target/rf-rust-apple cargo test -p bleng-rf-rust --features apple-backend -- --ignored --test-threads=1 --nocapture {{ args }}
+    CARGO_TARGET_DIR=.work/cargo-target/rf-rust-apple cargo test -p bleng-rf-rust --features apple-backend -- --ignored --test-threads=1 --nocapture "$@"
 
 # Run one managed mobile RF scene (`surface`: rn|flutter|tauri, `platform`: android|ios).
 [positional-arguments]
 scene surface platform name +args:
+    #!/usr/bin/env sh
+    set -eu
     shift 3
-    python -m tools.rf scene --surface {{ quote(surface) }} --platform {{ quote(platform) }} --fixture-backend native --scene {{ quote(name) }} "$@"
+    exec python -m tools.rf scene --surface {{ quote(surface) }} --platform {{ quote(platform) }} --fixture-backend native --scene {{ quote(name) }} "$@"
 
 # Run a batched managed mobile RF sequence (`surface`: rn|flutter|tauri, `platform`: android|ios).
 [positional-arguments]
 sequence surface platform *args:
+    #!/usr/bin/env sh
+    set -eu
     shift 2
-    python -m tools.rf sequence --surface {{ quote(surface) }} --platform {{ quote(platform) }} --fixture-backend native "$@"
+    exec python -m tools.rf sequence --surface {{ quote(surface) }} --platform {{ quote(platform) }} --fixture-backend native "$@"
 
 # Verify one sealed mobile RF scene or sequence evidence directory offline (fail-closed).
 verify attempt:
@@ -32,8 +37,9 @@ sniffer-ports:
     python -m tools.rf.sniffer ports
 
 # Capture BLE air traffic with the independent nRF52840 sniffer dongle.
+[positional-arguments]
 sniffer-capture *args:
-    python -m tools.rf.sniffer capture {{ args }}
+    python -m tools.rf.sniffer capture "$@"
 
 # Extract observed BLE advertising addresses and names from a Nordic PCAP via Scapy.
 sniffer-pcap-devices pcap:

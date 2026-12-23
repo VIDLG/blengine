@@ -252,6 +252,7 @@ enum Control {
     Continue,
     Quit,
     Close,
+    Abrupt,
 }
 
 enum Exit {
@@ -340,6 +341,47 @@ struct ActiveScan {
     owner: String,
     owner_lease_id: u64,
     owner_label: String,
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    stop_trigger: Arc<tokio::sync::Notify>,
+    done: tokio::sync::watch::Receiver<bool>,
+}
+
+impl ActiveScan {
+    fn new(
+        session: ScanSessionId,
+        owner: String,
+        owner_lease_id: u64,
+        owner_label: String,
+    ) -> (
+        Self,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<tokio::sync::Notify>,
+        tokio::sync::watch::Sender<bool>,
+    ) {
+        let stop_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_trigger = Arc::new(tokio::sync::Notify::new());
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        (
+            Self {
+                session,
+                owner,
+                owner_lease_id,
+                owner_label,
+                stop_requested: Arc::clone(&stop_requested),
+                stop_trigger: Arc::clone(&stop_trigger),
+                done: done_rx,
+            },
+            stop_requested,
+            stop_trigger,
+            done_tx,
+        )
+    }
+}
+
+#[derive(Default)]
+struct TrackedTasks {
+    closed: bool,
+    handles: Vec<tokio::task::AbortHandle>,
 }
 
 #[derive(Default)]
@@ -361,7 +403,7 @@ pub(crate) struct Daemon {
     session_permits: Arc<Semaphore>,
     shutdown: Arc<CloseFlag>,
     grace_changed: tokio::sync::Notify,
-    tasks: StdMutex<Vec<tokio::task::AbortHandle>>,
+    tasks: StdMutex<TrackedTasks>,
 }
 
 impl Daemon {
@@ -406,13 +448,18 @@ impl Daemon {
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        let handle = runtime.spawn(future);
         let mut tasks = self
             .tasks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        tasks.retain(|existing| !existing.is_finished());
-        tasks.push(handle.abort_handle());
+        if tasks.closed || self.is_shutting_down() {
+            drop(tasks);
+            drop(future);
+            return;
+        }
+        let handle = runtime.spawn(future);
+        tasks.handles.retain(|existing| !existing.is_finished());
+        tasks.handles.push(handle.abort_handle());
     }
 
     /// A wait timeout releases the result claim. Only a terminal or owner retirement
@@ -488,6 +535,9 @@ impl Daemon {
                 let Some(mut rx) = self.rx.take() else {
                     return;
                 };
+                if self.daemon.is_shutting_down() {
+                    return;
+                }
                 // Linearize with the waiter task's `result_tx.send(...)`:
                 // - If `send` ran before `close`, `try_recv()` recovers `Ok(resource)` right here.
                 // - If `close` ran before `send`, `send` returns `Err(Ok(resource))` to the waiter.
@@ -559,7 +609,8 @@ impl Daemon {
                 .tasks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            std::mem::take(&mut *tasks)
+            tasks.closed = true;
+            std::mem::take(&mut tasks.handles)
         };
         for handle in handles {
             handle.abort();
@@ -606,7 +657,7 @@ impl Daemon {
             session_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_SESSIONS)),
             shutdown: Arc::new(CloseFlag::new()),
             grace_changed: tokio::sync::Notify::new(),
-            tasks: StdMutex::new(Vec::new()),
+            tasks: StdMutex::new(TrackedTasks::default()),
         });
         daemon.log(
             "daemon.start",
@@ -1082,6 +1133,47 @@ pub async fn serve_config_with_ready(
 
 /// [`serve_config_with_ready`] with an explicit graceful-shutdown future (e.g. `SIGINT`/`SIGTERM`).
 ///
+struct DaemonDropGuard(Option<Arc<Daemon>>);
+
+impl DaemonDropGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for DaemonDropGuard {
+    fn drop(&mut self) {
+        if let Some(daemon) = self.0.take() {
+            daemon.begin_shutdown();
+            daemon.abort_tracked_tasks();
+        }
+    }
+}
+
+struct AbortTaskOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+
+impl<T> AbortTaskOnDrop<T> {
+    fn new(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn abort(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+
+    fn handle_mut(&mut self) -> &mut tokio::task::JoinHandle<T> {
+        self.0.as_mut().expect("carrier task still active")
+    }
+}
+
+impl<T> Drop for AbortTaskOnDrop<T> {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
 /// When `shutdown` resolves, listeners stop accepting, active sessions are signalled to close,
 /// the host shuts down cleanly, and any Unix socket bound by this process is unlinked.
 #[cfg(unix)]
@@ -1101,6 +1193,7 @@ where
         return Err(ServeError::Socket("no carrier enabled".to_owned()));
     }
     let daemon = Daemon::new(source, options).await?;
+    let mut daemon_guard = DaemonDropGuard(Some(Arc::clone(&daemon)));
     let mut announcement = ServeAnnouncement::default();
 
     let mut _uds_guard = None;
@@ -1108,40 +1201,45 @@ where
     if let Some(path) = socket {
         let listener = match bind(path).await {
             Ok(listener) => listener,
-            Err(error) => return daemon.finish_serving(Err(error)).await,
+            Err(error) => {
+                daemon_guard.disarm();
+                return daemon.finish_serving(Err(error)).await;
+            }
         };
         _uds_guard = Some(SocketCleanup(path.to_path_buf()));
         announcement.uds = Some(path.to_path_buf());
         let daemon = Arc::clone(&daemon);
-        uds = Some(tokio::spawn(accept_uds(daemon, listener)));
+        uds = Some(AbortTaskOnDrop::new(tokio::spawn(accept_uds(
+            daemon, listener,
+        ))));
     }
 
+    let mut _token_guard = None;
     let mut web = None;
     if let Some(http) = http {
         let (listener, endpoint) = match crate::http::bind(http.addr).await {
             Ok(bound) => bound,
             Err(error) => {
-                if let Some(handle) = uds {
-                    handle.abort();
-                }
+                drop(uds);
+                daemon_guard.disarm();
                 return daemon.finish_serving(Err(error)).await;
             }
         };
-        if let Some(file) = &http.token_file
-            && let Err(error) = crate::http::write_token(file, &endpoint.token)
-        {
-            if let Some(handle) = uds {
-                handle.abort();
+        if let Some(file) = &http.token_file {
+            if let Err(error) = crate::http::write_token(file, &endpoint.token) {
+                drop(uds);
+                daemon_guard.disarm();
+                return daemon.finish_serving(Err(error)).await;
             }
-            return daemon.finish_serving(Err(error)).await;
+            _token_guard = Some(SocketCleanup(file.clone()));
         }
         announcement.token_file = http.token_file;
         announcement.http_origin = Some(endpoint.origin());
         announcement.http_open_url = Some(endpoint.open_url());
         let daemon = Arc::clone(&daemon);
-        web = Some(tokio::spawn(crate::http::serve(
+        web = Some(AbortTaskOnDrop::new(tokio::spawn(crate::http::serve(
             daemon, listener, endpoint, dashboard,
-        )));
+        ))));
     }
 
     on_ready(announcement);
@@ -1150,7 +1248,7 @@ where
     let result = match (uds, web) {
         (Some(mut uds), None) => {
             tokio::select! {
-                result = &mut uds => unwrap_carrier(result),
+                result = uds.handle_mut() => unwrap_carrier(result),
                 () = &mut shutdown => {
                     daemon.begin_shutdown();
                     uds.abort();
@@ -1160,7 +1258,7 @@ where
         }
         (None, Some(mut web)) => {
             tokio::select! {
-                result = &mut web => unwrap_carrier(result),
+                result = web.handle_mut() => unwrap_carrier(result),
                 () = &mut shutdown => {
                     daemon.begin_shutdown();
                     web.abort();
@@ -1170,11 +1268,11 @@ where
         }
         (Some(mut uds), Some(mut web)) => {
             tokio::select! {
-                result = &mut uds => {
+                result = uds.handle_mut() => {
                     web.abort();
                     unwrap_carrier(result)
                 }
-                result = &mut web => {
+                result = web.handle_mut() => {
                     uds.abort();
                     unwrap_carrier(result)
                 }
@@ -1188,6 +1286,7 @@ where
         }
         (None, None) => unreachable!("a carrier is required"),
     };
+    daemon_guard.disarm();
     daemon.finish_serving(result).await
 }
 
@@ -1241,8 +1340,10 @@ async fn accept_uds(daemon: Arc<Daemon>, listener: UnixListener) -> Result<(), S
 /// stays the responsible process for TCC, unlike a helper library in the editor.
 pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(), ServeError> {
     let daemon = Daemon::new(source, options).await?;
+    let mut daemon_guard = DaemonDropGuard(Some(Arc::clone(&daemon)));
     let stream = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
     let result = Arc::clone(&daemon).serve_stream(stream).await;
+    daemon_guard.disarm();
     daemon.finish_serving(result).await
 }
 
@@ -1261,9 +1362,13 @@ pub async fn serve_once_with_options(
     options: ServeOptions,
 ) -> Result<(), ServeError> {
     let daemon = Daemon::new(source, options).await?;
+    let mut daemon_guard = DaemonDropGuard(Some(Arc::clone(&daemon)));
     let listener = match bind(socket).await {
         Ok(listener) => listener,
-        Err(error) => return daemon.finish_serving(Err(error)).await,
+        Err(error) => {
+            daemon_guard.disarm();
+            return daemon.finish_serving(Err(error)).await;
+        }
     };
     let _uds_guard = SocketCleanup(socket.to_path_buf());
     tracing::info!(
@@ -1275,6 +1380,7 @@ pub async fn serve_once_with_options(
         Ok((stream, _)) => Arc::clone(&daemon).handle(stream).await,
         Err(error) => Err(error.into()),
     };
+    daemon_guard.disarm();
     daemon.finish_serving(result).await
 }
 

@@ -51,7 +51,7 @@ fmt:
 
     ruff check --fix tools tests/peripherals/nrf52840
     ruff format tools tests/peripherals/nrf52840
-    just --fmt
+    sh -eu -c 'just --fmt; for f in $(find just -name "*.just" | sort); do just -f "$f" --fmt; done'
 
 # Type-check the root Rust workspace.
 check:
@@ -59,7 +59,7 @@ check:
 
 # Run formatting, Clippy (`-D warnings`), Ruff, profile, layering, and naming checks.
 lint:
-    just --fmt --check
+    sh -eu -c 'just --fmt --check; for f in $(find just -name "*.just" | sort); do just -f "$f" --fmt --check; done'
     cargo fmt --all -- --check
     cargo fmt --manifest-path integrations/tauri-plugin-bleng/Cargo.toml -- --check
     cargo fmt --manifest-path examples/tauri-quickstart/Cargo.toml -- --check
@@ -93,8 +93,9 @@ pages-build:
     python -m tools.pages_site --out .work/pages-site
 
 # Report shipped source size per package and per file, excluding tests.
+[positional-arguments]
 loc *args:
-    python -m tools.loc {{ args }}
+    python -m tools.loc "$@"
 
 # Install local Git pre-commit and pre-push hooks via lefthook.
 hooks-install:

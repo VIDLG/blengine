@@ -39,7 +39,7 @@ sequenceDiagram
         UI-->>App: 读取 42 字段 run-status 与 action-ledger
     end
     App-->>Host: 原子落盘 bleng-scene-receipt.json
-    Host->>Host: 归还双端租约 + 封存 result.json 与 manifest.json
+    Host->>Host: 归还双端租约 + 封存 bundle.json 与 session.json
 ```
 
 ### 置顶机器区域（Pinned Region）与滚动内容区分离设计
@@ -74,7 +74,7 @@ flowchart TD
 | | `background` | App 切入后台窗口期期间保持连接与订阅存活，切回前台后完整观测到后台期间发包 |
 | **GATT 与链路事实** | `io` | 特征读取 → 有响应写 → 回读校验 → 无响应写 → 回读校验 → 已连接 RSSI 读取 |
 | | `descriptor-io` | 围绕通知生命周期多次读写对端 CCCD/CUD 描述符（依赖 `descriptorReadTotal` 单调计数证伪旧缓存） |
-| | `link-facts` | MTU 查询/协商、连接优先级调整与 GATT 缓存刷新（真实执行或如实返回平台 `not_supported`） |
+| | `link-facts` | MTU 与连接 PHY（LE 2M）查询/请求、连接优先级调整与 GATT 缓存刷新（真实执行或如实返回平台 `not_supported`） |
 | | `disconnect` | 本端主动断开归因（`linkEnd=operator`）、订阅随链路自动退役及需连接控件立即撤回 |
 | **设备清点与常驻建链** | `inventory-adopt` | 查询 `connected`/`bonded`/`companion` 清单，凭 Key 与平台身份（UUID/MAC）无扫描认领句柄并直接重连 |
 | | `auto-connect` | 外设撤回广播期间挂起常驻连接请求，外设恢复广播后自动完成建链 |
@@ -86,4 +86,4 @@ flowchart TD
 | | `ccc-disable-reject` | 外设固件拒绝 CCCD 关闭写入（保留诚实状态且不崩溃），重试后正常关闭 |
 | **多轮被动断链恢复** | `recovery` / `recovery-ten` | 在**同一个 `Central` Owner** 上连续循环 3 轮 / 10 轮：扫描 → 连接 → 发现 → 读取 → **对端主动断链**（第 0 轮额外验证被动断链安静窗口 `linkEnd=unrequested`） |
 
-> 此外，涉及系统级配对弹窗人工点击确认的 `CreateBond` / `RemoveBond` 闭环独立为交互式命令 `python -m tools.rf manual-bonding --surface {rn,flutter} --platform {android,ios}`（Android 验证配对→已配对清点→解绑全闭环，iOS 验证 `not_supported` 拒绝）。
+> 任意单个封存场景（`bundle.json`）或整批序列（`session.json`）均可使用 `pixi run just rf::verify <dir>` 离线核验；独立的双链路（`pair`、`overlap`）与 Android 权限撤销（`permission`）探针通过 `python -m tools.rf probe` 单独执行。

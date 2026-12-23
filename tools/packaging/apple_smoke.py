@@ -12,11 +12,14 @@ from tools.packaging import dist
 
 def smoke(root: Path) -> None:
     source = root / "bleng-apple" / dist._default_version()
+    if source.is_symlink():
+        raise dist.PackageError(f"refusing symlinked package directory: {source}")
+    dist.verify_package(source)
     with tempfile.TemporaryDirectory(prefix="bleng-apple-smoke-") as tmp:
         scratch = Path(tmp).resolve()
         if scratch.is_relative_to(dist.PROJECT_ROOT):
             raise dist.PackageError("set TMPDIR outside the checkout for apple-smoke")
-        packed = shutil.copytree(source, scratch / "artifact")
+        packed = shutil.copytree(source, scratch / "artifact", symlinks=True)
         manifest = dist.verify_package(packed)
         if manifest["kind"] != "swiftpm" or manifest["package"]["name"] != "BlengFfi":
             raise dist.PackageError(

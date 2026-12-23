@@ -1755,3 +1755,113 @@ fn assembly_and_cleanup_errors_preserve_canonical_errors() {
         }
     ));
 }
+
+#[test]
+fn aborted_wait_after_completion_preserves_ready_resource_for_next_wait() {
+    use bleng_core::{EventIngressStatus, ScanOptions, ScanSessionId, StartScanCommand};
+    use std::{
+        future::Future,
+        task::{Context, Poll, Wake, Waker},
+        time::Duration,
+    };
+
+    struct NotifyWaker(tokio::sync::Notify);
+    impl Wake for NotifyWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.notify_one();
+        }
+    }
+
+    let host = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    host.block_on(async {
+        let bleng = super::Bleng::new().unwrap();
+        let (backend, handle) = ScenarioBackend::scripted([
+            EventScenario::emit_before_return(
+                RecordedCommand::Initialize(InitializeCommand {
+                    command_id: 1.into(),
+                }),
+                vec![
+                    BleEvent::AdapterSnapshotChanged {
+                        command_id: Some(1.into()),
+                        snapshot: AdapterSnapshot {
+                            state: AdapterState::PoweredOn,
+                            scan_authorization: AuthorizationState::Authorized,
+                            connection_authorization: AuthorizationState::Authorized,
+                            name: None,
+                        },
+                    },
+                    BleEvent::CommandCompleted {
+                        command_id: 1.into(),
+                        error: None,
+                    },
+                ],
+            ),
+            EventScenario::accept(RecordedCommand::StartScan(StartScanCommand {
+                command_id: 2.into(),
+                scan_session_id: 1.into(),
+                options: ScanOptions::default(),
+            })),
+        ]);
+        bleng.assemble_backend(Arc::new(backend)).await.unwrap();
+        bleng.begin_initialize().unwrap().wait(2000).await.unwrap();
+
+        let operation = bleng.begin_start_scan(ScanOptions::default()).unwrap();
+        let (entered, release) = operation.result_slot.pause_wait_for_test(true);
+
+        // Poll `operation.wait` once on a custom waker so the private worker task is spawned
+        // and reaches the post-decode pause right before sending on `delivery_tx`.
+        let woken = Arc::new(NotifyWaker(tokio::sync::Notify::new()));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut wait_fut = Box::pin(operation.wait(2000));
+        assert!(matches!(
+            wait_fut.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        ));
+
+        for event in [
+            BleEvent::ScanStarted {
+                command_id: 2.into(),
+                scan_id: 1.into(),
+            },
+            BleEvent::CommandCompleted {
+                command_id: 2.into(),
+                error: None,
+            },
+        ] {
+            assert_eq!(handle.emit(event), EventIngressStatus::Delivered);
+        }
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Release the worker and wait for `run_task` to wake `wait_fut`, proving `Ok(ScanSessionId(1))`
+        // has already been sent into `delivery_rx` without `wait_fut` ever polling it.
+        let notified = woken.0.notified();
+        drop(release);
+        tokio::time::timeout(Duration::from_secs(2), notified)
+            .await
+            .unwrap();
+
+        // Dropping `wait_fut` now runs `DeliveryGuard::drop`, which must stash `Ok(ScanSessionId(1))`
+        // back into `ResultSlot` rather than silently leaking the allocated scan session.
+        drop(wait_fut);
+
+        let recovered = operation
+            .wait(2000)
+            .await
+            .expect("aborted wait must preserve an already-delivered ScanSessionId for recovery");
+        assert_eq!(recovered, ScanSessionId { value: 1 });
+        assert!(matches!(
+            operation.wait(2000).await,
+            Err(BlengError::OperationResultConsumed)
+        ));
+        bleng.shutdown().await.unwrap();
+    });
+}

@@ -13,6 +13,7 @@ import math
 import os
 import plistlib
 import re
+import subprocess
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -101,6 +102,7 @@ class IosCandidateOwner:
         self._cwd = cwd.absolute()
         self._deadline = deadline
         self._started = False
+        self._mutation_dispatched = False
         self._ready = False
         self._retired = False
         self._binding_attempted = False
@@ -109,7 +111,9 @@ class IosCandidateOwner:
         self._failure: Exception | None = None
         self._core_device: str | None = None
         self._receipts: list[tuple[Path, tuple[str, ...], str]] = []
-        self._app_stat_sig: tuple[tuple[str, int, int, int], ...] | None = None
+        self._app_stat_sig: (
+            tuple[tuple[str, int, int, int, int, int, int, int], ...] | None
+        ) = None
         self._guard()
         if self._app.suffix != ".app":
             raise ValueError("a frozen device .app is required")
@@ -183,10 +187,24 @@ class IosCandidateOwner:
             raise RuntimeError("iOS candidate phone/run ownership changed")
         phone.require_owner()
 
-    def _app_tree_stat_signature(self) -> tuple[tuple[str, int, int, int], ...]:
-        """Fast lstat signature of the frozen `.app` tree; any metadata change forces a full re-hash."""
-        entries: list[tuple[str, int, int, int]] = []
+    def _app_tree_stat_signature(
+        self,
+    ) -> tuple[tuple[str, int, int, int, int, int, int, int], ...]:
+        """Full lstat signature of the frozen `.app` root and tree; any drift forces a full re-hash."""
         root = self._app
+        root_st = os.lstat(root)
+        entries: list[tuple[str, int, int, int, int, int, int, int]] = [
+            (
+                ".",
+                root_st.st_dev,
+                root_st.st_ino,
+                root_st.st_mode,
+                root_st.st_nlink,
+                root_st.st_size,
+                root_st.st_mtime_ns,
+                root_st.st_ctime_ns,
+            )
+        ]
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             dirnames.sort()
             filenames.sort()
@@ -195,7 +213,18 @@ class IosCandidateOwner:
                 full = os.path.join(dirpath, name)
                 st = os.lstat(full)
                 rel = name if rel_dir == "." else f"{rel_dir}/{name}"
-                entries.append((rel, st.st_mode, st.st_size, st.st_mtime_ns))
+                entries.append(
+                    (
+                        rel,
+                        st.st_dev,
+                        st.st_ino,
+                        st.st_mode,
+                        st.st_nlink,
+                        st.st_size,
+                        st.st_mtime_ns,
+                        st.st_ctime_ns,
+                    )
+                )
         return tuple(entries)
 
     def read_candidate_sha256(self) -> str:
@@ -209,7 +238,10 @@ class IosCandidateOwner:
             self._guard()
             if digest != self._sha256:
                 raise RuntimeError("frozen iOS candidate changed")
-            self._app_stat_sig = sig
+            if self._app_tree_stat_signature() == sig:
+                self._app_stat_sig = sig
+            else:
+                self._app_stat_sig = None
             return digest
 
     def _check_receipts(self, require_current: Callable[[], None]) -> None:
@@ -251,13 +283,14 @@ class IosCandidateOwner:
         receipt = Path(command[command.index("--json-output") + 1])
         if receipt.exists() or receipt.is_symlink():
             raise RuntimeError("refusing an existing SDK receipt")
-        command[command.index("--timeout") + 1] = str(self._sdk_timeout())
+        sdk_timeout = self._sdk_timeout()
+        command[command.index("--timeout") + 1] = str(sdk_timeout)
         try:
             ios_sdk.run_logged(
                 command,
                 cwd=self._cwd,
                 log=receipt.with_suffix(".log"),
-                timeout=min(30.0, self._budget()),
+                timeout=min(self._budget(), float(sdk_timeout) + 5.0),
             )
         except Exception as error:
             try:
@@ -283,19 +316,16 @@ class IosCandidateOwner:
         self._guard()
         return result
 
-    def _running_pids(self, receipt: Path) -> list[int]:
-        """Processes this bundle owns, matched from the installed inventory plus PATH.
+    def _installed_app_directories(
+        self, installed: Any
+    ) -> tuple[str | None, frozenset[str]]:
+        """Resolve this bundle's installed `.app` directory plus known foreign `.app` roots.
 
-        A basename collision can block installation but cannot authorize termination.
-        A previous build may have a different executable name in the same bundle.
+        CoreDevice reports each installed bundle's unique container `.app/` directory.
+        Recording foreign bundles' directories lets a generic executable basename like
+        Flutter's ``Runner`` distinguish an unrelated installed App from an unattributable
+        or duplicate copy of this bundle, without weakening refusal for unknown binaries.
         """
-        installed = self._sdk(
-            ios_sdk.devicectl_device_apps(
-                self._device,
-                receipt.with_stem(receipt.stem + "-apps"),
-                timeout=self._sdk_timeout(),
-            )
-        ).get("apps")
         if type(installed) is not list or any(
             type(app) is not dict or type(app.get("bundleIdentifier")) is not str
             for app in installed
@@ -306,12 +336,67 @@ class IosCandidateOwner:
         ]
         if len(matching) > 1:
             raise RuntimeError("ambiguous installed iOS App identity")
-        old_directory = None
+        own_directory = None
         if matching:
             url = matching[0].get("url")
             if type(url) is not str or not url.endswith(".app/"):
                 raise RuntimeError("malformed installed iOS App directory")
-            old_directory = ios_sdk._identity_executable_path(url[:-1], file_url=True)
+            own_directory = ios_sdk._identity_executable_path(url[:-1], file_url=True)
+        foreign_directories: set[str] = set()
+        for app in installed:
+            if app["bundleIdentifier"] == self._bundle_id:
+                continue
+            url = app.get("url")
+            if (
+                type(url) is not str
+                or not url.startswith("file://")
+                or not url.endswith(".app/")
+            ):
+                continue
+            try:
+                foreign_dir = ios_sdk._identity_executable_path(url[:-1], file_url=True)
+            except (ios_sdk.IosSdkError, ValueError):
+                continue
+            if own_directory is not None and (
+                foreign_dir == own_directory
+                or foreign_dir.startswith(own_directory + "/")
+                or own_directory.startswith(foreign_dir + "/")
+            ):
+                raise RuntimeError("ambiguous installed iOS App directory")
+            foreign_directories.add(foreign_dir)
+        return own_directory, frozenset(foreign_directories)
+
+    def _is_known_foreign_process(
+        self,
+        row: dict[str, Any],
+        path: str,
+        *,
+        own_directory: str | None,
+        foreign_directories: frozenset[str],
+    ) -> bool:
+        """True only when CoreDevice's installed inventory attributes `path` to another bundle."""
+        if row.get("bundleIdentifier") == self._bundle_id:
+            return False
+        if own_directory is not None and path.startswith(own_directory + "/"):
+            return False
+        return any(path.startswith(foreign + "/") for foreign in foreign_directories)
+
+    def _running_pids(self, receipt: Path) -> list[int]:
+        """Processes this bundle owns, matched from the installed inventory plus PATH.
+
+        A basename collision with an unattributable binary can block installation but
+        cannot authorize termination; a process proven to live inside a distinct installed
+        foreign bundle's `.app/` container is ignored rather than treated as ours.
+        A previous build may have a different executable name in the same bundle.
+        """
+        installed = self._sdk(
+            ios_sdk.devicectl_device_apps(
+                self._device,
+                receipt.with_stem(receipt.stem + "-apps"),
+                timeout=self._sdk_timeout(),
+            )
+        ).get("apps")
+        old_directory, foreign_directories = self._installed_app_directories(installed)
         rows = self._sdk(
             ios_sdk.devicectl_processes(
                 self._device, receipt, timeout=self._sdk_timeout()
@@ -320,7 +405,7 @@ class IosCandidateOwner:
         if type(rows) is not list:
             raise RuntimeError("malformed iOS process inventory")
         seen: set[int] = set()
-        running: list[int] = []
+        parsed_rows: list[tuple[dict[str, Any], str]] = []
         for row in rows:
             if (
                 type(row) is not dict
@@ -333,6 +418,38 @@ class IosCandidateOwner:
             path = ios_sdk._identity_executable_path(
                 row.get("executable"), file_url=True
             )
+            parsed_rows.append((row, path))
+        if not installed and any(
+            row.get("bundleIdentifier") == self._bundle_id
+            or Path(path).name == self._executable
+            for row, path in parsed_rows
+        ):
+            # CoreDevice occasionally returns `apps: []` on the first tunnel query while
+            # apps are installed and running. Retry a bounded number of times before
+            # classifying running processes so every row sees the resolved inventory.
+            for retry in range(1, 3):
+                retried = self._sdk(
+                    ios_sdk.devicectl_device_apps(
+                        self._device,
+                        receipt.with_stem(f"{receipt.stem}-apps-retry-{retry}"),
+                        timeout=self._sdk_timeout(),
+                    )
+                ).get("apps")
+                old_directory, foreign_directories = self._installed_app_directories(
+                    retried
+                )
+                installed = retried
+                if installed:
+                    break
+        running: list[int] = []
+        for row, path in parsed_rows:
+            if self._is_known_foreign_process(
+                row,
+                path,
+                own_directory=old_directory,
+                foreign_directories=foreign_directories,
+            ):
+                continue
             if (
                 row.get("bundleIdentifier") == self._bundle_id
                 or Path(path).name == self._executable
@@ -379,6 +496,7 @@ class IosCandidateOwner:
             ),
         }
         for pid in running:
+            self._mutation_dispatched = True
             self._sdk(
                 ios_sdk.devicectl_terminate_process(
                     self._device,
@@ -404,6 +522,7 @@ class IosCandidateOwner:
         self._started = True
         self._guard()
         self._refuse_running(self._attempt / "01-before-install.json")
+        self._mutation_dispatched = True
         installed = self._sdk(
             ios_sdk.devicectl_install_app(
                 self._device,
@@ -594,19 +713,37 @@ class IosCandidateOwner:
         budget = self._deadline if deadline is None else min(deadline, self._deadline)
         with self._checking():
             self._guard()
-            current = ios_sdk.read_app_identity(
-                device=self._device,
-                run_id=self._run_id,
-                bundle_id=self._bundle_id,
-                install_receipt=self.install_receipt,
-                launch_receipt=self.launch_receipt,
-                attempt=self._attempt,
-                expected_identity=identity,
-                require_owner=require_owner,
-                cwd=self._cwd,
-                deadline=budget,
-                pinned_only=pinned_only,
-            )
+            if budget - time.monotonic() < DEVICECTL_MIN_TIMEOUT:
+                raise _ScenarioDeadlineExceeded(
+                    "iOS candidate identity deadline budget exhausted"
+                )
+            try:
+                current = ios_sdk.read_app_identity(
+                    device=self._device,
+                    run_id=self._run_id,
+                    bundle_id=self._bundle_id,
+                    install_receipt=self.install_receipt,
+                    launch_receipt=self.launch_receipt,
+                    attempt=self._attempt,
+                    expected_identity=identity,
+                    require_owner=require_owner,
+                    cwd=self._cwd,
+                    deadline=budget,
+                    pinned_only=pinned_only,
+                )
+            except _ScenarioDeadlineExceeded:
+                raise
+            except TimeoutError as error:
+                if time.monotonic() >= budget - DEVICECTL_MIN_TIMEOUT:
+                    raise _ScenarioDeadlineExceeded(str(error)) from error
+                raise
+            except ios_sdk.IosSdkError as error:
+                if (
+                    isinstance(error.__cause__, subprocess.TimeoutExpired)
+                    and time.monotonic() >= budget - DEVICECTL_MIN_TIMEOUT
+                ):
+                    raise _ScenarioDeadlineExceeded(str(error)) from error
+                raise
             if current != identity:
                 raise RuntimeError("iOS pinned App process/install identity changed")
 
@@ -654,11 +791,13 @@ class IosCandidateOwner:
                 stream.write("\n")
 
         try:
-            self._finalize_app(
+            action = self._finalize_app(
                 evidence=evidence,
                 terminate=terminate,
                 deadline=deadline,
             )
+            if action is not None:
+                result["action"] = action
         except BaseException as error:
             result["error"] = "".join(format_exception_only(error)).strip()
             try:
@@ -671,16 +810,12 @@ class IosCandidateOwner:
 
     def _finalize_app(
         self, *, evidence: Path, terminate: bool, deadline: float
-    ) -> None:
+    ) -> str | None:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             raise ValueError("finite absolute cleanup deadline required")
         if self._failure is not None:
             raise RuntimeError("iOS candidate authority invalidated") from self._failure
         identity = self._identity
-        if not self._ready:
-            raise RuntimeError(
-                "no verified install/launch receipt; refusing cleanup adoption"
-            )
 
         def budget() -> float:
             remaining = deadline - time.monotonic()
@@ -702,6 +837,16 @@ class IosCandidateOwner:
             if fingerprint(self._app, require_current=phone_guard) != self._sha256:
                 raise RuntimeError("frozen iOS candidate changed before finalization")
             guard()
+
+        if not self._ready:
+            if self._started and not self._mutation_dispatched:
+                # Pre-install admission refused before any terminate/install/launch was
+                # submitted; verify provenance and release the phone lease cleanly.
+                candidate()
+                return "no-launch"
+            raise RuntimeError(
+                "no verified install/launch receipt; refusing cleanup adoption"
+            )
 
         def sdk(command: list[str]) -> dict[str, Any]:
             guard()
@@ -856,6 +1001,7 @@ class IosCandidateOwner:
             ).rsplit("/", 1)[0]
             + "/"
         )
+        post_apps_dirs: tuple[str | None, frozenset[str]] | None = None
         seen: set[int] = set()
         for row in rows:
             if (
@@ -872,13 +1018,40 @@ class IosCandidateOwner:
             if (
                 row["processIdentifier"] == identity.pid
                 or row.get("bundleIdentifier") == self._bundle_id
-                or Path(path).name == self._executable
                 or path.startswith(installed_directory)
             ):
                 raise RuntimeError(
                     "owned PID/App still present or replaced after termination"
                 )
+            if Path(path).name == self._executable:
+                if post_apps_dirs is None:
+                    post_apps: Any = None
+                    for attempt_idx in range(3):
+                        receipt_name = (
+                            "apps-after.json"
+                            if attempt_idx == 0
+                            else f"apps-after-retry-{attempt_idx}.json"
+                        )
+                        post_apps = sdk(
+                            ios_sdk.devicectl_device_apps(
+                                self._device, evidence / receipt_name
+                            )
+                        ).get("apps")
+                        post_apps_dirs = self._installed_app_directories(post_apps)
+                        if post_apps:
+                            break
+                own_dir, foreign_dirs = post_apps_dirs
+                if not self._is_known_foreign_process(
+                    row,
+                    path,
+                    own_directory=own_dir,
+                    foreign_directories=foreign_dirs,
+                ):
+                    raise RuntimeError(
+                        "owned PID/App still present or replaced after termination"
+                    )
         candidate()
+        return None
 
     def retire(self) -> None:
         """Revoke local authority only; no process/lease/resource-zero assertion."""

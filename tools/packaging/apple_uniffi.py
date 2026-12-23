@@ -351,8 +351,46 @@ def _require_archives(archives: dict[str, Path]) -> None:
         )
 
 
+REQUIRED_RETENTION_SYMBOLS = frozenset(
+    {
+        "_bleng_central_retain",
+        "_bleng_central_retire",
+        "_bleng_central_finalize_owner",
+    }
+)
+FORBIDDEN_SYMBOL_TOKENS = (
+    "ffi_test",
+    "ffitest",
+    "test_harness",
+    "foreignprobe",
+    "foreign_probe",
+    "asyncprobe",
+    "async_spike",
+)
+HEADER_SYMBOL_PATTERN = re.compile(r"\b(?:uniffi|ffi)_[a-z][a-z0-9_]+\b(?=\s*\()")
+
+
+def _header_uniffi_symbols(layout: PackageLayout) -> set[str]:
+    symbols: set[str] = set()
+    for component in layout.components:
+        header = layout.bindings_root / f"{component}FFI.h"
+        if not header.is_file():
+            raise RuntimeError(f"missing generated Apple UniFFI header: {header}")
+        declared = HEADER_SYMBOL_PATTERN.findall(header.read_text(encoding="utf-8"))
+        if not declared:
+            raise RuntimeError(
+                f"generated Apple UniFFI header declares no symbols: {header}"
+            )
+        symbols.update(f"_{name}" for name in declared)
+    return symbols
+
+
 def _validate_component_symbols(
-    nm: str, archives: dict[str, Path], layout: PackageLayout
+    nm: str,
+    archives: dict[str, Path],
+    layout: PackageLayout,
+    *,
+    expected_symbols: set[str] | None = None,
 ) -> None:
     _require_archives(archives)
     expected = set(layout.components)
@@ -379,25 +417,25 @@ def _validate_component_symbols(
                 unexpected[0] if unexpected else result.stderr.strip() or "no output"
             )
             raise RuntimeError(f"nm failed for {slice_name} ({arch}): {detail}")
+        defined_symbols = {
+            line.strip() for line in result.stdout.splitlines() if line.strip()
+        }
+        for symbol in sorted(defined_symbols):
+            if any(token in symbol.lower() for token in FORBIDDEN_SYMBOL_TOKENS):
+                raise RuntimeError(
+                    f"{slice_name} ({arch}) archive contains test-only UniFFI symbols: {symbol}"
+                )
+        missing_retention = REQUIRED_RETENTION_SYMBOLS - defined_symbols
+        if missing_retention:
+            raise RuntimeError(
+                f"{slice_name} ({arch}) archive missing required retention symbols: "
+                f"{sorted(missing_retention)}"
+            )
         actual: set[str] = set()
-        for symbol in result.stdout.splitlines():
+        actual_uniffi: set[str] = set()
+        for symbol in defined_symbols:
             if not symbol.startswith(("_uniffi_", "_ffi_")):
                 continue
-            if any(
-                token in symbol.lower()
-                for token in (
-                    "ffi_test",
-                    "ffitest",
-                    "test_harness",
-                    "foreignprobe",
-                    "foreign_probe",
-                    "asyncprobe",
-                    "async_spike",
-                )
-            ):
-                raise RuntimeError(
-                    f"{slice_name} ({arch}) archive contains test-only UniFFI symbols"
-                )
             # Generated family delimiters bound namespaces containing underscores.
             match = re.fullmatch(
                 r"_uniffi_([a-z][a-z0-9_]*?)_(?:fn|checksum)_\w+"
@@ -410,10 +448,18 @@ def _validate_component_symbols(
                     f"unexpected {slice_name} UniFFI symbol ({arch}): {symbol}"
                 )
             actual.add(match.group(1) or match.group(2))
+            actual_uniffi.add(symbol)
         if actual != expected:
             raise RuntimeError(
                 f"unexpected {slice_name} UniFFI components ({arch}): "
                 f"expected {sorted(expected)}, got {sorted(actual)}"
+            )
+        if expected_symbols is not None and actual_uniffi != expected_symbols:
+            missing = sorted(expected_symbols - actual_uniffi)
+            extra = sorted(actual_uniffi - expected_symbols)
+            raise RuntimeError(
+                f"unexpected {slice_name} UniFFI symbol surface ({arch}): "
+                f"missing={missing[:5]} ({len(missing)}), extra={extra[:5]} ({len(extra)})"
             )
     print("apple_uniffi_component_symbols=passed")
 
@@ -632,8 +678,13 @@ def main() -> int:
         archives = _create_universal_archives(lipo, layout)
         _validate_architectures(lipo, archives)
         _validate_macos_deployment(xcrun, archives)
-        _validate_component_symbols(nm, archives, layout)
         _generate_bindings(cargo, layout)
+        _validate_component_symbols(
+            nm,
+            archives,
+            layout,
+            expected_symbols=_header_uniffi_symbols(layout),
+        )
         header_roots = _stage_headers(layout)
         xcframework = _create_xcframework(xcodebuild, archives, header_roots, layout)
         _write_swift_package(xcframework, layout)

@@ -23,8 +23,9 @@ scene-radio name="radio-connect": apple-window-build
 
 # Run thin Tauri WebView RF smoke against a pinned Rust `nrfix gatt` DK-A (full 21-scene RF: `just rf::rust-apple`).
 [macos]
+[positional-arguments]
 apple-native-basic-scenes *args: apple-window-build
-    python -m tools.desktop.native_basic --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} {{ args }}
+    python -m tools.desktop.native_basic --window {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} "$@"
 
 # Build the Tauri workbench as an unsigned debug macOS `.app` bundle.
 workbench-bundle:
@@ -36,10 +37,16 @@ workbench-bundle:
         echo "  cargo install tauri-cli --version '^2' --locked" >&2
         exit 1
     fi
+    root=$(pwd)
+    bundle_dir={{ quote(bundle_target_dir) }}
+    case "$bundle_dir" in
+        /*) ;;
+        *) bundle_dir="$root/$bundle_dir" ;;
+    esac
     product=$(python -m tools.tauri_mobile.product {{ workbench_root }}/tauri.conf.json)
-    cd {{ workbench_root }} && CARGO_TARGET_DIR={{ quote(bundle_target_dir) }} \
+    cd {{ workbench_root }} && CARGO_TARGET_DIR="$bundle_dir" \
         cargo-tauri build --debug --features apple-backend --bundles app
-    echo "{{ bundle_target_dir }}/debug/bundle/macos/${product}.app"
+    echo "$bundle_dir/debug/bundle/macos/${product}.app"
 
 # Prove the bundled `.app`'s macOS Bluetooth TCC grant automatically via LaunchServices.
 bundle-radio-gate: workbench-bundle

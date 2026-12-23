@@ -99,5 +99,6 @@ apple-scenes filter="":
 
 # Run thin desktop daemon/browser RF smoke against a pinned Rust `nrfix gatt` DK-A (full 21-scene RF: `just rf::rust-apple`).
 [macos]
+[positional-arguments]
 apple-native-basic-scenes *args: web apple-build
-    python -m tools.desktop.native_basic --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} {{ args }}
+    python -m tools.desktop.native_basic --daemon {{ quote(apple_target_dir + "/debug/bleng-desktop") }} "$@"
