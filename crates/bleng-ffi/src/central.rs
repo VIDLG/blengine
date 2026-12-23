@@ -172,6 +172,10 @@ impl PendingDisposal {
 }
 
 #[derive(Default)]
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(crate) struct InFlightStart {
     /// Weak reference so normal failure/drop immediately triggers `AssemblyBackend::drop`, while
     /// an abandoned foreign `RustFuture` (still pinning its strong `Arc`) can be force-disposed.
@@ -183,6 +187,10 @@ pub(crate) struct InFlightStart {
 
 type ShutdownInFlightHandle = (Arc<Mutex<InFlightShutdown>>, Arc<watch::Sender<bool>>);
 
+#[cfg_attr(
+    not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(crate) struct InFlightShutdown {
     bleng: Option<Arc<Bleng>>,
     backend: Option<Weak<AssemblyBackend>>,
@@ -225,6 +233,10 @@ pub(crate) enum CentralState {
         backend: Arc<dyn BleBackend>,
     },
     Starting {
+        #[cfg_attr(
+            not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
+            allow(dead_code)
+        )]
         in_flight: Arc<Mutex<InFlightStart>>,
     },
     Running {
@@ -232,6 +244,10 @@ pub(crate) enum CentralState {
         start_receipt: ForeignOwnerStart,
     },
     ShuttingDown {
+        #[cfg_attr(
+            not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
+            allow(dead_code)
+        )]
         in_flight: Arc<Mutex<InFlightShutdown>>,
     },
     Closed {
@@ -266,6 +282,7 @@ impl CentralState {
         matches!(self, Self::Running { .. })
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     fn is_retirable_for_hold(&self) -> bool {
         matches!(
             self,
@@ -345,6 +362,7 @@ impl AssemblyBackend {
     /// Synchronously claims and disposes the underlying backend if `BackendGate::new` never
     /// claimed it via [`BleBackend::capabilities`]. Used by host force-retirement when a foreign
     /// `start()` `RustFuture` is abandoned without being dropped.
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     fn force_dispose_if_unclaimed(&self) -> Option<Result<(), String>> {
         let tx = self
             .rollback
@@ -566,6 +584,7 @@ impl Drop for ShutdownGuard<'_> {
 
 /// Ensures timing out or dropping `force_retire()` mid-await never leaves `CentralState::ShuttingDown`
 /// permanently wedged (even when `StartGuard` / `ShutdownGuard` yielded ownership to `force_retire`).
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 struct ForceRetireGuard<'a> {
     central: &'a Central,
     settled_tx: Option<Arc<watch::Sender<bool>>>,
@@ -575,6 +594,7 @@ struct ForceRetireGuard<'a> {
     armed: bool,
 }
 
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 impl Drop for ForceRetireGuard<'_> {
     fn drop(&mut self) {
         if !self.armed {
@@ -645,6 +665,7 @@ impl Central {
         f(&bleng).map_err(SubmitError::into_submission_failure)
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     pub(crate) fn is_retirable_for_hold(&self) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
@@ -1001,6 +1022,7 @@ impl Central {
     /// Unlike caller-facing `shutdown()` (which returns `Busy` during `Starting`/`ShuttingDown`),
     /// `force_retire()` actively aborts and drains any in-flight startup or shutdown even if the
     /// foreign `RustFuture` that initiated it was abandoned by a destroyed Hermes/Dart VM.
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     pub(crate) async fn force_retire(&self) -> Result<Vec<ForeignResourceCount>, CentralFfiError> {
         enum ForceAction {
             Normal(RetireTarget),
