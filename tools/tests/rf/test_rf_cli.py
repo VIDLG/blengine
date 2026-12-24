@@ -88,6 +88,72 @@ class UnifiedRfCliTests(unittest.TestCase):
             plan = probe.build_probe_plan("tauri", kind, "run-2")
             probe.verify_probe_receipt("tauri", "android", plan, pair_receipt(plan))
 
+    def test_entrypoint_handles_help_before_entering_fixture_runtime(self) -> None:
+        from tools.rf import __main__ as entrypoint
+
+        with (
+            patch.object(
+                entrypoint,
+                "rf_runtime",
+                side_effect=AssertionError("rf_runtime must not run for --help"),
+            ),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            entrypoint.main(
+                [
+                    "scene",
+                    "--surface",
+                    "flutter",
+                    "--platform",
+                    "ios",
+                    "--fixture-backend",
+                    "native",
+                    "--help",
+                ]
+            )
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn("--fixture-backend", self.stdout.getvalue())
+
+    def test_entrypoint_enters_fixture_runtime_before_dispatch(self) -> None:
+        from tools.rf import __main__ as entrypoint
+
+        entered: list[str] = []
+
+        @contextlib.contextmanager
+        def fake_runtime():
+            entered.append("enter")
+            try:
+                yield
+            finally:
+                entered.append("exit")
+
+        with (
+            patch.object(entrypoint, "rf_runtime", side_effect=fake_runtime),
+            patch.object(
+                entrypoint,
+                "dispatch",
+                side_effect=lambda *_: (entered.append("run"), 0)[1],
+            ) as mock_dispatch,
+        ):
+            code = entrypoint.main(
+                [
+                    "scene",
+                    "--surface",
+                    "flutter",
+                    "--platform",
+                    "ios",
+                    "--fixture-backend",
+                    "native",
+                    "--scene",
+                    "discovery",
+                ]
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(entered, ["enter", "run", "exit"])
+        mock_dispatch.assert_called_once_with(
+            "scene", "flutter", "ios", ["--scene", "discovery"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

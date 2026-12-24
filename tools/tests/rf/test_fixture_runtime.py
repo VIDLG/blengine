@@ -204,7 +204,7 @@ class FixtureRuntimeTests(unittest.TestCase):
             from tools.rf.__main__ import main
             from tools.rf import evidence
             previous = sys.pycache_prefix
-            assert main() == 2
+            assert main(["probe", "--surface", "rn", "--platform", "ios"]) == 2
             assert evidence.main([sys.argv[1]]) == 2
             assert sys.pycache_prefix == previous
         """)

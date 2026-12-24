@@ -10,7 +10,9 @@ from tools.rf.inproc_driver import Surface
 from tools.rf.sequence import SceneSequenceError
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def parse_args(
+    argv: Sequence[str] | None = None,
+) -> tuple[str, Surface, str, list[str]]:
     parser = argparse.ArgumentParser(
         prog="python -m tools.rf",
         allow_abbrev=False,
@@ -43,17 +45,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             "scene and sequence require explicit --fixture-backend native; "
             "no backend is selected by default"
         )
+    return args.mode, surface, platform, forwarded
+
+
+def dispatch(mode: str, surface: Surface, platform: str, forwarded: list[str]) -> int:
     try:
-        if args.mode in ("scene", "sequence"):
+        if mode in ("scene", "sequence"):
             from tools.rf.managed_native import run_cli
 
-            return run_cli(surface, platform, args.mode, forwarded)
+            return run_cli(surface, platform, mode, forwarded)
         from tools.rf.probe import run_probe_cli
 
         return run_probe_cli(surface, platform, forwarded)
     except (OSError, ValueError, SceneSequenceError) as error:
         print(f"scene_sequence=failed error={error}", file=sys.stderr)
         return 2
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    mode, surface, platform, forwarded = parse_args(argv)
+    return dispatch(mode, surface, platform, forwarded)
 
 
 if __name__ == "__main__":
