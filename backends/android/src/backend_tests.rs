@@ -4,7 +4,15 @@
 //! read what the platform says now — and, because the adapter lane is what a window renders, a
 //! snapshot that moved has to reach it exactly once. The optional host JNI probe runs separately.
 
-use super::{State, adopt_adapter};
+use super::{State, adopt_adapter_with_actions};
+
+fn adopt_adapter(
+    state: &mut State,
+    events: &mut Vec<bleng_core::BleEvent>,
+    read: Option<bleng_core::AdapterSnapshot>,
+) -> Option<bleng_core::AdapterSnapshot> {
+    adopt_adapter_with_actions(state, events, read).0
+}
 use bleng_core::{AdapterSnapshot, AdapterState, AuthorizationState, BleEvent};
 
 // Called only by tests/jni/DisconnectProbe.java in a host cdylib built with cfg(test).

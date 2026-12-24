@@ -116,6 +116,14 @@ pub struct GattView {
     pub services: Vec<GattService>,
 }
 
+/// Address of one GATT characteristic within a discovered session.
+#[derive(Clone, Copy, Debug)]
+pub struct CharacteristicTarget<'a> {
+    pub connection: &'a str,
+    pub gatt_session: &'a str,
+    pub characteristic: &'a str,
+}
+
 /// One event on a live subscription.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubscriptionEvent {
@@ -355,12 +363,9 @@ pub async fn resolve_peer(
                     )));
                 }
                 other => {
-                    return match reject_error_frame(other) {
-                        Err(error) => Err(error),
-                        Ok(frame) => Err(ClientError::Protocol(format!(
-                            "unexpected frame while scanning: {frame:?}"
-                        ))),
-                    };
+                    return Err(ClientError::Protocol(format!(
+                        "unexpected frame while scanning: {other:?}"
+                    )));
                 }
             },
             // A silent window is "nothing matched", not "the daemon is gone": the scan has
@@ -556,17 +561,15 @@ pub async fn query_devices(
 /// Read one characteristic; returns the decoded bytes.
 pub async fn read_characteristic(
     session: &mut Session,
-    connection: &str,
-    gatt_session: &str,
-    characteristic: &str,
+    target: CharacteristicTarget<'_>,
     timeout: Duration,
 ) -> Result<Vec<u8>, ClientError> {
     session
         .exchange(
             ClientRequest::ReadCharacteristic {
-                connection: connection.to_owned(),
-                session: gatt_session.to_owned(),
-                characteristic: characteristic.to_owned(),
+                connection: target.connection.to_owned(),
+                session: target.gatt_session.to_owned(),
+                characteristic: target.characteristic.to_owned(),
             },
             timeout,
             |frame| match frame {
@@ -578,12 +581,9 @@ pub async fn read_characteristic(
 }
 
 /// Write one characteristic from raw bytes.
-#[allow(clippy::too_many_arguments)]
 pub async fn write_characteristic(
     session: &mut Session,
-    connection: &str,
-    gatt_session: &str,
-    characteristic: &str,
+    target: CharacteristicTarget<'_>,
     value: &[u8],
     write_type: WriteType,
     timeout: Duration,
@@ -591,9 +591,9 @@ pub async fn write_characteristic(
     session
         .exchange(
             ClientRequest::WriteCharacteristic {
-                connection: connection.to_owned(),
-                session: gatt_session.to_owned(),
-                characteristic: characteristic.to_owned(),
+                connection: target.connection.to_owned(),
+                session: target.gatt_session.to_owned(),
+                characteristic: target.characteristic.to_owned(),
                 value: base64_encode(value),
                 write_type,
             },
@@ -606,18 +606,16 @@ pub async fn write_characteristic(
 /// Subscribe and return the daemon's subscription id.
 pub async fn subscribe(
     session: &mut Session,
-    connection: &str,
-    gatt_session: &str,
-    characteristic: &str,
+    target: CharacteristicTarget<'_>,
     mode: NotificationModeRequest,
     timeout: Duration,
 ) -> Result<String, ClientError> {
     session
         .exchange(
             ClientRequest::Subscribe {
-                connection: connection.to_owned(),
-                session: gatt_session.to_owned(),
-                characteristic: characteristic.to_owned(),
+                connection: target.connection.to_owned(),
+                session: target.gatt_session.to_owned(),
+                characteristic: target.characteristic.to_owned(),
                 mode,
             },
             timeout,
@@ -725,18 +723,16 @@ pub fn find_descriptor(characteristic: &GattCharacteristic, uuid: &str) -> Resul
 /// Read one descriptor; returns the decoded bytes.
 pub async fn read_descriptor(
     session: &mut Session,
-    connection: &str,
-    gatt_session: &str,
-    characteristic: &str,
+    target: CharacteristicTarget<'_>,
     descriptor: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, ClientError> {
     session
         .exchange(
             ClientRequest::ReadDescriptor {
-                connection: connection.to_owned(),
-                session: gatt_session.to_owned(),
-                characteristic: characteristic.to_owned(),
+                connection: target.connection.to_owned(),
+                session: target.gatt_session.to_owned(),
+                characteristic: target.characteristic.to_owned(),
                 descriptor: descriptor.to_owned(),
             },
             timeout,
@@ -749,12 +745,9 @@ pub async fn read_descriptor(
 }
 
 /// Write one descriptor from raw bytes.
-#[allow(clippy::too_many_arguments)]
 pub async fn write_descriptor(
     session: &mut Session,
-    connection: &str,
-    gatt_session: &str,
-    characteristic: &str,
+    target: CharacteristicTarget<'_>,
     descriptor: &str,
     value: &[u8],
     timeout: Duration,
@@ -762,9 +755,9 @@ pub async fn write_descriptor(
     session
         .exchange(
             ClientRequest::WriteDescriptor {
-                connection: connection.to_owned(),
-                session: gatt_session.to_owned(),
-                characteristic: characteristic.to_owned(),
+                connection: target.connection.to_owned(),
+                session: target.gatt_session.to_owned(),
+                characteristic: target.characteristic.to_owned(),
                 descriptor: descriptor.to_owned(),
                 value: base64_encode(value),
             },

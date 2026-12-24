@@ -20,7 +20,7 @@
 extern "C" {
 // Exported by the packaged libbleng_ffi.a.
 uint32_t ffi_bleng_ffi_uniffi_contract_version();
-// The image's owner retention surface (`crates/bleng-ffi/src/retention/apple.rs`): a positive
+// The image's owner retention surface (`crates/bleng-ffi/src/retention/abi.rs`): a positive
 // token from retain, and 0/1/2/3/4 from retire (retired, nothing held, timed out, failed, stale).
 int64_t bleng_central_retain(uint64_t handle);
 int32_t bleng_central_retire(int64_t token);
@@ -104,9 +104,11 @@ private:
     if (!parseOwnerId(args[0].asString(rt).utf8(rt), ownerId)) {
       return jsi::Value(false);
     }
-    // Check teardown and retain under `tokensMutex_` (`bleng_central_retain` is non-blocking O(1))
-    // so `holdHost` can never race `~BlengBridgeJSI()` or block the JS thread retiring a token.
+    // Check teardown, retain, and enter `retireGroup_` under `tokensMutex_` (`bleng_central_retain`
+    // is non-blocking O(1)) so `holdHost` can never race `~BlengBridgeJSI() -> retireOwned()` or
+    // allow `dispatch_group_wait` to return before a superseded token's retirement starts.
     int64_t supersededToken = 0;
+    dispatch_group_t supersededGroup = nullptr;
     {
       std::lock_guard<std::mutex> lock(self.tokensMutex_);
       if (self.tornDown_) {
@@ -119,11 +121,13 @@ private:
       auto it = self.tokens_.find(ownerId);
       if (it != self.tokens_.end() && it->second != token) {
         supersededToken = it->second;
+        supersededGroup = self.retireGroup_;
+        dispatch_group_enter(supersededGroup);
       }
       self.tokens_[ownerId] = token;
     }
     if (supersededToken > 0) {
-      self.enqueueRetire(supersededToken);
+      dispatchRetireEntered(supersededToken, supersededGroup);
     }
     return jsi::Value(true);
   }
@@ -131,6 +135,7 @@ private:
   static jsi::Value retireHost(jsi::Runtime& rt, TurboModule& module, const jsi::Value* args, size_t count) {
     auto& self = static_cast<BlengBridgeJSI&>(module);
     std::vector<int64_t> tokens;
+    dispatch_group_t group = self.retireGroup_;
     if (count >= 1 && args[0].isString()) {
       const std::string text = args[0].asString(rt).utf8(rt);
       if (!text.empty()) {
@@ -141,35 +146,44 @@ private:
         std::lock_guard<std::mutex> lock(self.tokensMutex_);
         auto it = self.tokens_.find(ownerId);
         if (it != self.tokens_.end()) {
-          tokens.push_back(it->second);
+          if (it->second > 0) {
+            tokens.push_back(it->second);
+            dispatch_group_enter(group);
+          }
           self.tokens_.erase(it);
         }
       } else {
         std::lock_guard<std::mutex> lock(self.tokensMutex_);
-        for (const auto& entry : self.tokens_) {
-          tokens.push_back(entry.second);
-        }
-        self.tokens_.clear();
+        tokens = self.drainAllEnteredLocked();
       }
     } else {
       std::lock_guard<std::mutex> lock(self.tokensMutex_);
-      for (const auto& entry : self.tokens_) {
-        tokens.push_back(entry.second);
-      }
-      self.tokens_.clear();
+      tokens = self.drainAllEnteredLocked();
     }
     for (int64_t token : tokens) {
-      if (token > 0) {
-        self.enqueueRetire(token);
-      }
+      dispatchRetireEntered(token, group);
     }
     return jsi::Value(true);
   }
 
-  void enqueueRetire(int64_t token) {
+  // Must be called with `tokensMutex_` held. Enters `retireGroup_` once per positive token while
+  // the lock is held so `retireOwned()` can never observe an empty map and finish waiting before
+  // these retirements are enqueued.
+  std::vector<int64_t> drainAllEnteredLocked() {
+    std::vector<int64_t> tokens;
+    tokens.reserve(tokens_.size());
+    for (const auto& entry : tokens_) {
+      if (entry.second > 0) {
+        tokens.push_back(entry.second);
+        dispatch_group_enter(retireGroup_);
+      }
+    }
+    tokens_.clear();
+    return tokens;
+  }
+
+  static void dispatchRetireEntered(int64_t token, dispatch_group_t group) {
     // Capture `group` by value (never `this`) so blocks outliving a timed-out destructor never UAF.
-    dispatch_group_t group = retireGroup_;
-    dispatch_group_enter(group);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       bleng_central_retire(token);
       dispatch_group_leave(group);
@@ -178,22 +192,18 @@ private:
 
   void retireOwned() {
     std::vector<int64_t> tokens;
+    dispatch_group_t group = retireGroup_;
     {
       std::lock_guard<std::mutex> lock(tokensMutex_);
       tornDown_ = true;
-      for (const auto& entry : tokens_) {
-        tokens.push_back(entry.second);
-      }
-      tokens_.clear();
+      tokens = drainAllEnteredLocked();
     }
     for (int64_t token : tokens) {
-      if (token > 0) {
-        enqueueRetire(token);
-      }
+      dispatchRetireEntered(token, group);
     }
-    // Wait for both newly drained tokens and any earlier off-thread `retireHost` tasks so a
-    // successor React runtime does not race the process-level CoreBluetooth lease.
-    dispatch_group_wait(retireGroup_, dispatch_time(DISPATCH_TIME_NOW, 12LL * NSEC_PER_SEC));
+    // Wait for both newly drained tokens and any earlier off-thread `retireHost` / `holdHost`
+    // tasks so a successor React runtime does not race the process-level CoreBluetooth lease.
+    dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 12LL * NSEC_PER_SEC));
   }
 
   std::shared_ptr<CallInvoker> callInvoker_;

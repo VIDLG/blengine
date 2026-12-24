@@ -37,7 +37,7 @@ pub(super) fn transition(
     let route = CommandRoute::Connection {
         connection_id: source.connection,
     };
-    let id = actor.test_command_id_gen.allocate().unwrap().into();
+    let id = actor.observations.allocate_test_command_id().unwrap();
     let lane = Arc::new(NotificationDelivery::new(id, source));
     actor.observations.install_notification_for_test(&lane);
     let (tx, mut rx) = WaiterSender::new();

@@ -3,8 +3,7 @@ use super::BlengActor;
 use crate::{
     runtime::{
         CommandRoute, RuntimeLifecycle, RuntimePhase,
-        reservations::{CancellationDecision, CancellationReceiver, CancellationStart},
-        shared::IdGenerator,
+        reservations::{CancellationDecision, CancellationStart, tests::CancellationReceiver},
     },
     waiter::{WaiterError, WaiterOutcome, WaiterSuccess},
 };
@@ -22,16 +21,15 @@ type ResultReceiver = oneshot::Receiver<WaiterOutcome>;
 
 fn fixture() -> (BlengActor, mpsc::Receiver<BleEvent>, Arc<RuntimeLifecycle>) {
     let lifecycle = Arc::new(RuntimeLifecycle::new());
-    let (tx, rx) = mpsc::channel(128);
+    let observations = Arc::new(crate::lanes::ObservationRouter::new());
+    let rx = observations.take_test_event_rx();
     let (internal_tx, _) = mpsc::unbounded_channel();
     (
         BlengActor::new(
-            Arc::new(crate::lanes::ObservationRouter::new()),
-            Some(tx),
+            observations,
             internal_tx,
             Arc::clone(&lifecycle),
             Arc::default(),
-            Arc::new(IdGenerator::default()),
         ),
         rx,
         lifecycle,

@@ -234,7 +234,11 @@ impl Daemon {
         match outcome {
             Outcome::Stop(session) => {
                 match slot
-                    .wait(self.bleng.begin_stop_scan(session), OPERATION_TIMEOUT_MS)
+                    .wait(
+                        self,
+                        self.bleng.begin_stop_scan(session),
+                        OPERATION_TIMEOUT_MS,
+                    )
                     .await
                 {
                     Ok(()) => {
@@ -474,14 +478,8 @@ impl Daemon {
         let state = self.lock_state();
         let mut overflowed = Vec::new();
         for (id, lease) in &state.leases {
-            if lease.connected() && lease.hello_completed && lease.observing {
-                match lease.sender.try_send(frame.clone()) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        overflowed.push((id.clone(), lease.lease_id))
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
-                }
+            if lease.observing && matches!(lease.try_send(frame.clone()), LeaseSend::Overflowed) {
+                overflowed.push((id.clone(), lease.lease_id));
             }
         }
         overflowed
@@ -507,14 +505,8 @@ impl Daemon {
             lease.owner = false;
             if lease.observing {
                 lease.observing = false;
-                if lease.connected() && lease.hello_completed {
-                    match lease.sender.try_send(frame.clone()) {
-                        Ok(()) => {}
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            overflowed.push((id.clone(), lease.lease_id))
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => {}
-                    }
+                if matches!(lease.try_send(frame.clone()), LeaseSend::Overflowed) {
+                    overflowed.push((id.clone(), lease.lease_id));
                 }
             }
         }
@@ -529,12 +521,8 @@ impl Daemon {
     /// Removes overflowed leases fail-closed: their connection is signalled to
     /// end and, if a removed lease owned the scan, that session is returned so the
     /// caller stops it on the native host before `ScanDone` is published.
-    pub(super) fn evict(
-        self: &Arc<Self>,
-        ids: Vec<(String, u64)>,
-    ) -> (Vec<ScanSessionId>, Vec<(String, u64)>) {
+    pub(super) fn evict(self: &Arc<Self>, ids: Vec<(String, u64)>) -> Vec<ScanSessionId> {
         let mut sessions = Vec::new();
-        let more_overflowed = Vec::new();
         let mut teardowns = Vec::new();
         {
             let mut state = self.lock_state();
@@ -563,7 +551,7 @@ impl Daemon {
         for teardown in teardowns {
             self.spawn_teardown(teardown);
         }
-        (sessions, more_overflowed)
+        sessions
     }
 
     pub(super) async fn handle_overflow(self: &Arc<Self>, overflowed: Vec<(String, u64)>) {
@@ -578,17 +566,15 @@ impl Daemon {
         overflowed: Vec<(String, u64)>,
         current_scan: Option<ScanSessionId>,
     ) -> bool {
-        let mut pending = overflowed;
+        if overflowed.is_empty() || self.is_shutting_down() {
+            return false;
+        }
         let mut stop_current = false;
-        while !pending.is_empty() && !self.is_shutting_down() {
-            let (sessions, more) = self.evict(std::mem::take(&mut pending));
-            pending.extend(more);
-            for session in sessions {
-                if current_scan == Some(session) {
-                    stop_current = true;
-                } else {
-                    self.stop_scan_and_wait(session).await;
-                }
+        for session in self.evict(overflowed) {
+            if current_scan == Some(session) {
+                stop_current = true;
+            } else {
+                self.stop_scan_and_wait(session).await;
             }
         }
         stop_current

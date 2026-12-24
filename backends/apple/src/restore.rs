@@ -17,67 +17,68 @@
 //! stays an explicit host decision (`query_devices` answers its id, `connect` adopts the link).
 //! Exactly what is and is not restored is documented on the delegate's `willRestoreState`.
 
-/// The Info.plist key listing the app's background modes.
-#[cfg(target_os = "ios")]
-const BACKGROUND_MODES_KEY: &str = "UIBackgroundModes";
-/// The background mode that permits CoreBluetooth state restoration.
-#[cfg(any(target_os = "ios", test))]
-const BLUETOOTH_CENTRAL: &str = "bluetooth-central";
-
 /// The restore identifier this process may request, or `None` when it may not ask for one.
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn identifier() -> Option<String> {
-    #[cfg(target_os = "ios")]
-    {
-        declared_in_bundle()
-    }
-    #[cfg(not(target_os = "ios"))]
-    {
-        None
-    }
+    None
 }
 
-/// The decision itself, separated from how the bundle is read so it can be checked off-device.
 #[cfg(any(target_os = "ios", test))]
-fn declared(
-    background_modes: Option<&[String]>,
-    bundle_identifier: Option<&str>,
-) -> Option<String> {
-    let modes = background_modes?;
-    if !modes.iter().any(|mode| mode == BLUETOOTH_CENTRAL) {
-        return None;
+mod ios {
+    /// The background mode that permits CoreBluetooth state restoration.
+    pub(super) const BLUETOOTH_CENTRAL: &str = "bluetooth-central";
+
+    /// The decision itself, separated from how the bundle is read so it can be checked off-device.
+    pub(super) fn declared(
+        background_modes: Option<&[String]>,
+        bundle_identifier: Option<&str>,
+    ) -> Option<String> {
+        let modes = background_modes?;
+        if !modes.iter().any(|mode| mode == BLUETOOTH_CENTRAL) {
+            return None;
+        }
+        bundle_identifier
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     }
-    bundle_identifier
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
+
+    #[cfg(target_os = "ios")]
+    pub(crate) fn identifier() -> Option<String> {
+        use objc2_foundation::{NSArray, NSBundle, NSString};
+
+        /// The Info.plist key listing the app's background modes.
+        const BACKGROUND_MODES_KEY: &str = "UIBackgroundModes";
+
+        // Every call below is a safe wrapper: the main bundle is immutable, and each value is
+        // converted to an owned Rust string before the retained object drops.
+        let bundle = NSBundle::mainBundle();
+        let bundle_identifier = bundle.bundleIdentifier().map(|value| value.to_string());
+        let mut background_modes: Option<Vec<String>> = None;
+        if let Some(info) = bundle.infoDictionary() {
+            let key = NSString::from_str(BACKGROUND_MODES_KEY);
+            // `NSArray` downcasts only as its unparameterized form; each entry is then asked
+            // whether it is the string this rule looks for.
+            if let Some(value) = info.objectForKey(&key)
+                && let Some(modes) = value.downcast_ref::<NSArray>()
+            {
+                let mut names = Vec::new();
+                for mode in modes.iter() {
+                    if let Some(mode) = mode.downcast_ref::<NSString>() {
+                        names.push(mode.to_string());
+                    }
+                }
+                background_modes = Some(names);
+            }
+        }
+        declared(background_modes.as_deref(), bundle_identifier.as_deref())
+    }
 }
 
 #[cfg(target_os = "ios")]
-fn declared_in_bundle() -> Option<String> {
-    use objc2_foundation::{NSArray, NSBundle, NSString};
+pub(crate) use ios::identifier;
 
-    // Every call below is a safe wrapper: the main bundle is immutable, and each value is
-    // converted to an owned Rust string before the retained object drops.
-    let bundle = NSBundle::mainBundle();
-    let bundle_identifier = bundle.bundleIdentifier().map(|value| value.to_string());
-    let mut background_modes: Option<Vec<String>> = None;
-    if let Some(info) = bundle.infoDictionary() {
-        let key = NSString::from_str(BACKGROUND_MODES_KEY);
-        // `NSArray` downcasts only as its unparameterized form; each entry is then asked
-        // whether it is the string this rule looks for.
-        if let Some(value) = info.objectForKey(&key)
-            && let Some(modes) = value.downcast_ref::<NSArray>()
-        {
-            let mut names = Vec::new();
-            for mode in modes.iter() {
-                if let Some(mode) = mode.downcast_ref::<NSString>() {
-                    names.push(mode.to_string());
-                }
-            }
-            background_modes = Some(names);
-        }
-    }
-    declared(background_modes.as_deref(), bundle_identifier.as_deref())
-}
+#[cfg(test)]
+use ios::{BLUETOOTH_CENTRAL, declared};
 
 #[cfg(test)]
 #[path = "restore_tests.rs"]

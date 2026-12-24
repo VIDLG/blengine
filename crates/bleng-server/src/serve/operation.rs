@@ -62,6 +62,7 @@ impl OperationSlot {
     /// does not leave the timed-out operation running.
     pub(super) async fn wait<T: Send + 'static>(
         &self,
+        daemon: &super::Daemon,
         submission: Result<Arc<Operation<T>>, BlengError>,
         timeout_ms: u64,
     ) -> Result<T, BlengError> {
@@ -71,7 +72,7 @@ impl OperationSlot {
         drop(recorded);
         if matches!(result, Err(BlengError::Timeout)) {
             let cancel = operation.cancel_handle();
-            tokio::spawn(async move {
+            daemon.spawn_tracked(async move {
                 let _ = cancel.cancel().await;
             });
         }

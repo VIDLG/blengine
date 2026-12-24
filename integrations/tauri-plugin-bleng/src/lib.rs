@@ -35,8 +35,40 @@ use tauri::{AppHandle, Manager, Runtime};
 use crate::error::FailureExt;
 use crate::host::HostState;
 
+/// Non-blocking callback that asks the platform for Bluetooth permissions when needed.
+pub(crate) type AskPermission = Arc<dyn Fn() + Send + Sync>;
+
 #[cfg(target_os = "android")]
-mod android;
+#[path = "android.rs"]
+mod platform;
+#[cfg(not(target_os = "android"))]
+mod platform {
+    use std::sync::Arc;
+
+    use bleng::provider::BackendChoice;
+    use bleng_core::AuthorizationState;
+    use tauri::plugin::PluginApi;
+    use tauri::{AppHandle, Runtime};
+
+    use crate::AskPermission;
+
+    pub(crate) fn setup<R: Runtime>(
+        _app: &AppHandle<R>,
+        _api: PluginApi<R, ()>,
+        choice: BackendChoice,
+    ) -> Result<(BackendChoice, AskPermission), Box<dyn std::error::Error>> {
+        // Every non-Android platform has no OS gate to raise here: CoreBluetooth prompts by
+        // itself on first use, and desktop hosts have no dialog.
+        Ok((choice, Arc::new(|| {})))
+    }
+
+    pub(crate) async fn permissions<R: Runtime>(
+        _app: &AppHandle<R>,
+        _ask: bool,
+    ) -> Option<AuthorizationState> {
+        None
+    }
+}
 mod commands;
 mod error;
 mod host;
@@ -121,36 +153,7 @@ pub const PLUGIN_NAME: &str = "bleng";
 pub fn init<R: Runtime>(choice: BackendChoice) -> TauriPlugin<R> {
     Builder::new(PLUGIN_NAME)
         .setup(move |app, api| {
-            // A development lane may name the owner it wants for one launch. Its marker is readable
-            // only here — the app's data directory exists once the app object does — and the app's
-            // own choice stands when there is none. Resolve it before registering the Android
-            // Kotlin plugin so a fake/in-memory launch never triggers live Android permission UI
-            // or initializes the Android BLE seam unnecessarily.
-            #[cfg(all(target_os = "android", feature = "dev-fake-backend"))]
-            let choice = take_requested_owner(app)?.unwrap_or(choice);
-            // Android alone needs platform work before the backend exists: its BLE stack reads the
-            // app's `Context`, which only the shipped Kotlin class hands over — registering it here
-            // constructs that class, and the handle it returns is how a webview's permission
-            // commands reach the OS.
-            #[cfg(target_os = "android")]
-            let ask_permission: Arc<dyn Fn() + Send + Sync> =
-                if matches!(choice, BackendChoice::Android) {
-                    let handle =
-                        api.register_android_plugin("dev.blengine.bleng", "BlengPlugin")?;
-                    app.manage(Arc::new(android::PermissionRequest::new(handle)));
-                    let app = app.clone();
-                    Arc::new(move || android::spawn_permission_request(&app))
-                } else {
-                    let _ = api;
-                    Arc::new(|| {})
-                };
-            // Every other platform has no OS gate to raise: CoreBluetooth prompts by itself the
-            // first time a central is used, and a desktop host has no dialog at all.
-            #[cfg(not(target_os = "android"))]
-            let ask_permission: Arc<dyn Fn() + Send + Sync> = {
-                let _ = api;
-                Arc::new(|| {})
-            };
+            let (choice, ask_permission) = platform::setup(app, api, choice)?;
             // `setup` is not a runtime thread, so assembly blocks here: the one moment every
             // platform creates the owner, after the platform's app object exists and before any
             // webview command can arrive.
@@ -310,29 +313,6 @@ fn install<R: Runtime>(
 /// launch cannot name its owner any other way (a desktop app parses its own flag or environment,
 /// and the iOS workbench reads `BLENG_SCENE_BACKEND` in its own process).
 ///
-/// The marker's name is the plugin's only development literal, and the receipt and every other
-/// scene-lane artifact belong to the app a lane drives. `tests/scenes/spec/receipts.json` declares it
-/// and `tools/tests/scenes/test_receipt_vocabulary.py` pins this literal to it.
-#[cfg(all(target_os = "android", feature = "dev-fake-backend"))]
-fn take_requested_owner<R: Runtime>(
-    app: &AppHandle<R>,
-) -> Result<Option<BackendChoice>, Box<dyn std::error::Error>> {
-    const MARKER: &str = "bleng-scene-backend";
-
-    let Some(marker) = app.path().app_data_dir().ok().map(|dir| dir.join(MARKER)) else {
-        return Ok(None);
-    };
-    let Ok(name) = std::fs::read_to_string(&marker) else {
-        return Ok(None);
-    };
-    let _ = std::fs::remove_file(&marker);
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(BackendChoice::parse(name)?))
-}
-
 /// Releases the owner and reports native resource retirement.
 ///
 /// Call this from the app's exit path (for example `tauri::RunEvent::Exit`) with

@@ -22,6 +22,7 @@ mod cancellation;
 mod command_progress;
 mod connection;
 mod connections;
+mod event_buffer;
 mod gatt;
 mod initialization;
 mod io;
@@ -32,10 +33,8 @@ mod subscriptions;
 mod top_level;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::runtime) mod tests;
 
-#[cfg(test)]
-pub(super) use cancellation::CancellationReceiver;
 pub(super) use cancellation::{CancellationDecision, CancellationStart};
 use command_progress::{BufferedEventDisposition, CommandProgress};
 pub(super) use command_progress::{DispatchAction, DispatchResolution, ReconciliationFault};
@@ -374,21 +373,22 @@ impl ReservationCoordinator {
             return Ok(None);
         };
         let route = self.route_for_event(&event);
-        let event = match (event, route) {
+        match (event, route) {
             (event @ BleEvent::ConnectionStateChanged { .. }, _) => {
-                self.connections.gate_event(event)?
+                self.connections.gate_event(event)
             }
             (event, Some(CommandRoute::Connection { connection_id })) => {
-                self.connections.gate_event_for_conn(connection_id, event)?
+                self.connections.gate_event_for_conn(connection_id, event)
             }
-            (event, Some(CommandRoute::TopLevel(kind))) => {
-                self.top_level.gate_event(kind, event)?
+            (event, Some(CommandRoute::TopLevel(kind))) => self.top_level.gate_event(kind, event),
+            (event, Some(CommandRoute::ScanStart | CommandRoute::ScanStop)) => {
+                self.scan.gate_event(event)
             }
-            (event, _) => self.connections.gate_event(event)?,
-        };
-        match event {
-            Some(event) => self.scan.gate_event(event),
-            None => Ok(None),
+            (event, Some(CommandRoute::Initialization)) => Ok(Some(event)),
+            (event, None) => match self.connections.gate_event(event)? {
+                Some(event) => self.scan.gate_event(event),
+                None => Ok(None),
+            },
         }
     }
 

@@ -169,33 +169,28 @@ async fn a_session_drives_the_whole_front_end_flow() {
         find_characteristic(&view.services, "fff1", None).expect("characteristic");
     assert!(found.properties.readable && found.properties.notifiable);
 
+    let target = CharacteristicTarget {
+        connection: &connection,
+        gatt_session: &view.session,
+        characteristic: &characteristic,
+    };
     write_characteristic(
         &mut session,
-        &connection,
-        &view.session,
-        &characteristic,
+        target,
         b"hello",
         WriteType::WithResponse,
         Duration::from_secs(5),
     )
     .await
     .expect("write");
-    let value = read_characteristic(
-        &mut session,
-        &connection,
-        &view.session,
-        &characteristic,
-        Duration::from_secs(5),
-    )
-    .await
-    .expect("read");
+    let value = read_characteristic(&mut session, target, Duration::from_secs(5))
+        .await
+        .expect("read");
     assert_eq!(value, b"hello", "the fake echoes writes on read");
 
     let subscription = subscribe(
         &mut session,
-        &connection,
-        &view.session,
-        &characteristic,
+        target,
         NotificationModeRequest::RequireNotification,
         Duration::from_secs(5),
     )

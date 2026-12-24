@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import '../generated/bleng_core.dart' as core;
 import '../generated/bleng_ffi.dart' as ffi;
@@ -210,6 +211,115 @@ final class LanePullGuard {
   }
 
   void release() => _pending = false;
+}
+
+/// Shared single-consumer batched pull cursor for scan and notification lanes.
+///
+/// Draining bursts in one FFI crossing prevents a briefly busy Dart isolate from overflowing the
+/// Rust lane, while preserving terminal events across concurrent owner close and guarding against
+/// overlapping pulls or post-detach delivery.
+final class BatchedPullCursor<TRawBatch, TEvent, TEnded extends TEvent> {
+  BatchedPullCursor({
+    required String detachedMessage,
+    required String busyMessage,
+    required String bridgeMessage,
+    required bool Function() isOwnerAvailable,
+    required TEvent Function() ownerClosedEvent,
+    required Future<TRawBatch> Function(int timeoutMs) pullRawBatch,
+    required List<TEvent> Function(TRawBatch batch) decodeBatch,
+    required void Function() detachNative,
+  })  : _detachedMessage = detachedMessage,
+        _bridgeMessage = bridgeMessage,
+        _isOwnerAvailable = isOwnerAvailable,
+        _ownerClosedEvent = ownerClosedEvent,
+        _pullRawBatch = pullRawBatch,
+        _decodeBatch = decodeBatch,
+        _detachNative = detachNative,
+        _guard = LanePullGuard(busyMessage);
+
+  final String _detachedMessage;
+  final String _bridgeMessage;
+  final bool Function() _isOwnerAvailable;
+  final TEvent Function() _ownerClosedEvent;
+  final Future<TRawBatch> Function(int timeoutMs) _pullRawBatch;
+  final List<TEvent> Function(TRawBatch batch) _decodeBatch;
+  final void Function() _detachNative;
+
+  final Queue<TEvent> _buffered = Queue<TEvent>();
+  bool _detached = false;
+  final LanePullGuard _guard;
+
+  Future<TEvent> nextEvent([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
+    if (_detached) {
+      throw _detachedException();
+    }
+    // Acquire the single-pull guard first so a concurrent caller cannot mutate `_buffered`.
+    _guard.acquire();
+    try {
+      if (!_isOwnerAvailable()) {
+        final terminal = _buffered.whereType<TEnded>().firstOrNull;
+        _buffered.clear();
+        return terminal ?? _ownerClosedEvent();
+      }
+      if (_buffered.isNotEmpty) {
+        return _buffered.removeFirst();
+      }
+      final batch = await _pullRawBatch(timeoutMs);
+      if (_detached) {
+        _buffered.clear();
+        throw _detachedException();
+      }
+      final items = _decodeBatch(batch);
+      if (!_isOwnerAvailable()) {
+        final terminal = items.whereType<TEnded>().firstOrNull;
+        _buffered.clear();
+        return terminal ?? _ownerClosedEvent();
+      }
+      final first = items.first;
+      for (var i = 1; i < items.length; i++) {
+        _buffered.addLast(items[i]);
+      }
+      return first;
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _bridgeMessage));
+    } finally {
+      _guard.release();
+    }
+  }
+
+  Stream<TEvent> events({
+    Duration pollTimeout = defaultStreamPollTimeout,
+  }) =>
+      pullLaneStream<TEvent>(
+        guard: _guard,
+        nextEvent: nextEvent,
+        isTerminal: (event) => event is TEnded,
+        onDetach: detach,
+        pollTimeout: pollTimeout,
+      );
+
+  void detach() {
+    _detached = true;
+    _buffered.clear();
+    try {
+      _detachNative();
+    } catch (_) {
+      // Detach is observation-only; there is no native teardown to report.
+    }
+  }
+
+  BlengOperationException _detachedException() => BlengOperationException(
+        BlengFailureInfo(
+          domain: core.FailureDomain.delivery,
+          code: 'delivery.detached',
+          message: _detachedMessage,
+        ),
+      );
 }
 
 /// Exposes a bounded pull cursor as a single-subscription Dart [Stream].

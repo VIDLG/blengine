@@ -91,7 +91,7 @@ fn two_links() -> (
     let fast = std::sync::Arc::new(NotificationDelivery::new(ENABLE_CMD.into(), source()));
     router.install_notification_for_test(&slow);
     router.install_notification_for_test(&fast);
-    router.publish_event(&BleEvent::NotificationStateChanged {
+    router.publish(BleEvent::NotificationStateChanged {
         command_id: 11.into(),
         connection_id: 5.into(),
         gatt_session_id: 6.into(),
@@ -99,15 +99,15 @@ fn two_links() -> (
         characteristic_id: CHAR_ID.into(),
         state: NotificationState::Enabled { actual_mode: None },
     });
-    router.publish_event(&enabled_event());
+    router.publish(enabled_event());
     (router, slow, fast)
 }
 
 #[test]
 fn reenable_keeps_old_backlog_without_routing_values_or_overflow_to_the_wrong_lane() {
     let (router, _slow, old) = two_links();
-    router.publish_event(&value_event(vec![1]));
-    router.publish_event(&disabled_event());
+    router.publish(value_event(vec![1]));
+    router.publish(disabled_event());
     let new = std::sync::Arc::new(NotificationDelivery::new(12.into(), source()));
     router.install_notification_for_test(&new);
     router.fail_notification_overflow(
@@ -116,7 +116,7 @@ fn reenable_keeps_old_backlog_without_routing_values_or_overflow_to_the_wrong_la
         SUB_ID.into(),
         CHAR_ID.into(),
     );
-    router.publish_event(&BleEvent::NotificationStateChanged {
+    router.publish(BleEvent::NotificationStateChanged {
         command_id: 12.into(),
         connection_id: CONN_ID.into(),
         gatt_session_id: SESSION_ID.into(),
@@ -124,8 +124,8 @@ fn reenable_keeps_old_backlog_without_routing_values_or_overflow_to_the_wrong_la
         characteristic_id: CHAR_ID.into(),
         state: NotificationState::Enabled { actual_mode: None },
     });
-    router.publish_event(&value_event(vec![2]));
-    router.publish_event(&BleEvent::NotificationReceived {
+    router.publish(value_event(vec![2]));
+    router.publish(BleEvent::NotificationReceived {
         connection_id: CONN_ID.into(),
         gatt_session_id: SESSION_ID.into(),
         subscription_id: 13.into(),
@@ -156,7 +156,7 @@ fn independent_notification_does_not_wait_for_another_links_queue_lock() {
         let guard = slow.state.lock().unwrap();
         let (done, progress) = std::sync::mpsc::channel();
         scope.spawn(move || {
-            router.publish_event(&value_event(vec![1]));
+            router.publish(value_event(vec![1]));
             done.send(()).unwrap();
         });
         let result = progress.recv_timeout(std::time::Duration::from_secs(2));
@@ -175,14 +175,14 @@ fn overflow_on_a_slow_link_does_not_drop_or_reorder_peer_batches() {
     let mut expected = 0u32;
     let count = super::MAX_NOTIFICATION_VALUES as u32 + 1;
     for sequence in 0..count {
-        router.publish_event(&BleEvent::NotificationReceived {
+        router.publish(BleEvent::NotificationReceived {
             connection_id: 5.into(),
             gatt_session_id: 6.into(),
             subscription_id: 7.into(),
             characteristic_id: CHAR_ID.into(),
             value: vec![0xff],
         });
-        router.publish_event(&value_event(sequence.to_le_bytes().to_vec()));
+        router.publish(value_event(sequence.to_le_bytes().to_vec()));
         if (sequence + 1) % 64 == 0 {
             let mut pull = pin!(fast.next_events(64));
             let Poll::Ready(Ok(batch)) = poll_once(pull.as_mut()) else {
@@ -207,7 +207,7 @@ fn overflow_on_a_slow_link_does_not_drop_or_reorder_peer_batches() {
     );
     assert_eq!(slow.snapshot().queued_bytes, 0);
     assert!(!slow.is_native_ended());
-    router.publish_event(&disabled_event());
+    router.publish(disabled_event());
     while expected < count {
         assert_eq!(
             next_ready(&fast),
@@ -484,7 +484,7 @@ fn offline_stress_notification_bursts_at_both_limits() {
         for index in 0..MAX_NOTIFICATION_VALUES {
             let mut bytes = vec![0x5a; size];
             bytes[..8].copy_from_slice(&(received + index as u64).to_le_bytes());
-            router.publish_event(&value_event(bytes));
+            router.publish(value_event(bytes));
         }
         let full = fast.snapshot();
         assert_eq!(full.queued_values, MAX_NOTIFICATION_VALUES as u64);
@@ -514,7 +514,7 @@ fn offline_stress_notification_bursts_at_both_limits() {
     }
     assert_eq!(slow.snapshot().queued_values, 0);
     assert_eq!(received, 128 * MAX_NOTIFICATION_VALUES as u64);
-    router.publish_event(&disabled_event());
+    router.publish(disabled_event());
     assert_eq!(
         next_ready(&fast),
         Ok(NotificationEvent::Ended(NotificationEnd {

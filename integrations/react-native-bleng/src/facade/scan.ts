@@ -13,13 +13,13 @@ import type {
 import { AndroidScanMode, AndroidScanPhy } from '../generated/bleng_core'
 import type { ScanOptions } from '../generated/bleng_core'
 import type {
-  CentralLike,
   CentralScanLike,
   ForeignScanAdvertisement,
   ForeignScanBatch,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
 import { scanInteger } from '../shared-js'
+import type { LaneOwner } from './adapter'
 import { copyByteArray, copyUint8Array } from './bytes'
 import {
   bridgeFailure,
@@ -29,7 +29,7 @@ import {
   toFfiFailure,
   toScanEnd,
 } from './errors'
-import { pullLaneEvents } from './events'
+import { BatchedPullCursor } from './events'
 import { wrapOperation } from './operation'
 import { wrapPeripheral } from './peripheral'
 
@@ -43,19 +43,10 @@ const SCAN_BRIDGE_MESSAGE = 'Native scan bridge failed.'
  */
 const SCAN_BATCH = 64
 
-/** What the central hands the scan facade. */
-export interface ScanOwner {
-  readonly central: CentralLike
-  /** False once the owner is closing/closed, so no submission can race shutdown. */
-  readonly isAvailable: () => boolean
-  /** False only once owner retirement actually completed (`ownerClosed: true`). */
-  readonly isObservationOpen?: () => boolean
-}
-
 /**
  * Submits one scan against the generated `Central`.
  */
-export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): BlengScan {
+export function beginScan(owner: LaneOwner, options: BlengScanOptions = {}): BlengScan {
   if (!owner.isAvailable()) {
     throw new BlengOperationError(centralClosedFailure())
   }
@@ -72,15 +63,26 @@ export function beginScan(owner: ScanOwner, options: BlengScanOptions = {}): Ble
 }
 
 class CentralScanFacade implements BlengScan {
-  /** Items already pulled from native in a batch but not yet handed to the caller, in order. */
-  private buffered: BlengScanEvent[] = []
-  private detached = false
-  private pulling = false
+  private readonly cursor: BatchedPullCursor<ForeignScanBatch, BlengScanEvent>
 
   constructor(
     private readonly scan: CentralScanLike,
-    private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {}
+    isOwnerAvailable: () => boolean = () => true,
+  ) {
+    this.cursor = new BatchedPullCursor<ForeignScanBatch, BlengScanEvent>({
+      detachedMessage: 'scan observation was detached',
+      busyMessage: 'another scan pull is pending',
+      bridgeMessage: SCAN_BRIDGE_MESSAGE,
+      isOwnerAvailable,
+      ownerClosedEvent: () => ({
+        kind: 'ended',
+        ended: { reason: 'ownerClosed', failure: undefined },
+      }),
+      pullRawBatch: (timeoutMs) => this.scan.nextObservations(SCAN_BATCH, timeoutMs),
+      decodeBatch: (batch) => toScanBatch(batch, isOwnerAvailable),
+      detachNative: () => this.scan.detach(),
+    })
+  }
 
   get isScanning(): boolean {
     try {
@@ -107,69 +109,12 @@ class CentralScanFacade implements BlengScan {
     }
   }
 
-  async nextEvent(timeoutMs?: number): Promise<BlengScanEvent> {
-    const budget = resolveTimeoutMs(timeoutMs)
-    if (this.detached) {
-      throw new BlengOperationError({
-        domain: 'delivery',
-        code: 'delivery.detached',
-        message: 'scan observation was detached',
-      })
-    }
-    // Check `pulling` first so a concurrent caller cannot mutate `buffered` while a pull is active.
-    if (this.pulling) {
-      throw new BlengOperationError({
-        domain: 'delivery',
-        code: 'delivery.pull_busy',
-        message: 'another scan pull is pending',
-      })
-    }
-    if (!this.isOwnerAvailable()) {
-      const terminal = this.buffered.find((item) => item.kind === 'ended')
-      this.buffered = []
-      return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
-    }
-    const ready = this.buffered.shift()
-    if (ready !== undefined) {
-      return ready
-    }
-    this.pulling = true
-    try {
-      const batch = await this.scan.nextObservations(SCAN_BATCH, budget)
-      if (this.detached) {
-        this.buffered = []
-        throw new BlengOperationError({
-          domain: 'delivery',
-          code: 'delivery.detached',
-          message: 'scan observation was detached',
-        })
-      }
-      const items = toScanBatch(batch, this.isOwnerAvailable)
-      // Preserve an explicit native terminal (e.g. failed/overflowed) even if close() finished
-      // concurrently; drop stale non-terminal advertisements once the owner is closed.
-      if (!this.isOwnerAvailable()) {
-        const terminal = items.find((item) => item.kind === 'ended')
-        this.buffered = []
-        return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed', failure: undefined } }
-      }
-      this.buffered = items
-      return this.buffered.shift() as BlengScanEvent
-    } catch (error) {
-      if (error instanceof BlengOperationError) {
-        throw error
-      }
-      throw new BlengOperationError(toFfiFailure(error, SCAN_BRIDGE_MESSAGE))
-    } finally {
-      this.pulling = false
-    }
+  nextEvent(timeoutMs?: number): Promise<BlengScanEvent> {
+    return this.cursor.nextEvent(timeoutMs)
   }
 
   events(options?: BlengEventsOptions): AsyncIterable<BlengScanEvent> {
-    return pullLaneEvents(
-      (timeoutMs) => this.nextEvent(timeoutMs),
-      () => this.detach(),
-      options,
-    )
+    return this.cursor.events(options)
   }
 
   beginStop(): BlengOperation<void> {
@@ -181,14 +126,7 @@ class CentralScanFacade implements BlengScan {
   }
 
   detach(): void {
-    this.detached = true
-
-    this.buffered = []
-    try {
-      this.scan.detach()
-    } catch {
-      // Detach is observation-only; a failure here has no native stop to report.
-    }
+    this.cursor.detach()
   }
 }
 

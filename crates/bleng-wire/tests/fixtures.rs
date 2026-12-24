@@ -85,7 +85,7 @@ fn assert_wire_invariants(value: &Value, path: &str) {
                         "{here} must be a number or null, not {item}"
                     );
                 }
-                if matches!(key.as_str(), "value" | "data") {
+                if matches!(key.as_str(), "value" | "data" | "payload") {
                     let text = item
                         .as_str()
                         .unwrap_or_else(|| panic!("{here} must be a base64 string, not {item}"));

@@ -3,20 +3,7 @@ use bleng_core::{
 };
 
 use super::command_progress::ReconciliationFault;
-
-/// Maximum number of public events retained by one connection or scan scope
-/// while cancellation ordering is unresolved.
-const MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE: usize = 64;
-/// Sub-budget for high-rate data events (`AdvertisementObserved` / `NotificationReceived`) so a
-/// noisy peripheral burst never starves control/terminal events or faults the entire runtime.
-const MAX_DEFERRED_DATA_EVENTS_PER_SCOPE: usize = 48;
-
-fn is_high_rate_data_event(event: &BleEvent) -> bool {
-    matches!(
-        event,
-        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
-    )
-}
+use super::event_buffer::{BoundedEventBuffer, BufferOutcome};
 
 /// Publication ordering owned by one connection or scan session. Pending
 /// control delays the whole scope so passive teardown cannot overtake earlier
@@ -27,7 +14,7 @@ pub(super) struct ScopedPublication {
     // This is a scope-wide FIFO, not a per-command queue. A passive event may
     // have no command ID but still must not overtake an unresolved cancellation
     // in the same connection or scan session.
-    events: Vec<BleEvent>,
+    events: BoundedEventBuffer,
 }
 
 /// Independent facts selected by the owning reservation for one publication
@@ -93,48 +80,21 @@ impl ScopedPublication {
         // keep deferring even if this particular event is not command-correlated;
         // otherwise a later event could overtake an earlier buffered event.
         if gate.cancellation_pending || !self.events.is_empty() {
-            if is_high_rate_data_event(event) {
-                let buffered_data = self
-                    .events
-                    .iter()
-                    .filter(|existing| is_high_rate_data_event(existing))
-                    .count();
-                if buffered_data >= MAX_DEFERRED_DATA_EVENTS_PER_SCOPE
-                    || self.events.len() >= MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE
-                {
-                    return Ok(match event {
-                        BleEvent::AdvertisementObserved { .. } => PublicationDecision::Suppress,
-                        BleEvent::NotificationReceived {
-                            connection_id,
-                            gatt_session_id,
-                            subscription_id,
-                            characteristic_id,
-                            ..
-                        } => {
-                            if super::has_earlier_subscription_terminal(
-                                &self.events,
-                                *connection_id,
-                                *gatt_session_id,
-                                *subscription_id,
-                            ) {
-                                PublicationDecision::Suppress
-                            } else {
-                                PublicationDecision::OverflowNotification {
-                                    connection_id: *connection_id,
-                                    gatt_session_id: *gatt_session_id,
-                                    subscription_id: *subscription_id,
-                                    characteristic_id: *characteristic_id,
-                                }
-                            }
-                        }
-                        _ => unreachable!(),
-                    });
-                }
-            } else if self.events.len() >= MAX_DEFERRED_PUBLIC_EVENTS_PER_SCOPE {
-                return Err(ReconciliationFault::BufferOverflow);
-            }
-            self.events.push(event.clone());
-            return Ok(PublicationDecision::Defer);
+            return Ok(match self.events.push(event.clone())? {
+                BufferOutcome::Admitted => PublicationDecision::Defer,
+                BufferOutcome::Suppressed => PublicationDecision::Suppress,
+                BufferOutcome::OverflowNotification {
+                    connection_id,
+                    gatt_session_id,
+                    subscription_id,
+                    characteristic_id,
+                } => PublicationDecision::OverflowNotification {
+                    connection_id,
+                    gatt_session_id,
+                    subscription_id,
+                    characteristic_id,
+                },
+            });
         }
         Ok(PublicationDecision::Publish)
     }
@@ -162,6 +122,6 @@ impl ScopedPublication {
         }
         // `take` both preserves the original order and reopens immediate
         // publication for the next event in this scope.
-        std::mem::take(&mut self.events)
+        self.events.take()
     }
 }

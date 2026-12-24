@@ -98,13 +98,9 @@ pub(super) enum TrySendBeginError {
 /// Single serialized owner of Bleng orchestration state.
 pub(crate) struct BlengActor {
     pub(super) observations: Arc<ObservationRouter>,
-    #[cfg(test)]
-    public_event_tx: Option<mpsc::Sender<BleEvent>>,
     inbox_tx: mpsc::UnboundedSender<InboxItem>,
     lifecycle: Arc<RuntimeLifecycle>,
     waiters: WaiterRegistry,
-    #[cfg(test)]
-    test_command_id_gen: Arc<IdGenerator>,
     resource_id_gen: Arc<IdGenerator>,
     reservations: ReservationCoordinator,
     /// Same-connection submissions waiting for that connection's in-flight dispatch to answer, in
@@ -115,21 +111,15 @@ pub(crate) struct BlengActor {
 impl BlengActor {
     pub(super) fn new(
         observations: Arc<ObservationRouter>,
-        #[cfg(test)] public_event_tx: Option<mpsc::Sender<BleEvent>>,
         inbox_tx: mpsc::UnboundedSender<InboxItem>,
         lifecycle: Arc<RuntimeLifecycle>,
         resource_id_gen: Arc<IdGenerator>,
-        #[cfg(test)] test_command_id_gen: Arc<IdGenerator>,
     ) -> Self {
         Self {
             observations,
-            #[cfg(test)]
-            public_event_tx,
             inbox_tx,
             lifecycle,
             waiters: WaiterRegistry::new(),
-            #[cfg(test)]
-            test_command_id_gen,
             resource_id_gen,
             reservations: ReservationCoordinator::default(),
             parked: std::collections::VecDeque::new(),
@@ -148,11 +138,29 @@ impl BlengActor {
                     let Some(item) = item else {
                         break;
                     };
-                    self.handle_inbox_item(item).await;
+                    #[cfg(test)]
+                    if let InboxItem::Test(run) = item {
+                        let parked_before = self.parked.len();
+                        run(&mut self).await;
+                        if !self.parked.is_empty() && self.parked.len() == parked_before {
+                            self.admit_parked();
+                        }
+                        continue;
+                    }
+                    self.handle_inbox_item(item);
                 }
                 _ = shutdown_token.cancelled() => {
                     while let Ok(item) = inbox_rx.try_recv() {
-                        self.handle_inbox_item(item).await;
+                        #[cfg(test)]
+                        if let InboxItem::Test(run) = item {
+                            let parked_before = self.parked.len();
+                            run(&mut self).await;
+                            if !self.parked.is_empty() && self.parked.len() == parked_before {
+                                self.admit_parked();
+                            }
+                            continue;
+                        }
+                        self.handle_inbox_item(item);
                     }
                     break;
                 }
@@ -162,16 +170,6 @@ impl BlengActor {
         // answers through its own submission instead of being dropped unanswered.
         for (item, _permit) in std::mem::take(&mut self.parked) {
             (item.run)(&mut self);
-        }
-    }
-
-    async fn handle_inbox_item(&mut self, item: InboxItem) {
-        let parked_before = self.parked.len();
-        self.dispatch_inbox_item(item).await;
-        // A parked submission can only become admissible after something else happened (a
-        // dispatch answer, an event, a cancellation result), never because another one parked.
-        if !self.parked.is_empty() && self.parked.len() == parked_before {
-            self.admit_parked();
         }
     }
 
@@ -190,14 +188,16 @@ impl BlengActor {
     /// answer. Admitting one usually dispatches it, which blocks that connection's later entries
     /// again until the new dispatch answers.
     fn admit_parked(&mut self) {
-        let mut blocked = std::collections::HashSet::new();
+        let mut blocked: Vec<ConnectionId> = Vec::new();
         let mut keep = std::collections::VecDeque::new();
         for (item, permit) in std::mem::take(&mut self.parked) {
             let connection = item.scope.expect("only scoped submissions park");
             if blocked.contains(&connection)
                 || self.reservations.connection_awaits_dispatch(connection)
             {
-                blocked.insert(connection);
+                if !blocked.contains(&connection) {
+                    blocked.push(connection);
+                }
                 keep.push_back((item, permit));
                 continue;
             }
@@ -207,7 +207,7 @@ impl BlengActor {
         self.parked = keep;
     }
 
-    async fn dispatch_inbox_item(&mut self, item: InboxItem) {
+    fn handle_inbox_item(&mut self, item: InboxItem) {
         match item {
             InboxItem::Begin(item, permit) => {
                 if self.should_park(item.scope) {
@@ -232,13 +232,16 @@ impl BlengActor {
             InboxItem::Internal(internal) => match internal {
                 InternalCompletion::DispatchResolved(message) => {
                     self.handle_dispatch_result(message.id, message.result);
+                    if !self.parked.is_empty() {
+                        self.admit_parked();
+                    }
                 }
                 InternalCompletion::CancellationResolved(message) => {
                     self.handle_cancellation_result(message.id, message.result);
                 }
             },
             #[cfg(test)]
-            InboxItem::Test(run) => run(self).await,
+            InboxItem::Test(_) => unreachable!("InboxItem::Test is handled in BlengActor::run"),
         }
     }
 
@@ -788,10 +791,6 @@ impl BlengActor {
     /// Control events remain available to the actor after observation delivery.
     fn publish_event(&self, event: BleEvent) -> Result<Option<BleEvent>, WaiterError> {
         self.require_open()?;
-        #[cfg(test)]
-        if let Some(tx) = &self.public_event_tx {
-            let _ = tx.try_send(event.clone());
-        }
         Ok(self.observations.publish(event))
     }
 

@@ -112,7 +112,7 @@ enum Route {
 struct DeliveryState {
     route: Route,
     ended_before_bind: Vec<ScanSessionId>,
-    advertisements: VecDeque<AdvertisementObservation>,
+    advertisements: VecDeque<(AdvertisementObservation, usize)>,
     bytes: usize,
     stop_bytes: usize,
     detached: bool,
@@ -152,20 +152,19 @@ impl DeliveryState {
         }
     }
 
-    fn admit_advertisement(&mut self, advertisement: &AdvertisementObservation) -> bool {
+    fn admit_advertisement(&mut self, advertisement: &AdvertisementObservation) -> Option<usize> {
         if self.advertisement_count() == MAX_SCAN_ADVERTISEMENTS {
             self.fail(ScanDeliveryError::AdvertisementOverflow);
-            return false;
+            return None;
         }
-        let bytes = self
-            .bytes
-            .saturating_add(advertisement_bytes(advertisement));
+        let item_bytes = advertisement_bytes(advertisement);
+        let bytes = self.bytes.saturating_add(item_bytes);
         if bytes > MAX_SCAN_DATA_BYTES {
             self.fail(ScanDeliveryError::ByteOverflow);
-            return false;
+            return None;
         }
         self.bytes = bytes;
-        true
+        Some(item_bytes)
     }
 
     fn offer_bound(&mut self, event: ScanEvent) {
@@ -179,10 +178,10 @@ impl DeliveryState {
             ScanEvent::Advertisement { advertisement }
                 if advertisement.scan_session_id == scan_id =>
             {
-                if !self.admit_advertisement(&advertisement) {
+                let Some(item_bytes) = self.admit_advertisement(&advertisement) else {
                     return;
-                }
-                self.advertisements.push_back(advertisement);
+                };
+                self.advertisements.push_back((advertisement, item_bytes));
             }
             ScanEvent::Stopped {
                 scan_id: source,
@@ -356,7 +355,7 @@ impl ScanDelivery {
             }
             _ if matches!(state.route, Route::Bound(_)) => state.offer_bound(event),
             ScanEvent::Advertisement { advertisement } => {
-                if !state.admit_advertisement(advertisement) {
+                if state.admit_advertisement(advertisement).is_none() {
                     drop(state);
                     self.changed.notify_one();
                     return;
@@ -467,8 +466,10 @@ impl ScanDelivery {
         state.detached || state.native_ended || matches!(state.terminal, Some(Ok(_)))
     }
 
-    /// Cancel-safe pending pull. Dropping this future never stops scanning.
-    pub async fn next_event(&self) -> Result<ScanEvent, ScanDeliveryError> {
+    async fn pull<R>(
+        &self,
+        mut take: impl FnMut(&mut DeliveryState) -> Option<Result<R, ScanDeliveryError>>,
+    ) -> Result<R, ScanDeliveryError> {
         let Some(_pull) = PullGuard::acquire(&self.pulling) else {
             return Err(ScanDeliveryError::PullBusy);
         };
@@ -476,18 +477,28 @@ impl ScanDelivery {
             let changed = self.changed.notified();
             {
                 let mut state = self.lock();
-                if let Some(advertisement) = state.advertisements.pop_front() {
-                    state.bytes -= advertisement_bytes(&advertisement);
-                    return Ok(ScanEvent::Advertisement { advertisement });
-                }
-                if let Some(terminal) = &state.terminal {
-                    return terminal
-                        .clone()
-                        .map(|(scan_id, result)| ScanEvent::Stopped { scan_id, result });
+                if let Some(ready) = take(&mut state) {
+                    return ready;
                 }
             }
             changed.await;
         }
+    }
+
+    /// Cancel-safe pending pull. Dropping this future never stops scanning.
+    pub async fn next_event(&self) -> Result<ScanEvent, ScanDeliveryError> {
+        self.pull(|state| {
+            if let Some((advertisement, item_bytes)) = state.advertisements.pop_front() {
+                state.bytes -= item_bytes;
+                return Some(Ok(ScanEvent::Advertisement { advertisement }));
+            }
+            state.terminal.as_ref().map(|terminal| {
+                terminal
+                    .clone()
+                    .map(|(scan_id, result)| ScanEvent::Stopped { scan_id, result })
+            })
+        })
+        .await
     }
 
     /// Cancel-safe batched pull: waits for at least one event, then drains up to `max` (≥ 1)
@@ -495,41 +506,34 @@ impl ScanDelivery {
     /// terminal is appended after the last buffered advertisement when it fits.
     pub async fn next_events(&self, max: usize) -> Result<Vec<ScanEvent>, ScanDeliveryError> {
         let max = max.max(1);
-        let Some(_pull) = PullGuard::acquire(&self.pulling) else {
-            return Err(ScanDeliveryError::PullBusy);
-        };
-        loop {
-            let changed = self.changed.notified();
-            {
-                let mut state = self.lock();
-                if !state.advertisements.is_empty() {
-                    let mut batch = Vec::with_capacity(max.min(state.advertisements.len() + 1));
-                    while batch.len() < max {
-                        let Some(advertisement) = state.advertisements.pop_front() else {
-                            break;
-                        };
-                        state.bytes -= advertisement_bytes(&advertisement);
-                        batch.push(ScanEvent::Advertisement { advertisement });
-                    }
-                    if batch.len() < max
-                        && state.advertisements.is_empty()
-                        && let Some(Ok((scan_id, result))) = &state.terminal
-                    {
-                        batch.push(ScanEvent::Stopped {
-                            scan_id: *scan_id,
-                            result: result.clone(),
-                        });
-                    }
-                    return Ok(batch);
+        self.pull(|state| {
+            if !state.advertisements.is_empty() {
+                let mut batch = Vec::with_capacity(max.min(state.advertisements.len() + 1));
+                while batch.len() < max {
+                    let Some((advertisement, item_bytes)) = state.advertisements.pop_front() else {
+                        break;
+                    };
+                    state.bytes -= item_bytes;
+                    batch.push(ScanEvent::Advertisement { advertisement });
                 }
-                if let Some(terminal) = &state.terminal {
-                    return terminal
-                        .clone()
-                        .map(|(scan_id, result)| vec![ScanEvent::Stopped { scan_id, result }]);
+                if batch.len() < max
+                    && state.advertisements.is_empty()
+                    && let Some(Ok((scan_id, result))) = &state.terminal
+                {
+                    batch.push(ScanEvent::Stopped {
+                        scan_id: *scan_id,
+                        result: result.clone(),
+                    });
                 }
+                return Some(Ok(batch));
             }
-            changed.await;
-        }
+            state.terminal.as_ref().map(|terminal| {
+                terminal
+                    .clone()
+                    .map(|(scan_id, result)| vec![ScanEvent::Stopped { scan_id, result }])
+            })
+        })
+        .await
     }
 
     pub fn snapshot(&self) -> ScanDeliverySnapshot {

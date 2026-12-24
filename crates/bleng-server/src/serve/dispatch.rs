@@ -41,7 +41,7 @@ impl SessionContext<'_> {
         &self,
         op: Result<Arc<bleng::Operation<T>>, BlengError>,
     ) -> Result<T, BlengError> {
-        self.slot.wait(op, OPERATION_TIMEOUT_MS).await
+        self.slot.wait(self.daemon, op, OPERATION_TIMEOUT_MS).await
     }
 
     pub(super) fn connection(&self, raw: &str) -> Result<ConnectionId, String> {

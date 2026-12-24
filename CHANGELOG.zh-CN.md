@@ -18,11 +18,12 @@
 
 - **核心 Rust 引擎、FFI 生命周期与平台后端（`bleng`、`bleng-ffi`、`bleng-backend-kit`、`backends/apple`、`backends/android`）**：
   - 将 `bleng` 入口许可拆分为独立的控制事件、广播与按订阅隔离的通知预算，防止高频扫描或对端洪泛饿死健康订阅；通过 `SlotState` + `DeliveryGuard` 在 `wait()` 取消时保留已就绪操作句柄，确保关闭排空遇发布失败时不会跳过后端销毁，并将 `ScanDelivery::wait_native_ended()` 隔离至独立通知通道。
-  - 加固 `crates/bleng-ffi` 跨语言宿主回收与重载屏障：新增 `InFlightStart`/`InFlightShutdown` 强制回收与共享 `watch` 销毁屏障（`ForceRetireGuard`），导出 C-ABI `bleng_central_finalize_owner` 供 Dart `NativeFinalizer` 同步挂载（Apple FFI 锚点 349 符号并纳入 Android AAR JNI 审计），并在进入关闭受理时立即注销 `LIVE_CENTRALS`。
+  - 加固 `crates/bleng-ffi` 跨语言宿主回收与重载屏障：启用全 crate `#![deny(unsafe_code)]`，将 C-ABI 保留入口（`bleng_central_{retain,retire,finalize_owner}`，Apple FFI 锚点 349 符号并纳入 Android AAR JNI 审计）收口至无条件编译的 `src/retention/abi.rs`，新增 `InFlightStart`/`InFlightShutdown` 强制回收、共享 `watch` 销毁屏障（`ForceRetireGuard`）及受预算约束的后台回滚销毁，并在进入关闭受理时立即注销 `LIVE_CENTRALS`。
+  - 修复 `crates/bleng-backend-kit` 中 `TimerService::shutdown()` 从定时器线程自身重入调用时过早取走 worker `JoinHandle` 导致外部停机无法等待退出的问题。
   - 加固 `backends/apple`：派发前拒绝超长 `WriteWithoutResponse` 载荷，非 `PoweredOn` 时跳过 `cancelPeripheralConnection:` 并隔离断链直至排空/恢复，在评估管理器替换前清理失效恢复扫描态，并串行化 `dispose_inner()` 与代理队列排空及重入保护。
   - 加固 `backends/android` 与 `BlengSeam.java`（33 个 R8 守护静态 JNI 入口）：活跃会话强制仅查拓扑缓存、在 `gattCallbackHandler` 串行化 API < 33 写操作并带取消认领、隔离并发 `refreshGattCache` 与发现/I/O、在清订阅完成后派发挂起发现、为 `removeBond` 增加单调令牌与有界 LRU 水位线、在释放租约前新增 `closeAllGatts`/`stopAnyScan`/`drainGattCallbacks` 清理，并防护 OEM 空回调。
 - **跨端集成、Daemon 服务端、CLI、Dashboard 与 Quickstart 示例**：
-  - **Flutter 与 React Native**：在 Android/iOS/macOS 插件补齐按 isolate 隔离的 Flutter Hot Restart 回收屏障；在 RN 与 Flutter 扫描/订阅 Facade 销毁期保留已缓冲/在途的显式原生终结事件；修复 Swift Release ARC `deinit` 锁序；修正 `hook/build.dart` 在 `BLENG_MACOS_DYLIB` 为空字符串时的回退逻辑。
+  - **Flutter 与 React Native**：在 Android/iOS/macOS 插件补齐按 isolate 隔离的 Flutter Hot Restart 回收屏障；在 iOS `NativeBlengBridge.mm` 锁内登记 `retireGroup_` 以消除卸载等待竞态；在 RN 与 Flutter 扫描/订阅 Facade 销毁期保留已缓冲/在途的显式原生终结事件（收口至共享 `BatchedPullCursor`）；修复 Swift Release ARC `deinit` 锁序；修正 `hook/build.dart` 在 `BLENG_MACOS_DYLIB` 为空字符串时的回退逻辑。
   - **Tauri（`tauri-plugin-bleng` + `@blengine/tauri-bleng`）**：补齐 `beginStopScan` 与 WebView 重载回退，将 Android 权限缓存改为 5 s TTL，在挂载 Android 插件与权限前先解析 `BackendChoice`（避免 `dev-fake-backend` 触发系统弹窗），关闭时将未关通道按 `OwnerRetired` 退役，防护 `adapter_next` 无状态 panic，并为 `RunEvent::Exit` 关闭等待加上限时边界。
   - **服务端、CLI、Dashboard 与 Quickstart（`bleng-server`、`bleng-desktop`、`frontends/dashboard`、`examples/*`）**：在 HTTP 写/刷新/关闭路径同样轮询 `BoundedHttpStream` 超时防止慢读占满 permit；断开被取消服务端 Future 的 `Arc<Daemon>` 循环引用；保留异常断连与满容量重连时的宽限租约；关闭时清理 HTTP token 文件并修复 `--no-socket` 误删默认 token；在打开蓝牙前校验 CLI `scan` 参数；递归校验 Dashboard WS token 与全部 `ServerFrame` 变体并防护原型链键；修复三端 Quickstart 扫描/连接/订阅卸载竞态（并将 `examples/flutter-bleng-quickstart` 对齐至 `flutter: '>=3.44.0'`）。
 - **打包安全、CI/Release 与 RF 工具链（`tools/packaging`、`tools/rf`、`tools/platform`、`.github/workflows`）**：
@@ -31,6 +32,8 @@
 
 ### 变更
 
+- **跨平台条件编译收口与多 crate 代码收敛**：
+  - 将分散的平台 `#[cfg]` 收口至单一平台边界模块，覆盖 `crates/bleng-ffi`（`retention/abi.rs`）、`crates/bleng-server`（`serve/{transport,unix}.rs`、drop 自动中止会话写任务与受追踪取消任务）、`examples/desktop/cli`（`signal.rs` 与 `unix_cli.rs`，恢复非 Unix 目标编译及 `--stdio`/`--no-socket --http` 服务端支持）、`backends/apple/src/restore.rs` 与 `integrations/tauri-plugin-bleng`（统一 `platform` 边界）；统一 `bleng` 有界事件缓冲、零拷贝通知载荷派发与单次分支路由，公共 ABI 零变更。
 - **配方统一与双语文档对齐**：
   - 将第一层与第二层 RF 配方统一收口至 `just/rf/mod.just`，清理遗留 `mutagen` 辅助脚本与退役配方，并同步 28 份英文与简体中文测试、ABI 冻结、集成、API 及 Quickstart 文档，使其与当前单轨架构（`BlengSeam` 33/33、wire `v12`、47 条 Tauri 命令、纯 SwiftPM Apple 分发）保持一致。
 

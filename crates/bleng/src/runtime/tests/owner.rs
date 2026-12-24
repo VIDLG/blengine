@@ -1,10 +1,10 @@
+use super::EventReadError;
 use crate::{
     runtime::{
         BlengActor, CommandRoute, RuntimeOwner, RuntimePhase,
         actor::{ActorHandle, BeginInitializeAfterCleanup, TrySendBeginError},
         messages::{BeginConnect, BeginItem, OperationSpec},
         operation::{OperationHandoff, OperationTicket},
-        owner::EventReadError,
         shared::OperationSubmission,
     },
     waiter::{WaiterError, WaiterSuccess},

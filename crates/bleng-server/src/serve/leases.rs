@@ -310,19 +310,17 @@ impl Daemon {
         self: &Arc<Self>,
         id: &str,
         session_token: u64,
-    ) -> (Option<ScanSessionId>, Vec<(String, u64)>) {
-        let (session, overflowed, teardown, expired) = {
+    ) -> Option<ScanSessionId> {
+        let (session, teardown, expired) = {
             let mut state = self.lock_state();
             let owned_by_session = state
                 .leases
                 .get(id)
                 .is_some_and(|lease| lease.session_token == session_token);
             if !owned_by_session {
-                return (None, Vec::new());
+                return None;
             }
-            let Some(lease) = state.leases.remove(id) else {
-                return (None, Vec::new());
-            };
+            let lease = state.leases.remove(id)?;
             let owned_session = state
                 .scan
                 .as_ref()
@@ -330,7 +328,7 @@ impl Daemon {
                 .map(|active| active.session);
             let expired = !lease.connected();
             let teardown = Teardown::from(lease);
-            (owned_session, Vec::new(), teardown, expired)
+            (owned_session, teardown, expired)
         };
         if expired {
             self.log(
@@ -346,7 +344,7 @@ impl Daemon {
             self.log("client.release", &format!("id={id}"));
         }
         self.spawn_teardown(teardown);
-        (session, overflowed)
+        session
     }
 
     pub(super) fn begin_grace(self: &Arc<Self>, id: &str, lease_id: u64, session_token: u64) {
@@ -396,14 +394,13 @@ impl Daemon {
                     tokio::time::sleep(remaining).await;
                     continue;
                 }
-                let (session, overflowed) = daemon.release_now(&id, token);
-                if (session.is_some() || !overflowed.is_empty()) && !daemon.is_shutting_down() {
+                let session = daemon.release_now(&id, token);
+                if let Some(session) = session
+                    && !daemon.is_shutting_down()
+                {
                     let worker = Arc::clone(&daemon);
                     daemon.spawn_tracked(async move {
-                        if let Some(session) = session {
-                            worker.stop_scan_and_wait(session).await;
-                        }
-                        worker.handle_overflow(overflowed).await;
+                        worker.stop_scan_and_wait(session).await;
                     });
                 }
             }

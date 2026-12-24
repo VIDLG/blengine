@@ -59,7 +59,7 @@ import {
   toCancelOutcome,
   toFfiFailure,
 } from './errors'
-import { pullLaneEvents } from './events'
+import { BatchedPullCursor } from './events'
 import { wrapOperation } from './operation'
 
 /**
@@ -378,15 +378,24 @@ class CentralBondFacade implements BlengBond {
 const NOTIFICATION_BATCH = 64
 
 class CentralSubscriptionFacade implements BlengSubscription {
-  /** Items already pulled from native but not yet handed to the caller, in order. */
-  private buffered: BlengSubscriptionEvent[] = []
-  private detached = false
-  private pulling = false
+  private readonly cursor: BatchedPullCursor<ForeignNotificationBatch, BlengSubscriptionEvent>
 
   constructor(
     private readonly notifications: CentralNotificationsLike,
-    private readonly isOwnerAvailable: () => boolean = () => true,
-  ) {}
+    isOwnerAvailable: () => boolean = () => true,
+  ) {
+    this.cursor = new BatchedPullCursor<ForeignNotificationBatch, BlengSubscriptionEvent>({
+      detachedMessage: 'notification observation was detached',
+      busyMessage: 'another notification pull is pending',
+      bridgeMessage: GATT_BRIDGE_MESSAGE,
+      isOwnerAvailable,
+      ownerClosedEvent: () => ({ kind: 'ended', ended: { reason: 'ownerClosed' } }),
+      pullRawBatch: (timeoutMs) =>
+        this.notifications.nextObservations(NOTIFICATION_BATCH, timeoutMs),
+      decodeBatch: toSubscriptionBatch,
+      detachNative: () => this.notifications.detach(),
+    })
+  }
 
   async waitUntilEnabled(timeoutMs?: number): Promise<BlengNotificationMode | undefined> {
     const budget = resolveTimeoutMs(timeoutMs)
@@ -406,67 +415,12 @@ class CentralSubscriptionFacade implements BlengSubscription {
     }
   }
 
-  async nextEvent(timeoutMs?: number): Promise<BlengSubscriptionEvent> {
-    const budget = resolveTimeoutMs(timeoutMs)
-    if (this.detached) {
-      throw new BlengOperationError({
-        domain: 'delivery',
-        code: 'delivery.detached',
-        message: 'notification observation was detached',
-      })
-    }
-    // Check `pulling` first so a concurrent caller cannot mutate `buffered` while a pull is active.
-    if (this.pulling) {
-      throw new BlengOperationError({
-        domain: 'delivery',
-        code: 'delivery.pull_busy',
-        message: 'another notification pull is pending',
-      })
-    }
-    if (!this.isOwnerAvailable()) {
-      const terminal = this.buffered.find((item) => item.kind === 'ended')
-      this.buffered = []
-      return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed' } }
-    }
-    const ready = this.buffered.shift()
-    if (ready !== undefined) {
-      return ready
-    }
-    this.pulling = true
-    try {
-      const batch = await this.notifications.nextObservations(NOTIFICATION_BATCH, budget)
-      if (this.detached) {
-        this.buffered = []
-        throw new BlengOperationError({
-          domain: 'delivery',
-          code: 'delivery.detached',
-          message: 'notification observation was detached',
-        })
-      }
-      const items = toSubscriptionBatch(batch)
-      if (!this.isOwnerAvailable()) {
-        const terminal = items.find((item) => item.kind === 'ended')
-        this.buffered = []
-        return terminal ?? { kind: 'ended', ended: { reason: 'ownerClosed' } }
-      }
-      this.buffered = items
-      return this.buffered.shift() as BlengSubscriptionEvent
-    } catch (error) {
-      if (error instanceof BlengOperationError) {
-        throw error
-      }
-      throw new BlengOperationError(toFfiFailure(error, GATT_BRIDGE_MESSAGE))
-    } finally {
-      this.pulling = false
-    }
+  nextEvent(timeoutMs?: number): Promise<BlengSubscriptionEvent> {
+    return this.cursor.nextEvent(timeoutMs)
   }
 
   events(options?: BlengEventsOptions): AsyncIterable<BlengSubscriptionEvent> {
-    return pullLaneEvents(
-      (timeoutMs) => this.nextEvent(timeoutMs),
-      () => this.detach(),
-      options,
-    )
+    return this.cursor.events(options)
   }
 
   beginDisable(): BlengOperation<void> {
@@ -482,13 +436,7 @@ class CentralSubscriptionFacade implements BlengSubscription {
   }
 
   detach(): void {
-    this.detached = true
-    this.buffered = []
-    try {
-      this.notifications.detach()
-    } catch {
-      // Detach is observation-only; there is no native teardown to report.
-    }
+    this.cursor.detach()
   }
 }
 

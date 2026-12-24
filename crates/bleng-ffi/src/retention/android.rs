@@ -3,12 +3,13 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::{FAILED, INVALID_HANDLE, hold, retire};
+use super::super::{FAILED, INVALID_HANDLE, hold, retire};
 
 /// JNI: `public static native long hold(long handle)`.
 ///
 /// # Safety
 /// Called by the JVM with the class it was declared on; both pointers are unused.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_blengine_bleng_rust_CentralLifetime_hold(
     _environment: *mut c_void,
@@ -22,6 +23,7 @@ pub extern "system" fn Java_dev_blengine_bleng_rust_CentralLifetime_hold(
 ///
 /// # Safety
 /// Called by the JVM with the class it was declared on; both pointers are unused.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_blengine_bleng_rust_CentralLifetime_retire(
     _environment: *mut c_void,

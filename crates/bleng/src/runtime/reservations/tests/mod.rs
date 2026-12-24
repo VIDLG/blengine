@@ -8,6 +8,7 @@ use bleng_core::{
 
 use crate::waiter::WaiterError;
 
+pub(in crate::runtime) use super::cancellation::CancellationReceiver;
 use super::{
     ConnectionReservations, InitializationState, IoKind, ReservationCoordinator, ScanState,
 };

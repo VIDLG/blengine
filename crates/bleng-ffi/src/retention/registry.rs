@@ -9,23 +9,14 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// `retire` found no retained owner in the process.
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 pub(super) const NOT_HELD: i32 = 1;
 /// `retire` presented a token that does not match any active retention.
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 pub(super) const STALE_TOKEN: i32 = 4;
-
-/// One retained value and the token that owns it.
-pub(super) struct Retained<T> {
-    #[allow(dead_code)]
-    pub(super) token: i64,
-    pub(super) value: T,
-}
 
 /// The outcome of retiring by token.
 pub(super) enum Taken<T> {
     /// The token owned the retention; the caller now owns the value and must close it.
-    Retired(Retained<T>),
+    Retired(T),
     NotHeld,
     Stale,
 }
@@ -73,15 +64,6 @@ impl<T> Registry<T> {
         Some(token)
     }
 
-    /// Retains `value` under a fresh non-wrapping token unless an identical value (`same`) is
-    /// already retained, in which case its existing token is returned without replacing or
-    /// retiring any other retained value.
-    #[cfg(test)]
-    pub(super) fn retain_unique(&self, value: T, same: impl Fn(&T, &T) -> bool) -> i64 {
-        self.retain_unique_if(value, same, |_| true)
-            .expect("unconditional retain_unique always allows")
-    }
-
     fn allocate_token(&self) -> i64 {
         self.next_token
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |token| {
@@ -97,7 +79,7 @@ impl<T> Registry<T> {
             return Taken::NotHeld;
         }
         match slots.remove(&token) {
-            Some(value) => Taken::Retired(Retained { token, value }),
+            Some(value) => Taken::Retired(value),
             None => Taken::Stale,
         }
     }

@@ -16,7 +16,50 @@ fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
     future.poll(&mut Context::from_waker(Waker::noop()))
 }
 
+#[derive(Debug)]
+pub(super) struct EventTap {
+    tx: tokio::sync::mpsc::Sender<BleEvent>,
+    rx: tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<BleEvent>>>,
+    command_ids: crate::runtime::IdGenerator,
+}
+
+impl EventTap {
+    pub(super) fn new() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::channel(512);
+        Self {
+            tx,
+            rx: tokio::sync::Mutex::new(Some(rx)),
+            command_ids: crate::runtime::IdGenerator::default(),
+        }
+    }
+
+    pub(super) fn record(&self, event: &BleEvent) {
+        let _ = self.tx.try_send(event.clone());
+    }
+}
+
 impl ObservationRouter {
+    pub(crate) fn test_event_rx(
+        &self,
+    ) -> &tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<BleEvent>>> {
+        &self.tap.rx
+    }
+
+    pub(crate) fn take_test_event_rx(&self) -> tokio::sync::mpsc::Receiver<BleEvent> {
+        self.tap
+            .rx
+            .try_lock()
+            .expect("test event tap lock available")
+            .take()
+            .expect("test event tap receiver taken once")
+    }
+
+    pub(crate) fn allocate_test_command_id(
+        &self,
+    ) -> Result<bleng_core::CommandId, crate::waiter::WaiterError> {
+        self.tap.command_ids.allocate().map(Into::into)
+    }
+
     pub(crate) fn install_connection_for_test(
         &self,
         connect: bleng_core::CommandId,
@@ -142,11 +185,11 @@ fn adapter_watch_and_lanes_observe_snapshot_updates_and_revoke_closes() {
         connection_authorization: AuthorizationState::Authorized,
         name: Some("central".to_owned()),
     };
-    router.publish_event(&BleEvent::AdapterSnapshotChanged {
+    router.publish(BleEvent::AdapterSnapshotChanged {
         command_id: None,
         snapshot: snap.clone(),
     });
-    router.publish_event(&BleEvent::CompanionPresenceChanged {
+    router.publish(BleEvent::CompanionPresenceChanged {
         present: true,
         key: "7".to_owned(),
         local_name: Some("peer".to_owned()),
@@ -190,7 +233,7 @@ fn detached_scan_lane_still_observes_stopped_while_ads_go_only_to_current() {
         slot.current = std::sync::Arc::downgrade(&first);
         slot.live.push(std::sync::Arc::downgrade(&first));
     }
-    router.publish_event(&BleEvent::ScanStarted {
+    router.publish(BleEvent::ScanStarted {
         command_id: 10.into(),
         scan_id: 1.into(),
     });
@@ -201,12 +244,12 @@ fn detached_scan_lane_still_observes_stopped_while_ads_go_only_to_current() {
         slot.current = std::sync::Arc::downgrade(&second);
         slot.live.push(std::sync::Arc::downgrade(&second));
     }
-    router.publish_event(&BleEvent::ScanStarted {
+    router.publish(BleEvent::ScanStarted {
         command_id: 11.into(),
         scan_id: 2.into(),
     });
 
-    router.publish_event(&BleEvent::ScanStopped {
+    router.publish(BleEvent::ScanStopped {
         scan_id: 1.into(),
         result: bleng_core::ScanStopResult::Ok {
             reason: bleng_core::ScanStopReason::Requested {

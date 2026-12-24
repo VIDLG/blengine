@@ -13,7 +13,7 @@ async fn daemon(backend: &Arc<ControllableFakeBackend>) -> Arc<Daemon> {
 async fn attach(daemon: &Arc<Daemon>, owner: &str) -> Conn {
     let (client, server) = UnixStream::pair().unwrap();
     let worker = Arc::clone(daemon);
-    daemon.spawn_tracked(async move { worker.handle(server).await.unwrap() });
+    daemon.spawn_tracked(async move { worker.serve_stream(server).await.unwrap() });
     let mut client = Conn::from_stream(client);
     assert_eq!(hello_client_id(&client.hello(Some(owner)).await), owner);
     client

@@ -65,7 +65,7 @@ flowchart TD
 1. `src/lib.rs` — `#![cfg_attr(not(any(target_os = "android", target_os = "ios", target_os = "macos")), deny(unsafe_code))]`, the two UniFFI components (`bleng_core::uniffi_reexport_scaffolding!()` and `uniffi::setup_scaffolding!()`), and explicit re-exports.
 2. `src/central.rs`, `src/failure.rs` — `Central` constructors (`native_android`, `native_apple`), lifecycle state machine (`start`, `shutdown`, `shutdown_view`), and shared `wait_unit`/`wait_value`/`cancel_op` helpers over `bleng::failure::OperationFailure`.
 3. `src/views/{adapter,companion,scan,connection,link,gatt,notification}.rs` — domain-aligned capability views delegating directly to `bleng::Bleng` and its bounded observation lanes.
-4. `src/retention/{registry,android,apple}.rs` — isolated process-level retention glue (`hold`/`retire` tokens and bounded 10 s blocking retirement) exported via JNI on Android (`CentralLifetime`) and C ABI on iOS & macOS (`bleng_central_retain` / `bleng_central_retire`).
+4. `src/retention/{registry,abi,android}.rs` — isolated process-level retention glue (`hold`/`retire` tokens, `bleng_central_finalize_owner`, and bounded 10 s blocking retirement) exported via C ABI (`bleng_central_retain` / `bleng_central_retire` / `bleng_central_finalize_owner`) and Android JNI (`CentralLifetime`).
 5. `src/uniffi_bindgen.rs` — the `uniffi-bindgen` entry point (feature `bindgen`).
 6. [`integrations/react-native-bleng/`](../../integrations/react-native-bleng/README.md) & [`integrations/flutter-bleng/`](../../integrations/flutter-bleng/README.md) — the downstream adapters consuming this image.
 

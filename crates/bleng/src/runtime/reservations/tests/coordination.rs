@@ -1,7 +1,8 @@
 use super::super::{
-    CancellationDecision, CancellationReceiver, CommandProgress, DispatchAction,
-    PublicationDecision, PublicationGate, PublicationRelease, ScopedPublication,
+    CancellationDecision, CommandProgress, DispatchAction, PublicationDecision, PublicationGate,
+    PublicationRelease, ScopedPublication,
 };
+use super::CancellationReceiver;
 use crate::waiter::WaiterError;
 use bleng_core::{BleErrorCategory, BleEventError, CancelOutcome};
 

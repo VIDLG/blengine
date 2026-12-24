@@ -439,7 +439,7 @@ fn actor_panic_after_close_request_is_not_reported_as_success() {
 
 #[test]
 fn coordinator_abort_fails_close_callers_and_retires_owned_gate() {
-    let owner = RuntimeOwner::new().unwrap();
+    let (owner, coordinator_abort) = RuntimeOwner::build_owner(Arc::default()).unwrap();
     let (backend, handle) = ScenarioBackend::scripted([]);
     owner
         .attach_gate(BackendGate::new(Arc::new(backend), owner.event_sink()).unwrap())
@@ -450,7 +450,7 @@ fn coordinator_abort_fails_close_callers_and_retires_owned_gate() {
         .unwrap();
     host.block_on(async {
         let _release = owner.hold_actor_for_test().await;
-        owner.coordinator_abort.abort();
+        coordinator_abort.abort();
         for _ in 0..2 {
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(2), owner.close())

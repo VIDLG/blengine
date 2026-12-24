@@ -10,10 +10,10 @@
 //! Process-level retention glue for foreign shells (`hold`/`retire` tokens over `Central::owner_id`
 //! via JNI on Android and C ABI on Apple platforms) is isolated in [`retention`].
 
-#![cfg_attr(
-    not(any(target_os = "android", target_os = "ios", target_os = "macos")),
-    deny(unsafe_code)
-)]
+// All FFI core, state machines, and retention logic are safe Rust; the only `unsafe` in this
+// crate is the `#[unsafe(no_mangle)]` attribute on the 5 explicit foreign ABI shims in
+// `retention::abi` and `retention::android`, each carrying a function-level `#[allow(unsafe_code)]`.
+#![deny(unsafe_code)]
 // UniFFI error enums return `OperationFailure` by value across the FFI boundary.
 #![allow(clippy::result_large_err)]
 

@@ -120,11 +120,30 @@ pub(crate) async fn bind(addr: SocketAddr) -> Result<(TcpListener, Endpoint), Se
     Ok((listener, Endpoint::new(local, generate_token()?)))
 }
 
+fn create_private_temp_file(path: &Path) -> Result<std::fs::File, ServeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(ServeError::Io)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(ServeError::Socket(
+            "token_file requires Unix 0600 permissions".to_owned(),
+        ))
+    }
+}
+
 /// Writes the token to `path` with `0600` permissions via an exclusive temp file + atomic rename,
 /// refusing to follow symlinks at `path`.
 pub(crate) fn write_token(path: &Path, token: &str) -> Result<(), ServeError> {
-    use std::os::unix::fs::OpenOptionsExt;
-
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
@@ -153,12 +172,7 @@ pub(crate) fn write_token(path: &Path, token: &str) -> Result<(), ServeError> {
         .unwrap_or("token");
     let tmp_path = parent.join(format!(".{file_name}.tmp.{hex}"));
 
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp_path)
-        .map_err(ServeError::Io)?;
+    let mut file = create_private_temp_file(&tmp_path)?;
     if let Err(error) = writeln!(file, "{token}").and_then(|()| file.flush()) {
         drop(file);
         let _ = std::fs::remove_file(&tmp_path);
@@ -409,12 +423,12 @@ impl AsyncWrite for BoundedHttpStream {
 /// missing front end, and never a claim that the radio is unavailable.
 const PLACEHOLDER: &[u8] = br#"<!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8" /><title>bleng-desktop-window daemon</title></head>
+  <head><meta charset="utf-8" /><title>bleng-desktop daemon</title></head>
   <body>
     <h1>Dashboard not built</h1>
     <p>The daemon is running, but this binary was built without a front end.</p>
     <p>Build the sample dashboard and rebuild the CLI:</p>
-    <pre>cd frontends/dashboard &amp;&amp; npm install &amp;&amp; npm run build</pre>
+    <pre>cd frontends/dashboard &amp;&amp; pnpm install &amp;&amp; pnpm run build</pre>
     <p>or, from the repository root, <code>pixi run just desktop::web</code>.</p>
     <p>
       The protocol endpoint at <code>/ws</code> works regardless: this page is the only

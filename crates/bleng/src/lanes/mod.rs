@@ -1,7 +1,7 @@
 //! Owner-scoped bounded observation lanes and adapter snapshot watch.
 //!
 //! One [`crate::Bleng`] instance drives every lane synchronously from its actor's single event
-//! handler (`ObservationRouter::publish_event`). Each submission lane registers before dispatch under
+//! handler (`ObservationRouter::publish`). Each submission lane registers before dispatch under
 //! its own lane-set lock, so events cannot race ahead of registration, while
 //! `ScanDelivery::mark_start_failed` uses an atomic signal that never acquires a lane lock.
 
@@ -169,28 +169,37 @@ impl NotificationRoutes {
     }
 
     fn publish(&mut self, event: &BleEvent, poisoned: bool) {
-        if !poisoned
-            && let BleEvent::NotificationReceived {
-                connection_id,
-                gatt_session_id,
-                characteristic_id,
-                ..
-            } = event
-        {
-            let source = NotificationSource {
-                connection: *connection_id,
-                session: *gatt_session_id,
-                characteristic: *characteristic_id,
-            };
-            if let Some(set) = self.0.get_mut(&source) {
-                set.fan_out(event, false);
-            }
-            return;
-        }
         // Control evidence can end a whole link or reveal a conflicting enable source.
         self.0.retain(|_, set| {
             set.fan_out(event, poisoned);
             !set.live.is_empty()
+        });
+    }
+
+    fn publish_value(
+        &mut self,
+        source: NotificationSource,
+        subscription_id: SubscriptionId,
+        value: Vec<u8>,
+        poisoned: bool,
+    ) {
+        if poisoned {
+            self.0.retain(|_, set| {
+                for lane in set.live.drain(..).filter_map(|entry| entry.upgrade()) {
+                    lane.fail_unavailable();
+                }
+                false
+            });
+            return;
+        }
+        let Some(set) = self.0.get_mut(&source) else {
+            return;
+        };
+        let mut slot = Some(value);
+        set.for_each_live(|lane| {
+            if slot.is_some() {
+                lane.offer_value(subscription_id, &mut slot);
+            }
         });
     }
 }
@@ -310,6 +319,8 @@ pub(crate) struct ObservationRouter {
     notifications: Mutex<NotificationRoutes>,
     adapter: Mutex<LaneSet<AdapterDelivery>>,
     presence: Mutex<LaneSet<CompanionPresenceDelivery>>,
+    #[cfg(test)]
+    tap: tests::EventTap,
 }
 
 impl ObservationRouter {
@@ -324,6 +335,8 @@ impl ObservationRouter {
             notifications: Mutex::default(),
             adapter: Mutex::new(LaneSet::default()),
             presence: Mutex::new(LaneSet::default()),
+            #[cfg(test)]
+            tap: tests::EventTap::new(),
         }
     }
 
@@ -487,47 +500,66 @@ impl ObservationRouter {
         if self.revoked.load(Ordering::Acquire) {
             return None;
         }
-        if let BleEvent::AdvertisementObserved { advertisement } = event {
-            self.publish_scan(ScanEvent::Advertisement { advertisement });
-            return None;
+        #[cfg(test)]
+        self.tap.record(&event);
+        match event {
+            BleEvent::AdvertisementObserved { advertisement } => {
+                self.publish_scan(ScanEvent::Advertisement { advertisement });
+                None
+            }
+            BleEvent::NotificationReceived {
+                connection_id,
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+                value,
+            } => {
+                let source = NotificationSource {
+                    connection: connection_id,
+                    session: gatt_session_id,
+                    characteristic: characteristic_id,
+                };
+                Self::lock_unpoisoned(&self.notifications).publish_value(
+                    source,
+                    subscription_id,
+                    value,
+                    self.notifications.is_poisoned(),
+                );
+                None
+            }
+            event => {
+                self.publish_event(&event);
+                Some(event)
+            }
         }
-        self.publish_event(&event);
-        (!matches!(event, BleEvent::NotificationReceived { .. })).then_some(event)
     }
 
     fn publish_event(&self, event: &BleEvent) {
-        if let BleEvent::AdapterSnapshotChanged { snapshot, .. } = event {
-            self.adapter_watch.send_replace(snapshot.clone());
-        }
         if let Some(projected) = scan_event(event) {
             self.publish_scan(projected);
         }
-        if matches!(event, BleEvent::ConnectionStateChanged { .. }) {
-            Self::fan_out(&self.connections, event);
-        }
-        if matches!(
-            event,
-            BleEvent::BondStateChanged { .. }
-                | BleEvent::CommandCompleted { .. }
-                | BleEvent::ConnectionStateChanged { .. }
-        ) {
-            Self::fan_out(&self.bonds, event);
-        }
-        if matches!(event, BleEvent::AdapterSnapshotChanged { .. }) {
-            Self::fan_out(&self.adapter, event);
-        }
-        if matches!(event, BleEvent::CompanionPresenceChanged { .. }) {
-            Self::fan_out(&self.presence, event);
-        }
-        if matches!(
-            event,
-            BleEvent::NotificationStateChanged { .. }
-                | BleEvent::NotificationReceived { .. }
-                | BleEvent::ConnectionStateChanged { .. }
-                | BleEvent::GattInvalidated { .. }
-        ) {
-            Self::lock_unpoisoned(&self.notifications)
-                .publish(event, self.notifications.is_poisoned());
+        match event {
+            BleEvent::AdapterSnapshotChanged { snapshot, .. } => {
+                self.adapter_watch.send_replace(snapshot.clone());
+                Self::fan_out(&self.adapter, event);
+            }
+            BleEvent::ConnectionStateChanged { .. } => {
+                Self::fan_out(&self.connections, event);
+                Self::fan_out(&self.bonds, event);
+                Self::lock_unpoisoned(&self.notifications)
+                    .publish(event, self.notifications.is_poisoned());
+            }
+            BleEvent::BondStateChanged { .. } | BleEvent::CommandCompleted { .. } => {
+                Self::fan_out(&self.bonds, event);
+            }
+            BleEvent::CompanionPresenceChanged { .. } => {
+                Self::fan_out(&self.presence, event);
+            }
+            BleEvent::NotificationStateChanged { .. } | BleEvent::GattInvalidated { .. } => {
+                Self::lock_unpoisoned(&self.notifications)
+                    .publish(event, self.notifications.is_poisoned());
+            }
+            _ => {}
         }
     }
 

@@ -1,8 +1,8 @@
-import 'dart:collection';
 import 'dart:typed_data';
 
 import '../generated/bleng_core.dart' as core;
 import '../generated/bleng_ffi.dart' as ffi;
+import 'adapter.dart';
 import 'errors.dart';
 import 'peripheral.dart';
 
@@ -11,19 +11,6 @@ const String _scanBridgeMessage = 'Native scan bridge failed.';
 /// How many already-buffered advertisements one native pull may carry. Draining bursts in one FFI
 /// crossing prevents a briefly busy Dart isolate from overflowing the Rust scan lane.
 const int _scanBatchSize = 64;
-
-/// Owner capability handed to [submitScan].
-class ScanOwner {
-  const ScanOwner({
-    required this.central,
-    required this.isAvailable,
-    this.isObservationOpen,
-  });
-
-  final ffi.CentralInterface central;
-  final bool Function() isAvailable;
-  final bool Function()? isObservationOpen;
-}
 
 /// Options and filters for [BlengCentral.beginScan].
 class BlengScanOptions {
@@ -103,7 +90,7 @@ final class BlengScanEnded extends BlengScanEvent {
 }
 
 /// Submits one scan against the generated `Central`.
-BlengScan submitScan(ScanOwner owner, BlengScanOptions options) {
+BlengScan submitScan(LaneOwner owner, BlengScanOptions options) {
   if (!owner.isAvailable()) {
     throw BlengOperationException(centralClosedFailure());
   }
@@ -159,14 +146,32 @@ BlengFailureInfo? _validateScanOptions(BlengScanOptions options) {
 
 /// Active scan handle with bounded start wait, batched pull cursor, [Stream] view, and explicit stop.
 class BlengScan {
-  BlengScan(this._scan, [this._isOwnerAvailable = _alwaysAvailable]);
+  BlengScan(this._scan, [bool Function() isOwnerAvailable = _alwaysAvailable]) {
+    _cursor =
+        BatchedPullCursor<ffi.ForeignScanBatch, BlengScanEvent, BlengScanEnded>(
+          detachedMessage: 'scan observation was detached',
+          busyMessage: 'another scan pull is pending',
+          bridgeMessage: _scanBridgeMessage,
+          isOwnerAvailable: isOwnerAvailable,
+          ownerClosedEvent: () => const BlengScanEnded(
+            BlengEnd(reason: BlengEndReason.ownerClosed),
+          ),
+          pullRawBatch: (timeoutMs) => _scan.nextObservations(
+            maxItems: _scanBatchSize,
+            timeoutMs: timeoutMs,
+          ),
+          decodeBatch: (batch) => _toScanBatch(batch, isOwnerAvailable),
+          detachNative: _scan.detach,
+        );
+  }
 
   final ffi.CentralScanInterface _scan;
-  final bool Function() _isOwnerAvailable;
-
-  final Queue<BlengScanEvent> _buffered = Queue<BlengScanEvent>();
-  bool _detached = false;
-  final _guard = LanePullGuard('another scan pull is pending');
+  late final BatchedPullCursor<
+    ffi.ForeignScanBatch,
+    BlengScanEvent,
+    BlengScanEnded
+  >
+  _cursor;
 
   /// Whether this scan handle currently observes an active scan.
   bool get isScanning {
@@ -205,63 +210,8 @@ class BlengScan {
   /// Pulls the next advertisement or terminal scan event within [timeout].
   Future<BlengScanEvent> nextEvent([
     Duration timeout = defaultOperationTimeout,
-  ]) async {
-    final timeoutMs = durationToTimeoutMs(timeout);
-    if (_detached) {
-      throw const BlengOperationException(
-        BlengFailureInfo(
-          domain: core.FailureDomain.delivery,
-          code: 'delivery.detached',
-          message: 'scan observation was detached',
-        ),
-      );
-    }
-    // Acquire the single-pull guard first so a concurrent caller cannot mutate `_buffered`.
-    _guard.acquire();
-    try {
-      if (!_isOwnerAvailable()) {
-        final terminal = _buffered.whereType<BlengScanEnded>().firstOrNull;
-        _buffered.clear();
-        return terminal ??
-            const BlengScanEnded(BlengEnd(reason: BlengEndReason.ownerClosed));
-      }
-      if (_buffered.isNotEmpty) {
-        return _buffered.removeFirst();
-      }
-      final batch = await _scan.nextObservations(
-        maxItems: _scanBatchSize,
-        timeoutMs: timeoutMs,
-      );
-      if (_detached) {
-        _buffered.clear();
-        throw const BlengOperationException(
-          BlengFailureInfo(
-            domain: core.FailureDomain.delivery,
-            code: 'delivery.detached',
-            message: 'scan observation was detached',
-          ),
-        );
-      }
-      final items = _toScanBatch(batch, _isOwnerAvailable);
-      if (!_isOwnerAvailable()) {
-        final terminal = items.whereType<BlengScanEnded>().firstOrNull;
-        _buffered.clear();
-        return terminal ??
-            const BlengScanEnded(BlengEnd(reason: BlengEndReason.ownerClosed));
-      }
-      final first = items.first;
-      for (var i = 1; i < items.length; i++) {
-        _buffered.addLast(items[i]);
-      }
-      return first;
-    } on BlengOperationException {
-      rethrow;
-    } catch (error) {
-      throw BlengOperationException(toFfiFailure(error, _scanBridgeMessage));
-    } finally {
-      _guard.release();
-    }
-  }
+  ]) =>
+      _cursor.nextEvent(timeout);
 
   /// Exposes this scan's observation cursor as a Dart [Stream].
   ///
@@ -269,13 +219,8 @@ class BlengScan {
   /// to stop the radio scan.
   Stream<BlengScanEvent> events({
     Duration pollTimeout = defaultStreamPollTimeout,
-  }) => pullLaneStream<BlengScanEvent>(
-    guard: _guard,
-    nextEvent: nextEvent,
-    isTerminal: (event) => event is BlengScanEnded,
-    onDetach: detach,
-    pollTimeout: pollTimeout,
-  );
+  }) =>
+      _cursor.events(pollTimeout: pollTimeout);
 
   /// Submits a scan stop operation.
   BlengOperation<void> beginStop() {
@@ -292,15 +237,7 @@ class BlengScan {
   }
 
   /// Detaches local observation without stopping the underlying scan.
-  void detach() {
-    _detached = true;
-    _buffered.clear();
-    try {
-      _scan.detach();
-    } catch (_) {
-      // Detach is observation-only; a failure here has no native stop to report.
-    }
-  }
+  void detach() => _cursor.detach();
 }
 
 List<BlengScanEvent> _toScanBatch(

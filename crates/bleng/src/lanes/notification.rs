@@ -192,17 +192,45 @@ impl NotificationDelivery {
         self.native_end_reason().is_some()
     }
 
+    /// Moves a single notification payload into the unique lane bound to `subscription_id`
+    /// without cloning its `Vec<u8>`.
+    pub(crate) fn offer_value(&self, subscription_id: SubscriptionId, slot: &mut Option<Vec<u8>>) {
+        let mut state = self.lock();
+        if state.terminal.is_some() || state.bound != Some(subscription_id) {
+            return;
+        }
+        let Some(value) = slot.take() else {
+            return;
+        };
+        if state.values.len() >= MAX_NOTIFICATION_VALUES {
+            state.fail(NotificationDeliveryError::ValueOverflow);
+        } else {
+            let bytes = state.bytes.saturating_add(value.len() as u64);
+            if bytes > MAX_NOTIFICATION_BYTES {
+                state.fail(NotificationDeliveryError::ByteOverflow);
+            } else {
+                state.bytes = bytes;
+                state.values.push_back(value);
+            }
+        }
+        drop(state);
+        self.changed.notify_one();
+    }
+
     /// Offers one canonical event. Only this lane's own source and subscription are accepted.
     pub(crate) fn offer(&self, event: &BleEvent) {
-        // The source is immutable. A consumer draining another link must not stall this value.
         if let BleEvent::NotificationReceived {
             connection_id,
             gatt_session_id,
+            subscription_id,
             characteristic_id,
-            ..
+            value,
         } = event
-            && !self.matches_source(*connection_id, *gatt_session_id, *characteristic_id)
         {
+            if self.matches_source(*connection_id, *gatt_session_id, *characteristic_id) {
+                let mut slot = Some(value.clone());
+                self.offer_value(*subscription_id, &mut slot);
+            }
             return;
         }
         let mut state = self.lock();
@@ -245,30 +273,6 @@ impl NotificationDelivery {
                 if matches!(notification, bleng_core::NotificationState::Disabled) {
                     state.end(NotificationEndReason::Disabled);
                 }
-            }
-            BleEvent::NotificationReceived {
-                subscription_id,
-                value,
-                ..
-            } => {
-                if state.terminal.is_some() || state.bound != Some(*subscription_id) {
-                    return;
-                }
-                if state.values.len() >= MAX_NOTIFICATION_VALUES {
-                    state.fail(NotificationDeliveryError::ValueOverflow);
-                    drop(state);
-                    self.changed.notify_one();
-                    return;
-                }
-                let bytes = state.bytes.saturating_add(value.len() as u64);
-                if bytes > MAX_NOTIFICATION_BYTES {
-                    state.fail(NotificationDeliveryError::ByteOverflow);
-                    drop(state);
-                    self.changed.notify_one();
-                    return;
-                }
-                state.bytes = bytes;
-                state.values.push_back(value.clone());
             }
             BleEvent::ConnectionStateChanged {
                 connection_id,

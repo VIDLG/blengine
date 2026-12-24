@@ -120,13 +120,13 @@ impl CompletionObserver {
 
 /// Nonzero IDs. Separate command and actor-owned resource allocators never
 /// wrap or reuse IDs; allocation is not rolled back after failed admission.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct IdGenerator {
     last_issued: AtomicU64,
 }
 
 impl IdGenerator {
-    pub(super) fn allocate(&self) -> Result<u64, WaiterError> {
+    pub(crate) fn allocate(&self) -> Result<u64, WaiterError> {
         self.last_issued
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 last.checked_add(1)

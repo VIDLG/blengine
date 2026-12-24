@@ -266,6 +266,14 @@ struct ResultClaim<T> {
     ticket: Option<OperationTicket<T>>,
 }
 
+fn stash_ready_slot<T>(slot: &StdMutex<SlotState<T>>, result: Result<T, WaiterError>) {
+    if let Ok(mut guard) = slot.lock()
+        && matches!(*guard, SlotState::Claimed | SlotState::Consumed)
+    {
+        *guard = SlotState::Ready(result);
+    }
+}
+
 impl<T: Send + 'static> ResultClaim<T> {
     async fn wait_until(&mut self, deadline: Instant) -> Result<T, WaiterError> {
         let ticket = self
@@ -283,11 +291,7 @@ impl<T: Send + 'static> ResultClaim<T> {
     }
 
     fn stash_ready(&self, result: Result<T, WaiterError>) {
-        if let Ok(mut slot) = self.slot.lock()
-            && matches!(*slot, SlotState::Claimed | SlotState::Consumed)
-        {
-            *slot = SlotState::Ready(result);
-        }
+        stash_ready_slot(&self.slot, result);
     }
 
     fn mark_consumed(&self) {
@@ -337,16 +341,12 @@ impl<T> ResultSlot<T> {
         CompletionProbe(Arc::clone(&self.submission_state))
     }
 
-    pub(crate) fn stash_ready(&self, result: Result<T, WaiterError>) {
-        if let Ok(mut slot) = self.operation.lock()
-            && matches!(*slot, SlotState::Claimed | SlotState::Consumed)
-        {
-            *slot = SlotState::Ready(result);
-        }
+    fn stash_ready(&self, result: Result<T, WaiterError>) {
+        stash_ready_slot(&self.operation, result);
     }
 }
 
-pub(crate) enum ClaimedWait<T, F> {
+enum ClaimedWait<T, F> {
     Ready(Result<T, WaiterError>),
     Scheduled {
         future: F,
@@ -354,8 +354,26 @@ pub(crate) enum ClaimedWait<T, F> {
     },
 }
 
+struct DeliveryGuard<T> {
+    slot: ResultSlot<T>,
+    rx: Option<tokio::sync::oneshot::Receiver<Result<T, WaiterError>>>,
+}
+
+impl<T> Drop for DeliveryGuard<T> {
+    fn drop(&mut self) {
+        if let Some(mut rx) = self.rx.take() {
+            rx.close();
+            if let Ok(result) = rx.try_recv()
+                && !matches!(result, Err(WaiterError::Timeout))
+            {
+                self.slot.stash_ready(result);
+            }
+        }
+    }
+}
+
 impl<T: Send + 'static> ResultSlot<T> {
-    pub(crate) fn claim_cancel_safe_wait_until(
+    fn claim_cancel_safe_wait_until(
         &self,
         deadline: Instant,
     ) -> Result<
@@ -385,15 +403,15 @@ impl<T: Send + 'static> ResultSlot<T> {
             ticket: Some(operation),
         };
         #[cfg(test)]
-        let slot = self.clone();
+        let wait_pause = Arc::clone(&self.wait_pause);
         Ok(ClaimedWait::Scheduled {
             delivery_rx,
             future: async move {
                 #[cfg(test)]
-                slot.pause_wait(false).await;
+                tests::pause_wait_slot(&wait_pause, false).await;
                 let result = claim.wait_until(deadline).await;
                 #[cfg(test)]
-                slot.pause_wait(true).await;
+                tests::pause_wait_slot(&wait_pause, true).await;
                 if matches!(result, Err(WaiterError::Timeout)) {
                     let _ = delivery_tx.send(result);
                 } else {
@@ -406,29 +424,34 @@ impl<T: Send + 'static> ResultSlot<T> {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn claim_wait_until(
+    /// Runs the cancel-safe wait protocol on `owner`'s private runtime, preserving any completed
+    /// result if the caller drops its future after settlement.
+    pub(crate) async fn wait_on(
         &self,
+        owner: &Arc<super::RuntimeOwner>,
         deadline: Instant,
-    ) -> Result<
-        impl std::future::Future<Output = Result<T, WaiterError>> + Send + 'static + use<T>,
-        WaiterError,
-    > {
-        let claimed = self.claim_cancel_safe_wait_until(deadline)?;
-        Ok(async move {
-            match claimed {
-                ClaimedWait::Ready(result) => result,
-                ClaimedWait::Scheduled {
-                    future,
-                    delivery_rx,
-                } => {
-                    future.await;
-                    delivery_rx
-                        .await
-                        .unwrap_or(Err(WaiterError::TransportFault))
+    ) -> Result<T, crate::BlengError> {
+        match self.claim_cancel_safe_wait_until(deadline)? {
+            ClaimedWait::Ready(result) => result.map_err(crate::BlengError::from),
+            ClaimedWait::Scheduled {
+                future,
+                delivery_rx,
+            } => {
+                let mut guard = DeliveryGuard {
+                    slot: self.clone(),
+                    rx: Some(delivery_rx),
+                };
+                owner.run_task(future).await?;
+                let rx = guard
+                    .rx
+                    .take()
+                    .expect("delivery receiver present until task finishes");
+                match rx.await {
+                    Ok(result) => result.map_err(crate::BlengError::from),
+                    Err(_) => Err(crate::BlengError::WorkerStopped),
                 }
             }
-        })
+        }
     }
 }
 

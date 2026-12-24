@@ -170,15 +170,7 @@ Future<BlengCentral> createBlengCentralForTesting({
                 settledClosed = true;
                 retainedFailure = retry.failure;
               }
-              if (!retry.closed || retry.failure != null) {
-                throw BlengOperationException(
-                  retry.failure ??
-                      bridgeFailure(
-                        core.FailureDomain.lifecycle,
-                        'Owner retirement did not complete.',
-                      ),
-                );
-              }
+              _throwIfShutdownIncomplete(retry);
             } finally {
               inFlight = null;
             }
@@ -212,68 +204,31 @@ class BlengCentral {
   bool get isClosed => _central == null;
 
   /// Submits a scan with [options] (defaults to unfiltered scan).
-  BlengScan beginScan([BlengScanOptions options = const BlengScanOptions()]) {
-    final central = _central;
-    if (central == null) {
-      throw BlengOperationException(centralClosedFailure());
-    }
-    return submitScan(
-      ScanOwner(
-        central: central,
-        isAvailable: _isAvailable,
-        isObservationOpen: _isObservationOpen,
-      ),
-      options,
-    );
-  }
+  BlengScan beginScan([BlengScanOptions options = const BlengScanOptions()]) =>
+      submitScan(_requireLaneOwner(), options);
 
   /// Opens an adapter state/authorization observation lane.
-  BlengAdapterObservation beginAdapterObservation() {
-    final owner = _laneOwner();
-    if (owner == null) {
-      throw BlengOperationException(centralClosedFailure());
-    }
-    return submitAdapterObservation(owner);
-  }
+  BlengAdapterObservation beginAdapterObservation() =>
+      submitAdapterObservation(_requireLaneOwner());
 
   /// Submits a read-only device inventory query.
   BlengOperation<List<core.DeviceRecord>> beginDeviceQuery(
     core.DeviceQueryKind kind, [
     List<String> serviceUuids = const <String>[],
-  ]) {
-    final owner = _laneOwner();
-    if (owner == null) {
-      throw BlengOperationException(centralClosedFailure());
-    }
-    return submitDeviceQuery(owner, kind, serviceUuids);
-  }
+  ]) =>
+      submitDeviceQuery(_requireLaneOwner(), kind, serviceUuids);
 
   /// Adopts one inventory key as an addressable [BlengPeripheral].
-  BlengPeripheral adoptPeripheral(String key) {
-    final owner = _laneOwner();
-    if (owner == null) {
-      throw BlengOperationException(centralClosedFailure());
-    }
-    return submitAdoptPeripheral(owner, key);
-  }
+  BlengPeripheral adoptPeripheral(String key) =>
+      submitAdoptPeripheral(_requireLaneOwner(), key);
 
   /// Resolves a platform identifier into an addressable [BlengPeripheral].
-  BlengOperation<BlengPeripheral> beginAdoptPlatform(String platformId) {
-    final owner = _laneOwner();
-    if (owner == null) {
-      throw BlengOperationException(centralClosedFailure());
-    }
-    return submitAdoptPlatform(owner, platformId);
-  }
+  BlengOperation<BlengPeripheral> beginAdoptPlatform(String platformId) =>
+      submitAdoptPlatform(_requireLaneOwner(), platformId);
 
   /// Opens an edge-triggered companion presence observation lane.
-  BlengCompanionPresence beginCompanionPresence() {
-    final owner = _laneOwner();
-    if (owner == null) {
-      throw BlengOperationException(centralClosedFailure());
-    }
-    return submitCompanionPresence(owner);
-  }
+  BlengCompanionPresence beginCompanionPresence() =>
+      submitCompanionPresence(_requireLaneOwner());
 
   /// Explicitly retires this central owner and verifies native resource-zero cleanup.
   ///
@@ -300,15 +255,7 @@ class BlengCentral {
       } else {
         _closing = null;
       }
-      if (!receipt.closed || receipt.failure != null) {
-        throw BlengOperationException(
-          receipt.failure ??
-              bridgeFailure(
-                core.FailureDomain.lifecycle,
-                'Owner retirement did not complete.',
-              ),
-        );
-      }
+      _throwIfShutdownIncomplete(receipt);
     });
     _closing = pending;
     return pending;
@@ -318,15 +265,27 @@ class BlengCentral {
 
   bool _isObservationOpen() => _central != null;
 
-  LaneOwner? _laneOwner() {
+  LaneOwner _requireLaneOwner() {
     final central = _central;
     if (central == null) {
-      return null;
+      throw BlengOperationException(centralClosedFailure());
     }
     return LaneOwner(
       central: central,
       isAvailable: _isAvailable,
       isObservationOpen: _isObservationOpen,
+    );
+  }
+}
+
+void _throwIfShutdownIncomplete(_ShutdownOutcome receipt) {
+  if (!receipt.closed || receipt.failure != null) {
+    throw BlengOperationException(
+      receipt.failure ??
+          bridgeFailure(
+            core.FailureDomain.lifecycle,
+            'Owner retirement did not complete.',
+          ),
     );
   }
 }

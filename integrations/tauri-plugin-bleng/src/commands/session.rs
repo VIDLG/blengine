@@ -81,29 +81,6 @@ pub async fn request_permissions<R: tauri::Runtime>(
     permissions(&app, &state, true).await
 }
 
-/// The Kotlin half's `PermissionState` word as the adapter's authorization vocabulary.
-///
-/// `granted` and `denied` are final; both prompt states mean asking raises a dialog, which is the
-/// only other thing a caller can act on.
-#[cfg(target_os = "android")]
-fn authorization(state: &str) -> AuthorizationState {
-    match state {
-        "granted" => AuthorizationState::Authorized,
-        "denied" => AuthorizationState::Denied,
-        "prompt" | "prompt-with-rationale" => AuthorizationState::NotDetermined,
-        // Tauri's four words are its own `PermissionState`; anything else means this mapping and
-        // the Kotlin half drifted, which has to be visible rather than read as "ask again".
-        other => {
-            tracing::warn!(
-                target: "tauri_plugin_bleng::permissions",
-                state = other,
-                "unrecognised permission state"
-            );
-            AuthorizationState::NotDetermined
-        }
-    }
-}
-
 /// One answer for both commands.
 ///
 /// Android asks its Kotlin half every time, so a grant made in the system settings is seen without
@@ -113,22 +90,9 @@ async fn permissions<R: tauri::Runtime>(
     state: &HostState,
     ask: bool,
 ) -> CommandResult<PermissionsView> {
-    // The two commands map onto the platform's two operations here: asking and observing are what
-    // this layer knows, the Android half only knows how to do each.
-    #[cfg(target_os = "android")]
-    let answer = if ask {
-        crate::android::request_permission(app).await
-    } else {
-        crate::android::permission_state(app).await
-    };
-    #[cfg(target_os = "android")]
-    if let Some(answer) = answer {
-        return Ok(PermissionsView {
-            state: authorization(&answer),
-        });
+    if let Some(state) = crate::platform::permissions(app, ask).await {
+        return Ok(PermissionsView { state });
     }
-    #[cfg(not(target_os = "android"))]
-    let _ = (app, ask);
     Ok(PermissionsView {
         state: state
             .adapter

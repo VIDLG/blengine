@@ -1,9 +1,8 @@
 use super::{
     BluetoothUuid, CommandDispatchError, CommandId, ConnectionId, ConnectionPriority,
-    DeviceQueryKind, GattCharacteristicId, GattDescriptorId, GattSessionId, MAX_MTU,
-    MAX_PLATFORM_ID_BYTES, MAX_WRITE_VALUE_BYTES, MIN_MTU, NotificationAction, PeripheralId,
-    PhyPreference, ScanOptions, ScanSessionId, SubscriptionId, WriteType,
-    types::canonicalize_service_uuids,
+    DeviceQueryKind, GattCharacteristicId, GattDescriptorId, GattSessionId, MAX_PLATFORM_ID_BYTES,
+    MAX_WRITE_VALUE_BYTES, NotificationAction, PeripheralId, PhyPreference, ScanOptions,
+    ScanSessionId, SubscriptionId, WriteType, types::canonicalize_service_uuids,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,12 +206,10 @@ pub struct MtuCommand {
 
 impl MtuCommand {
     pub(crate) fn validated(self) -> Result<Self, CommandDispatchError> {
-        if let Some(mtu) = self.request
-            && !(MIN_MTU..=MAX_MTU).contains(&mtu)
-        {
-            return Err(CommandDispatchError::InvalidRequest {
-                detail: format!("mtu must be between {MIN_MTU} and {MAX_MTU}"),
-            });
+        if let Some(mtu) = self.request {
+            super::validate_mtu(mtu).map_err(|failure| CommandDispatchError::InvalidRequest {
+                detail: failure.message,
+            })?;
         }
         Ok(self)
     }
@@ -230,17 +227,12 @@ pub struct PhyCommand {
 
 impl PhyCommand {
     pub(crate) fn validated(self) -> Result<Self, CommandDispatchError> {
-        if let Some(pref) = self.request {
-            if pref.tx.is_empty() {
-                return Err(CommandDispatchError::InvalidRequest {
-                    detail: "tx phy mask must enable at least one PHY".to_owned(),
-                });
-            }
-            if pref.rx.is_empty() {
-                return Err(CommandDispatchError::InvalidRequest {
-                    detail: "rx phy mask must enable at least one PHY".to_owned(),
-                });
-            }
+        if let Some(ref pref) = self.request {
+            super::validate_phy_preference(pref).map_err(|failure| {
+                CommandDispatchError::InvalidRequest {
+                    detail: failure.message,
+                }
+            })?;
         }
         Ok(self)
     }

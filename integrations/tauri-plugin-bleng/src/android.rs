@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::plugin::PluginHandle;
+use bleng::provider::BackendChoice;
+use bleng_core::AuthorizationState;
+use tauri::plugin::{PluginApi, PluginHandle};
 use tauri::{AppHandle, Manager, Runtime};
 
 /// Bounded wait for one Android `requestPermissions` dialog so a clobbered Tauri callback or
@@ -115,17 +117,82 @@ impl<R: Runtime> PermissionRequest<R> {
 
 type PermissionMap = std::collections::HashMap<String, String>;
 
-pub(crate) async fn permission_state<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let bridge = app.try_state::<Arc<PermissionRequest<R>>>()?;
-    bridge.state().await
+/// Resolves the Android launch owner and registers the Kotlin permission bridge when using the
+/// real Android backend (skipping Kotlin plugin/permission setup for `dev-fake-backend` launches).
+pub(crate) fn setup<R: Runtime>(
+    app: &AppHandle<R>,
+    api: PluginApi<R, ()>,
+    choice: BackendChoice,
+) -> Result<(BackendChoice, crate::AskPermission), Box<dyn std::error::Error>> {
+    #[cfg(feature = "dev-fake-backend")]
+    let choice = take_requested_owner(app)?.unwrap_or(choice);
+
+    let ask_permission: crate::AskPermission = if matches!(choice, BackendChoice::Android) {
+        let handle = api.register_android_plugin("dev.blengine.bleng", "BlengPlugin")?;
+        app.manage(Arc::new(PermissionRequest::new(handle)));
+        let app = app.clone();
+        Arc::new(move || spawn_permission_request(&app))
+    } else {
+        let _ = api;
+        Arc::new(|| {})
+    };
+    Ok((choice, ask_permission))
 }
 
-pub(crate) async fn request_permission<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let bridge = app.try_state::<Arc<PermissionRequest<R>>>()?;
-    bridge.request().await
+/// Reads the single-use Android launch marker (`bleng-scene-backend`) in `dev-fake-backend` builds.
+/// `tests/scenes/spec/receipts.json` declares this literal and
+/// `tools/tests/scenes/test_receipt_vocabulary.py` pins it.
+#[cfg(feature = "dev-fake-backend")]
+fn take_requested_owner<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<Option<BackendChoice>, Box<dyn std::error::Error>> {
+    const MARKER: &str = "bleng-scene-backend";
+
+    let Some(marker) = app.path().app_data_dir().ok().map(|dir| dir.join(MARKER)) else {
+        return Ok(None);
+    };
+    let Ok(name) = std::fs::read_to_string(&marker) else {
+        return Ok(None);
+    };
+    let _ = std::fs::remove_file(&marker);
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(BackendChoice::parse(name)?))
 }
 
-pub(crate) fn spawn_permission_request<R: Runtime>(app: &AppHandle<R>) {
+/// The Kotlin half's `PermissionState` word as the adapter's authorization vocabulary.
+fn authorization(state: &str) -> AuthorizationState {
+    match state {
+        "granted" => AuthorizationState::Authorized,
+        "denied" => AuthorizationState::Denied,
+        "prompt" | "prompt-with-rationale" => AuthorizationState::NotDetermined,
+        other => {
+            tracing::warn!(
+                target: "tauri_plugin_bleng::permissions",
+                state = other,
+                "unrecognised permission state"
+            );
+            AuthorizationState::NotDetermined
+        }
+    }
+}
+
+pub(crate) async fn permissions<R: Runtime>(
+    app: &AppHandle<R>,
+    ask: bool,
+) -> Option<AuthorizationState> {
+    let bridge = app.try_state::<Arc<PermissionRequest<R>>>()?;
+    let answer = if ask {
+        bridge.request().await
+    } else {
+        bridge.state().await
+    };
+    answer.map(|value| authorization(&value))
+}
+
+fn spawn_permission_request<R: Runtime>(app: &AppHandle<R>) {
     let Some(bridge) = app.try_state::<Arc<PermissionRequest<R>>>() else {
         return;
     };

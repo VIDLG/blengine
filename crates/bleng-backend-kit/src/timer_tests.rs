@@ -191,6 +191,67 @@ fn shutdown_from_an_expiry_on_the_timer_thread_returns() {
 }
 
 #[test]
+fn reentrant_shutdown_from_timer_thread_preserves_join_handle_for_external_shutdown() {
+    use std::sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let service: Arc<OnceLock<TimerService>> = Arc::default();
+    let expiry_finished = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (entered_tx, entered_rx) = mpsc::channel();
+
+    let inside_service = Arc::clone(&service);
+    let inside_finished = Arc::clone(&expiry_finished);
+    let inside_gate = Arc::clone(&gate);
+    let started = TimerService::start(move |_, _| {
+        if let Some(svc) = inside_service.get() {
+            svc.shutdown();
+        }
+        let _ = entered_tx.send(());
+        let (lock, cvar) = &*inside_gate;
+        let mut released = lock.lock().unwrap();
+        while !*released {
+            released = cvar.wait(released).unwrap();
+        }
+        inside_finished.store(true, Ordering::Release);
+    })
+    .expect("timer thread starts");
+    let handle = started.handle();
+    assert!(service.set(started).is_ok());
+    assert!(handle.arm(Instant::now() + Duration::from_millis(10), 1, 1));
+
+    // Wait until the timer thread has already called `service.shutdown()` inside `expire`.
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("expiry entered and called re-entrant shutdown");
+
+    // External `shutdown()` must still join until `expire` actually returns.
+    let ext_service = Arc::clone(&service);
+    let (ext_done_tx, ext_done_rx) = mpsc::channel();
+    let external = std::thread::spawn(move || {
+        ext_service.get().unwrap().shutdown();
+        let _ = ext_done_tx.send(());
+    });
+    assert!(
+        ext_done_rx.recv_timeout(Duration::from_millis(60)).is_err(),
+        "external shutdown returned while expiry was still executing on the timer thread"
+    );
+
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    ext_done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("external shutdown completes once expiry finishes");
+    external.join().unwrap();
+    assert!(expiry_finished.load(Ordering::Acquire));
+}
+
+#[test]
 fn validate_io_timeout_rejects_zero_and_overflow_and_accepts_bounded_durations() {
     assert!(validate_io_timeout(Duration::ZERO).is_err());
     assert!(validate_io_timeout(Duration::MAX).is_err());

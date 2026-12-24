@@ -145,45 +145,7 @@ impl<T: Send + 'static, K> Operation<T, K> {
     }
 
     pub(super) async fn wait_until(&self, deadline: Instant) -> Result<T, BlengError> {
-        match self.result_slot.claim_cancel_safe_wait_until(deadline)? {
-            crate::runtime::ClaimedWait::Ready(result) => result.map_err(BlengError::from),
-            crate::runtime::ClaimedWait::Scheduled {
-                future,
-                delivery_rx,
-            } => {
-                struct DeliveryGuard<T> {
-                    slot: crate::runtime::ResultSlot<T>,
-                    rx: Option<
-                        tokio::sync::oneshot::Receiver<Result<T, crate::waiter::WaiterError>>,
-                    >,
-                }
-                impl<T> Drop for DeliveryGuard<T> {
-                    fn drop(&mut self) {
-                        if let Some(mut rx) = self.rx.take() {
-                            rx.close();
-                            if let Ok(result) = rx.try_recv()
-                                && !matches!(result, Err(crate::waiter::WaiterError::Timeout))
-                            {
-                                self.slot.stash_ready(result);
-                            }
-                        }
-                    }
-                }
-                let mut guard = DeliveryGuard {
-                    slot: self.result_slot.clone(),
-                    rx: Some(delivery_rx),
-                };
-                self.cancel.owner.run_task(future).await?;
-                let rx = guard
-                    .rx
-                    .take()
-                    .expect("delivery receiver present until task finishes");
-                match rx.await {
-                    Ok(result) => result.map_err(BlengError::from),
-                    Err(_) => Err(BlengError::WorkerStopped),
-                }
-            }
-        }
+        self.result_slot.wait_on(&self.cancel.owner, deadline).await
     }
 }
 

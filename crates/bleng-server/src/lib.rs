@@ -11,7 +11,6 @@
 //! [`serve::serve_config_with_dashboard`] by whoever built one.
 
 pub mod frame;
-#[cfg(unix)]
 mod http;
 pub use bleng_wire as protocol;
 pub mod serve;

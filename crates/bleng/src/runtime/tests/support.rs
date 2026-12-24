@@ -91,7 +91,10 @@ impl RuntimeOwner {
         timeout: Duration,
     ) -> Result<Option<BleEvent>, EventReadError> {
         tokio::time::timeout(timeout, async {
-            let mut public_event_rx = self.public_event_rx.lock().await;
+            let mut public_event_rx = self.observations.test_event_rx().lock().await;
+            let public_event_rx = public_event_rx
+                .as_mut()
+                .expect("test event tap receiver present");
             let mut phase_rx = self.lifecycle.subscribe_phase();
             loop {
                 match self.lifecycle.phase() {
@@ -434,10 +437,11 @@ impl RuntimeOwner {
             RuntimePhase::Faulted => return Err(WaiterError::TransportFault),
             _ => {}
         }
+        let command_ids = Arc::clone(&self.command_ids);
         let result_rx = match self
             .actor
             .ask_test(move |actor| {
-                Box::pin(async move { actor.register_waiter_for_test(id, route) })
+                Box::pin(async move { actor.register_waiter_for_test(&command_ids, id, route) })
             })
             .await
         {

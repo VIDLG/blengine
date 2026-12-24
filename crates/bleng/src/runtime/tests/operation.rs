@@ -17,25 +17,25 @@ pub(super) struct WaitPause {
     pub(super) release: oneshot::Receiver<()>,
 }
 
-impl<T> ResultSlot<T> {
-    pub(super) async fn pause_wait(&self, after_result: bool) {
-        let pause = {
-            let mut pause = self.wait_pause.lock().unwrap();
-            if pause
-                .as_ref()
-                .is_some_and(|pause| pause.after_result == after_result)
-            {
-                pause.take()
-            } else {
-                None
-            }
-        };
-        if let Some(pause) = pause {
-            let _ = pause.entered.send(());
-            let _ = pause.release.await;
+pub(super) async fn pause_wait_slot(wait_pause: &StdMutex<Option<WaitPause>>, after_result: bool) {
+    let pause = {
+        let mut pause = wait_pause.lock().unwrap();
+        if pause
+            .as_ref()
+            .is_some_and(|pause| pause.after_result == after_result)
+        {
+            pause.take()
+        } else {
+            None
         }
+    };
+    if let Some(pause) = pause {
+        let _ = pause.entered.send(());
+        let _ = pause.release.await;
     }
+}
 
+impl<T> ResultSlot<T> {
     pub(crate) fn pause_wait_for_test(
         &self,
         after_result: bool,
@@ -52,6 +52,30 @@ impl<T> ResultSlot<T> {
 }
 
 impl<T: Send + 'static> ResultSlot<T> {
+    pub(crate) fn claim_wait_until(
+        &self,
+        deadline: Instant,
+    ) -> Result<
+        impl std::future::Future<Output = Result<T, WaiterError>> + Send + 'static + use<T>,
+        WaiterError,
+    > {
+        let claimed = self.claim_cancel_safe_wait_until(deadline)?;
+        Ok(async move {
+            match claimed {
+                ClaimedWait::Ready(result) => result,
+                ClaimedWait::Scheduled {
+                    future,
+                    delivery_rx,
+                } => {
+                    future.await;
+                    delivery_rx
+                        .await
+                        .unwrap_or(Err(WaiterError::TransportFault))
+                }
+            }
+        })
+    }
+
     pub(crate) async fn wait(&self, timeout: Duration) -> Result<T, WaiterError> {
         self.wait_until(Instant::now() + timeout).await
     }

@@ -1,6 +1,6 @@
 use super::BlengActor;
 use crate::{
-    runtime::{CommandRoute, RuntimeLifecycle, shared::IdGenerator},
+    runtime::{CommandRoute, RuntimeLifecycle},
     waiter::WaiterError,
 };
 use bleng_core::{BleEvent, CancelOutcome, GattCharacteristicId, GattSessionId, PeripheralId};
@@ -11,18 +11,13 @@ mod publication;
 
 #[test]
 fn explicit_cancellation_retains_pre_dispatch_reservation_until_dispatch_resolves() {
-    use tokio::sync::mpsc::channel;
-
     let lifecycle = Arc::new(RuntimeLifecycle::new());
-    let (event_tx, _event_rx) = channel(1);
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
         Arc::new(crate::lanes::ObservationRouter::new()),
-        Some(event_tx),
         internal_tx,
         lifecycle,
         Arc::default(),
-        Arc::new(IdGenerator::default()),
     );
     let connection_id = 10.into();
     let peripheral_id = PeripheralId { value: 20 };
@@ -107,18 +102,17 @@ fn cancellation_receipt_survives_early_terminal(
 ) {
     use crate::{runtime::reservations::CancellationDecision, waiter::WaiterSuccess};
     use bleng_core::{BleErrorCategory, BleEventError, ConnectionState, ConnectionStateResult};
-    use tokio::sync::{mpsc::channel, oneshot::error::TryRecvError};
+    use tokio::sync::oneshot::error::TryRecvError;
 
     let lifecycle = Arc::new(RuntimeLifecycle::new());
-    let (event_tx, mut event_rx) = channel(16);
+    let observations = Arc::new(crate::lanes::ObservationRouter::new());
+    let mut event_rx = observations.take_test_event_rx();
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
-        Arc::new(crate::lanes::ObservationRouter::new()),
-        Some(event_tx),
+        observations,
         internal_tx,
         Arc::clone(&lifecycle),
         Arc::default(),
-        Arc::new(IdGenerator::default()),
     );
     let connection_id = 10.into();
     let peripheral_id = PeripheralId { value: 20 };
@@ -278,17 +272,15 @@ fn cancellation_receipt_survives_early_terminal(
 #[test]
 fn typed_boundary_pending_public_evidence_overflow_fails_closed() {
     use crate::runtime::reservations::CancellationDecision;
-    use tokio::sync::mpsc::channel;
     let lifecycle = Arc::new(RuntimeLifecycle::new());
-    let (event_tx, mut event_rx) = channel(1);
+    let observations = Arc::new(crate::lanes::ObservationRouter::new());
+    let mut event_rx = observations.take_test_event_rx();
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
-        Arc::new(crate::lanes::ObservationRouter::new()),
-        Some(event_tx),
+        observations,
         internal_tx,
         Arc::clone(&lifecycle),
         Arc::default(),
-        Arc::new(IdGenerator::default()),
     );
     let peripheral = PeripheralId { value: 20 };
     actor
@@ -347,19 +339,16 @@ fn typed_boundary_pending_public_evidence_overflow_fails_closed() {
 
 #[test]
 fn event_publication_rejects_a_closed_or_faulted_gate_before_enqueueing() {
-    use tokio::sync::mpsc::channel;
-
     for faulted in [false, true] {
         let lifecycle = Arc::new(RuntimeLifecycle::new());
-        let (event_tx, mut event_rx) = channel(1);
+        let observations = Arc::new(crate::lanes::ObservationRouter::new());
+        let mut event_rx = observations.take_test_event_rx();
         let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
         let actor = BlengActor::new(
-            Arc::new(crate::lanes::ObservationRouter::new()),
-            Some(event_tx),
+            observations,
             internal_tx,
             Arc::clone(&lifecycle),
             Arc::default(),
-            Arc::new(IdGenerator::default()),
         );
         if faulted {
             lifecycle.fault();
@@ -387,18 +376,14 @@ fn event_publication_rejects_a_closed_or_faulted_gate_before_enqueueing() {
 #[test]
 fn reordered_failed_disconnect_settles_in_flight_sibling_waiters() {
     use bleng_core::{BleErrorCategory, BleEventError, ConnectionState, ConnectionStateResult};
-    use tokio::sync::mpsc::channel;
 
     let lifecycle = Arc::new(RuntimeLifecycle::new());
-    let (event_tx, _event_rx) = channel(16);
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
         Arc::new(crate::lanes::ObservationRouter::new()),
-        Some(event_tx),
         internal_tx,
         Arc::clone(&lifecycle),
         Arc::default(),
-        Arc::new(IdGenerator::default()),
     );
     let connection_id = 10.into();
     let peripheral_id = PeripheralId { value: 20 };
@@ -482,11 +467,9 @@ fn path_b_failed_disconnect_buffers_behind_pre_dispatch_child_and_reports_reques
     let (internal_tx, _) = tokio::sync::mpsc::unbounded_channel();
     let mut actor = BlengActor::new(
         Arc::clone(&observations),
-        None,
         internal_tx,
         Arc::clone(&lifecycle),
         Arc::default(),
-        Arc::new(IdGenerator::default()),
     );
     let connection_id = 10.into();
     let peripheral_id = PeripheralId { value: 20 };

@@ -111,7 +111,7 @@ impl Daemon {
         self: Arc<Self>,
         mut requests: S,
         tx: mpsc::Sender<ServerFrame>,
-        writer: tokio::task::JoinHandle<()>,
+        mut writer: AbortTaskOnDrop<()>,
         writer_closed: Arc<super::CloseFlag>,
     ) -> Result<(), ServeError>
     where
@@ -190,21 +190,21 @@ impl Daemon {
                         // Install the foreground slot before a buffered cancel can overtake it.
                         biased;
                         _ = close.wait() => {
-                            cancel_in_flight(&slot);
+                            self.cancel_in_flight(&slot);
                             break 'session Exit::Abrupt;
                         }
                         _ = writer_closed.wait() => {
-                            cancel_in_flight(&slot);
+                            self.cancel_in_flight(&slot);
                             break 'session Exit::Abrupt;
                         }
                         () = self.wait_shutdown() => {
-                            cancel_in_flight(&slot);
+                            self.cancel_in_flight(&slot);
                             break 'session Exit::Shutdown;
                         }
                         control = &mut dispatch => break control,
                         incoming = requests.next(), if allow_oob => match incoming {
                             Some(Ok(ClientRequest::Quit)) => {
-                                cancel_in_flight(&slot);
+                                self.cancel_in_flight(&slot);
                                 break 'session Exit::Quit;
                             }
                             Some(Ok(request)) => {
@@ -246,11 +246,11 @@ impl Daemon {
                             }
                             Some(Err(message)) => {
                                 send_frame(&tx, &ServerFrame::protocol_error(message)).await;
-                                cancel_in_flight(&slot);
+                                self.cancel_in_flight(&slot);
                                 break 'session Exit::Protocol;
                             }
                             None => {
-                                cancel_in_flight(&slot);
+                                self.cancel_in_flight(&slot);
                                 break 'session Exit::Abrupt;
                             }
                         },
@@ -393,17 +393,21 @@ impl Daemon {
         .await;
     }
 
-    /// Allocates a fresh unguessable client identity and registers its lease. Both carriers
+    /// Allocates a monotonically increasing per-connection token used to fence stale grace/release
+    /// actions after a client reattaches on a newer carrier session.
     pub(super) fn allocate_session_token(&self) -> u64 {
         let mut state = self.lock_state();
         state.next_session_token += 1;
         state.next_session_token
     }
 
-    async fn flush_writer(tx: mpsc::Sender<ServerFrame>, writer: tokio::task::JoinHandle<()>) {
+    async fn flush_writer(tx: mpsc::Sender<ServerFrame>, writer: AbortTaskOnDrop<()>) {
         drop(tx);
-        let abort_handle = writer.abort_handle();
-        if tokio::time::timeout(FLUSH_TIMEOUT, writer).await.is_err() {
+        let Some(handle) = writer.into_inner() else {
+            return;
+        };
+        let abort_handle = handle.abort_handle();
+        if tokio::time::timeout(FLUSH_TIMEOUT, handle).await.is_err() {
             abort_handle.abort();
         }
     }
@@ -524,13 +528,13 @@ impl Daemon {
         current: &str,
         session_token: u64,
         tx: mpsc::Sender<ServerFrame>,
-        writer: tokio::task::JoinHandle<()>,
+        writer: AbortTaskOnDrop<()>,
     ) {
         if self.is_shutting_down() {
             Self::flush_writer(tx, writer).await;
             return;
         }
-        let (session, overflowed) = self.release_now(current, session_token);
+        let session = self.release_now(current, session_token);
         Self::flush_writer(tx, writer).await;
         if self.is_shutting_down() {
             return;
@@ -538,7 +542,6 @@ impl Daemon {
         if let Some(session) = session {
             self.stop_scan_and_wait(session).await;
         }
-        self.handle_overflow(overflowed).await;
     }
 
     /// Shuts the owned engine down and reports the native resource snapshot.
@@ -605,6 +608,13 @@ impl Daemon {
             lease.hello_completed = true;
         }
     }
+    fn cancel_in_flight(&self, slot: &OperationSlot) {
+        if let Some(in_flight) = slot.current() {
+            self.spawn_tracked(async move {
+                let _ = in_flight.cancel().await;
+            });
+        }
+    }
 }
 
 pub(super) enum LeaseAttachError {
@@ -632,12 +642,4 @@ fn is_valid_client_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
-}
-
-fn cancel_in_flight(slot: &OperationSlot) {
-    if let Some(in_flight) = slot.current() {
-        tokio::spawn(async move {
-            let _ = in_flight.cancel().await;
-        });
-    }
 }

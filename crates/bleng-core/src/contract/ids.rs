@@ -54,18 +54,25 @@ impl BluetoothUuid {
     /// Converts 16-bit, 32-bit, simple 128-bit, or hyphenated 128-bit Bluetooth
     /// UUID text to lowercase hyphenated 128-bit form.
     pub fn canonicalize(value: &str) -> Option<Self> {
-        let expanded = match value.len() {
+        let parsed = match value.len() {
             4 if value.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-                format!("0000{value}{BLUETOOTH_BASE_UUID_SUFFIX}")
+                let mut buf = [0u8; 36];
+                buf[..4].copy_from_slice(b"0000");
+                buf[4..8].copy_from_slice(value.as_bytes());
+                buf[8..].copy_from_slice(BLUETOOTH_BASE_UUID_SUFFIX.as_bytes());
+                uuid::Uuid::parse_str(std::str::from_utf8(&buf).ok()?).ok()?
             }
             8 if value.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
-                format!("{value}{BLUETOOTH_BASE_UUID_SUFFIX}")
+                let mut buf = [0u8; 36];
+                buf[..8].copy_from_slice(value.as_bytes());
+                buf[8..].copy_from_slice(BLUETOOTH_BASE_UUID_SUFFIX.as_bytes());
+                uuid::Uuid::parse_str(std::str::from_utf8(&buf).ok()?).ok()?
             }
-            32 | 36 => value.to_owned(),
+            32 | 36 => uuid::Uuid::parse_str(value).ok()?,
             _ => return None,
         };
-        uuid::Uuid::parse_str(&expanded).ok().map(|value| Self {
-            value: value.hyphenated().to_string(),
+        Some(Self {
+            value: parsed.hyphenated().to_string(),
         })
     }
 

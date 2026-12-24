@@ -84,7 +84,7 @@ async fn timed_out_auto_connect_reaps_late_success_after_rejected_cancel() {
     .await
     .unwrap();
     let (stream, server) = UnixStream::pair().unwrap();
-    let task = tokio::spawn(Arc::clone(&daemon).handle(server));
+    let task = tokio::spawn(Arc::clone(&daemon).serve_stream(server));
     let mut client = Conn::from_stream(stream);
     let owner = hello_client_id(&client.hello(None).await);
     let rejected = backend.reject_next_cancel();

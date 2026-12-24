@@ -177,13 +177,15 @@ impl TimerService {
     /// as soon as the current expiry returns.
     pub fn shutdown(&self) {
         self.handle.stop();
+        // Called from the timer thread itself: signal stop without removing `JoinHandle`, so a
+        // concurrent external `shutdown()` or `Drop` still joins until this expiry returns.
+        if self.is_current_thread() {
+            return;
+        }
         // Release the mutex before joining so a concurrent re-entrant shutdown from the timer
         // thread itself cannot deadlock against this join.
         let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
         if let Some(thread) = thread {
-            if thread.thread().id() == thread::current().id() {
-                return;
-            }
             let _ = thread.join();
         }
     }

@@ -521,10 +521,12 @@ fn connection_leaf_prelaunch_cancellations_preserve_siblings_database_and_active
             let entered = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let (checked_tx, checked_rx) = oneshot::channel();
+            let sibling_id = owner.command_ids.allocate().unwrap().into();
             let pending = owner
                 .begin_async_operation(
                     |submission| CancelledConnectionLeaf {
                         submission,
+                        sibling_id,
                         gate: HoldActor {
                             entered: Arc::clone(&entered),
                             release: Arc::clone(&release),

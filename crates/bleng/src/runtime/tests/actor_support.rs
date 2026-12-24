@@ -1,6 +1,6 @@
 use crate::{
     runtime::{
-        BlengActor, CommandRoute, IngressPermits, RuntimePhase, TopLevelKind,
+        BlengActor, CommandRoute, IdGenerator, IngressPermits, RuntimePhase, TopLevelKind,
         actor::ActorHandle,
         messages::{InboxItem, OperationSpec},
         reservations::GattAccess,
@@ -110,7 +110,7 @@ impl BlengActor {
         route: CommandRoute,
         fails_on_disconnect: bool,
     ) -> Result<(CommandId, WaiterReceiver), WaiterError> {
-        let id = self.test_command_id_gen.allocate()?.into();
+        let id = self.observations.allocate_test_command_id()?;
         let result_rx = self.waiters.register(id, fails_on_disconnect)?;
         self.reservations.register_command(id, route);
         Ok((id, result_rx))
@@ -153,6 +153,7 @@ impl BlengActor {
 
     pub(crate) fn register_waiter_for_test(
         &mut self,
+        command_ids: &IdGenerator,
         id: CommandId,
         route: CommandRoute,
     ) -> Result<oneshot::Receiver<WaiterOutcome>, WaiterError> {
@@ -161,31 +162,40 @@ impl BlengActor {
             RuntimePhase::Faulted => return Err(WaiterError::TransportFault),
             _ => {}
         }
-        let (allocated, result_rx) = self.register_waiter(route)?;
+        let allocated: CommandId = command_ids.allocate()?.into();
+        let fails_on_disconnect = matches!(route, CommandRoute::Connection { .. });
+        let result_rx = self.waiters.register(allocated, fails_on_disconnect)?;
+        self.reservations.register_command(allocated, route);
         assert_eq!(allocated, id, "fixture command IDs must be sequential");
         Ok(result_rx)
     }
 
-    pub(crate) fn check_consumed_ids_for_test(&mut self) -> Result<(), WaiterError> {
+    pub(crate) fn check_consumed_ids_for_test(
+        &mut self,
+        command_ids: &IdGenerator,
+    ) -> Result<(), WaiterError> {
         let adapter_route = CommandRoute::TopLevel(TopLevelKind::DevicesQuery);
+        let register = |actor: &mut Self| -> Result<(CommandId, WaiterReceiver), WaiterError> {
+            let id: CommandId = command_ids.allocate()?.into();
+            let rx = actor.waiters.register(id, false)?;
+            actor.reservations.register_command(id, adapter_route);
+            Ok((id, rx))
+        };
         let mut receivers = Vec::new();
         for expected in 1..=64 {
             assert_eq!(self.allocate_resource_id()?, expected);
-            let (command, receiver) = self.register_waiter(adapter_route)?;
+            let (command, receiver) = register(self)?;
             assert_eq!(command, CommandId { value: expected });
             receivers.push(receiver);
         }
 
         assert_eq!(self.allocate_resource_id()?, 65);
-        assert!(matches!(
-            self.register_waiter(adapter_route),
-            Err(WaiterError::CapacityExceeded)
-        ));
+        assert!(matches!(register(self), Err(WaiterError::CapacityExceeded)));
         self.waiters.cancel(1.into());
         assert_eq!(receivers[0].try_recv(), Ok(Err(WaiterError::Cancelled)));
 
         assert_eq!(self.allocate_resource_id()?, 66);
-        let (command, mut receiver) = self.register_waiter(adapter_route)?;
+        let (command, mut receiver) = register(self)?;
         assert_eq!(
             command,
             66.into(),
@@ -194,12 +204,12 @@ impl BlengActor {
         self.waiters.cancel(command);
         assert_eq!(receiver.try_recv(), Ok(Err(WaiterError::Cancelled)));
 
-        let (next_command, _receiver) = self.register_waiter(adapter_route)?;
+        let (next_command, _receiver) = register(self)?;
         assert_eq!(next_command, 67.into(), "cancellation must not reuse an ID");
         assert_eq!(self.allocate_resource_id()?, 67);
         assert_eq!(self.allocate_resource_id()?, 68);
         self.waiters.cancel(next_command);
-        let (next_command, _receiver) = self.register_waiter(adapter_route)?;
+        let (next_command, _receiver) = register(self)?;
         assert_eq!(
             next_command,
             68.into(),
@@ -409,6 +419,7 @@ pub enum CancelledLeafKind {
 
 pub struct CancelledConnectionLeaf {
     pub submission: OperationSubmission,
+    pub sibling_id: CommandId,
     pub gate: HoldActor,
     pub peripheral_id: PeripheralId,
     pub database: GattDatabase,
@@ -448,8 +459,11 @@ impl CancelledConnectionLeaf {
             let provisional_subscription = 100.into();
             let leaf = self.leaf;
             let cancelling_rssi = leaf == CancelledLeafKind::Rssi;
-            let (sibling_id, mut sibling_rx) =
-                actor.register_waiter(CommandRoute::Connection { connection_id })?;
+            let sibling_id = self.sibling_id;
+            let mut sibling_rx = actor.waiters.register(sibling_id, true)?;
+            actor
+                .reservations
+                .register_command(sibling_id, CommandRoute::Connection { connection_id });
             if cancelling_rssi {
                 actor.reservations.test_connections().reserve_read(
                     key,

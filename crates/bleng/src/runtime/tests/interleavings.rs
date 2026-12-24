@@ -145,7 +145,7 @@ async fn run(case: Case, trace: &[Step], accepted: bool) {
         rx
     };
     let mut first = begin(&mut actor, old);
-    actor.handle_inbox_item(inbox.recv().await.unwrap()).await;
+    actor.handle_inbox_item(inbox.recv().await.unwrap());
     actor.handle_ingress_event(value(old, -90));
     actor.handle_ingress_event(terminal(old));
     assert_eq!(
@@ -166,7 +166,7 @@ async fn run(case: Case, trace: &[Step], accepted: bool) {
             Dispatch | Reply => {
                 let item = inbox.recv().await.unwrap();
                 assert!(matches!(item, InboxItem::Internal(_)), "{context}");
-                actor.handle_inbox_item(item).await;
+                actor.handle_inbox_item(item);
             }
             Cancel => {
                 let answer = actor.request_operation_cancellation(id).unwrap();

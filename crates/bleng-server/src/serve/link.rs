@@ -64,7 +64,11 @@ impl SessionContext<'_> {
         let timeout = resolve_timeout(timeout_ms, BOND_TIMEOUT_MS)?;
         let state = self
             .slot
-            .wait(self.daemon.bleng.begin_create_bond(id, pin), timeout)
+            .wait(
+                self.daemon,
+                self.daemon.bleng.begin_create_bond(id, pin),
+                timeout,
+            )
             .await?;
         Ok(ServerFrame::BondState {
             connection: id.value.to_string(),

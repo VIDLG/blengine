@@ -1725,17 +1725,6 @@ fn require_ready(state: &State) -> Result<(), CommandDispatchError> {
     Ok(())
 }
 
-/// Folds one freshly read snapshot into the published state, answering what the gate reads.
-#[cfg(test)]
-pub(crate) fn adopt_adapter(
-    state: &mut State,
-    events: &mut Vec<BleEvent>,
-    read: Option<AdapterSnapshot>,
-) -> Option<AdapterSnapshot> {
-    let (adapter, _actions) = adopt_adapter_with_actions(state, events, read);
-    adapter
-}
-
 /// Handles an unsolicited `ACTION_STATE_CHANGED` broadcast from Android's `BluetoothAdapter`.
 pub(crate) fn on_adapter_state_changed(
     state: &mut State,

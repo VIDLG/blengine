@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex, OnceLock, Weak,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -49,7 +49,7 @@ pub(crate) struct IngressPermits {
     control: Arc<Semaphore>,
     advertisements: Arc<Semaphore>,
     notification_capacity: usize,
-    notifications: Arc<Mutex<HashMap<SubscriptionId, Weak<Semaphore>>>>,
+    notifications: Arc<Mutex<HashMap<SubscriptionId, Arc<Semaphore>>>>,
 }
 
 impl IngressPermits {
@@ -82,14 +82,16 @@ impl IngressPermits {
             .notifications
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(existing) = pools.get(&subscription_id).and_then(Weak::upgrade) {
-            return existing;
+        if let Some(existing) = pools.get(&subscription_id) {
+            return Arc::clone(existing);
         }
         if pools.len() >= 32 {
-            pools.retain(|_, weak| weak.strong_count() > 0);
+            // Retain only subscriptions with an in-flight permit (strong_count > 1) so
+            // long-lived active subscriptions reuse one Semaphore instead of reallocating per packet.
+            pools.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
         }
         let created = Arc::new(Semaphore::new(self.notification_capacity));
-        pools.insert(subscription_id, Arc::downgrade(&created));
+        pools.insert(subscription_id, Arc::clone(&created));
         created
     }
 }

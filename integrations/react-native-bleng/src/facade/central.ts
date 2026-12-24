@@ -33,7 +33,7 @@ import {
   beginAdoptPlatform as submitAdoptPlatform,
   beginDeviceQuery as submitDeviceQuery,
 } from './inventory'
-import { beginScan, type ScanOwner } from './scan'
+import { beginScan } from './scan'
 
 interface ShutdownOutcome {
   closed: boolean
@@ -154,12 +154,7 @@ class CentralOwner implements BlengCentral {
   }
 
   beginScan(options: BlengScanOptions = {}): BlengScan {
-    const owner: ScanOwner = {
-      central: this.requireNative(),
-      isAvailable: () => this.isAvailable(),
-      isObservationOpen: () => this.isObservationOpen(),
-    }
-    return beginScan(owner, options)
+    return beginScan(this.requireLaneOwner(), options)
   }
 
   beginAdapterObservation(): BlengAdapterObservation {
@@ -211,38 +206,35 @@ class CentralOwner implements BlengCentral {
     }
     if (this.native !== undefined) {
       const receipt = await shutdownCentral(this.native)
-      if (receipt.closed) {
+      this.settleShutdownReceipt(receipt, () => {
         this.native = undefined
         this.adapter = undefined
-        this.closed = true
-        if (receipt.failure !== undefined) {
-          this.closeFailure = receipt.failure
-        }
-      }
-      if (!receipt.closed || receipt.failure !== undefined) {
-        throw new BlengOperationError(
-          receipt.failure ?? bridgeFailure('lifecycle', 'Owner retirement did not complete.'),
-        )
-      }
+      })
       return
     }
     if (this.startupCleanup !== undefined) {
       const receipt = await this.startupCleanup()
-      if (receipt.closed) {
+      this.settleShutdownReceipt(receipt, () => {
         this.startupCleanup = undefined
-        this.closed = true
-        if (receipt.failure !== undefined) {
-          this.closeFailure = receipt.failure
-        }
-      }
-      if (!receipt.closed || receipt.failure !== undefined) {
-        throw new BlengOperationError(
-          receipt.failure ?? bridgeFailure('lifecycle', 'Owner retirement did not complete.'),
-        )
-      }
+      })
       return
     }
     this.closed = true
+  }
+
+  private settleShutdownReceipt(receipt: ShutdownOutcome, clearOwned: () => void): void {
+    if (receipt.closed) {
+      clearOwned()
+      this.closed = true
+      if (receipt.failure !== undefined) {
+        this.closeFailure = receipt.failure
+      }
+    }
+    if (!receipt.closed || receipt.failure !== undefined) {
+      throw new BlengOperationError(
+        receipt.failure ?? bridgeFailure('lifecycle', 'Owner retirement did not complete.'),
+      )
+    }
   }
 
   private isAvailable(): boolean {

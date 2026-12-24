@@ -228,7 +228,7 @@ async fn eof_during_disconnect_enters_grace_and_delivers_late_end_to_reattached_
         let (client, server) = UnixStream::pair().unwrap();
         (
             Conn::from_stream(client),
-            tokio::spawn(Arc::clone(&daemon).handle(server)),
+            tokio::spawn(Arc::clone(&daemon).serve_stream(server)),
         )
     };
     let (mut client, first) = open();

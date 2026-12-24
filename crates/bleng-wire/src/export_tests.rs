@@ -32,7 +32,10 @@ fn extract_imported_type(line: &str) -> Option<&str> {
 }
 
 fn render() -> String {
-    let scratch = std::env::temp_dir().join(format!("bleng-wire-schema-{}", std::process::id()));
+    static NEXT_SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let scratch =
+        std::env::temp_dir().join(format!("bleng-wire-schema-{}-{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     let config = Config::default()
         .with_out_dir(&scratch)

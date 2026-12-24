@@ -382,7 +382,7 @@ fn startup_rollback_only_schedules_unclaimed_backends_and_never_runs_a_queued_jo
     for claimed in [false, true] {
         let backend = Arc::new(StartupBackend::default());
         let (tx, rx) = tokio::sync::watch::channel(None);
-        let mut candidate = super::AssemblyBackend {
+        let candidate = super::AssemblyBackend {
             backend: backend.clone(),
             rollback: Mutex::new(Some(tx)),
         };
@@ -419,7 +419,7 @@ fn startup_rollback_spawn_failure_disposes_once_even_after_cancellation() {
             ..Default::default()
         });
         let (tx, rx) = tokio::sync::watch::channel(None);
-        let mut candidate = super::AssemblyBackend {
+        let candidate = super::AssemblyBackend {
             backend: backend.clone(),
             rollback: Mutex::new(Some(tx)),
         };
@@ -735,7 +735,7 @@ fn adopt_peripheral_rejects_starting_and_shutting_down_as_busy() {
             in_flight: Arc::new(Mutex::new(InFlightStart::default())),
         },
         CentralState::ShuttingDown {
-            in_flight: InFlightShutdown::dummy(),
+            in_flight: InFlightShutdown::new(None, None, None, None).0,
         },
     ] {
         let central = Arc::new(Central {

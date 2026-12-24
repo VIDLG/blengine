@@ -17,9 +17,6 @@ use tokio::{
 };
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
-#[cfg(test)]
-use bleng_core::BleEvent;
-
 use crate::{
     cleanup::{CleanupError, ResourceSnapshot},
     lanes::ObservationRouter,
@@ -37,8 +34,6 @@ use super::{
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;
-#[cfg(test)]
-pub(crate) use tests::EventReadError;
 
 /// Single worker thread for one owner's serialized actor and short-lived wait state machines;
 /// native backend assembly, dispatch, and cancellation run on `spawn_blocking`.
@@ -160,11 +155,7 @@ pub(crate) struct RuntimeOwner {
     lifecycle: Arc<RuntimeLifecycle>,
     observations: Arc<ObservationRouter>,
     capabilities: Arc<OnceLock<BackendCapabilities>>,
-    #[cfg(test)]
-    public_event_rx: tokio::sync::Mutex<mpsc::Receiver<BleEvent>>,
     shutdown_result_rx: watch::Receiver<Option<Result<(), CleanupError>>>,
-    #[cfg(test)]
-    coordinator_abort: tokio::task::AbortHandle,
 }
 
 impl RuntimeOwner {
@@ -173,6 +164,10 @@ impl RuntimeOwner {
     }
 
     pub(crate) fn with_resource_ids(resource_ids: Arc<IdGenerator>) -> io::Result<Self> {
+        Self::build_owner(resource_ids).map(|(owner, _)| owner)
+    }
+
+    fn build_owner(resource_ids: Arc<IdGenerator>) -> io::Result<(Self, tokio::task::AbortHandle)> {
         // One owner needs very little scheduling: a single actor, short-lived waits and the blocking
         // pool for backend dispatch. Default worker count (one per CPU) multiplied by every owner and
         // every host runtime (Tauri, RN) is pure overhead, so one named worker is enough.
@@ -186,9 +181,6 @@ impl RuntimeOwner {
         let ingress_permits = IngressPermits::new(CONTROL_INGRESS_CAPACITY, DATA_INGRESS_CAPACITY);
         let shutdown_token = CancellationToken::new();
 
-        #[cfg(test)]
-        let (public_event_tx, public_event_rx) = mpsc::channel(512);
-
         let (shutdown_result_tx, shutdown_result_rx) = watch::channel(None);
         let lifecycle = Arc::new(RuntimeLifecycle::new());
         let command_ids = Arc::new(IdGenerator::default());
@@ -197,13 +189,9 @@ impl RuntimeOwner {
 
         let actor_impl = BlengActor::new(
             Arc::clone(&observations),
-            #[cfg(test)]
-            Some(public_event_tx),
             inbox_tx.clone(),
             Arc::clone(&lifecycle),
             resource_ids,
-            #[cfg(test)]
-            Arc::clone(&command_ids),
         );
 
         let actor = ActorHandle {
@@ -226,22 +214,20 @@ impl RuntimeOwner {
         let coordinator_task = runtime
             .handle()
             .spawn(guard.coordinate_shutdown(actor_task, shutdown_result_tx));
-        #[cfg(not(test))]
-        drop(coordinator_task);
+        let coordinator_abort = coordinator_task.abort_handle();
 
-        Ok(Self {
-            runtime: Some(runtime),
-            actor,
-            command_ids,
-            lifecycle,
-            observations,
-            capabilities,
-            #[cfg(test)]
-            public_event_rx: tokio::sync::Mutex::new(public_event_rx),
-            shutdown_result_rx,
-            #[cfg(test)]
-            coordinator_abort: coordinator_task.abort_handle(),
-        })
+        Ok((
+            Self {
+                runtime: Some(runtime),
+                actor,
+                command_ids,
+                lifecycle,
+                observations,
+                capabilities,
+                shutdown_result_rx,
+            },
+            coordinator_abort,
+        ))
     }
 
     pub(crate) fn observations(&self) -> &Arc<ObservationRouter> {

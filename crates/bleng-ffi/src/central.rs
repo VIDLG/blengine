@@ -172,10 +172,6 @@ impl PendingDisposal {
 }
 
 #[derive(Default)]
-#[cfg_attr(
-    not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
-    allow(dead_code)
-)]
 pub(crate) struct InFlightStart {
     /// Weak reference so normal failure/drop immediately triggers `AssemblyBackend::drop`, while
     /// an abandoned foreign `RustFuture` (still pinning its strong `Arc`) can be force-disposed.
@@ -187,10 +183,6 @@ pub(crate) struct InFlightStart {
 
 type ShutdownInFlightHandle = (Arc<Mutex<InFlightShutdown>>, Arc<watch::Sender<bool>>);
 
-#[cfg_attr(
-    not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
-    allow(dead_code)
-)]
 pub(crate) struct InFlightShutdown {
     bleng: Option<Arc<Bleng>>,
     backend: Option<Weak<AssemblyBackend>>,
@@ -221,11 +213,6 @@ impl InFlightShutdown {
         }));
         (state, settled_tx)
     }
-
-    #[cfg(test)]
-    pub(crate) fn dummy() -> Arc<Mutex<Self>> {
-        Self::new(None, None, None, None).0
-    }
 }
 
 pub(crate) enum CentralState {
@@ -233,10 +220,6 @@ pub(crate) enum CentralState {
         backend: Arc<dyn BleBackend>,
     },
     Starting {
-        #[cfg_attr(
-            not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
-            allow(dead_code)
-        )]
         in_flight: Arc<Mutex<InFlightStart>>,
     },
     Running {
@@ -244,10 +227,6 @@ pub(crate) enum CentralState {
         start_receipt: ForeignOwnerStart,
     },
     ShuttingDown {
-        #[cfg_attr(
-            not(any(target_os = "android", target_os = "ios", target_os = "macos", test)),
-            allow(dead_code)
-        )]
         in_flight: Arc<Mutex<InFlightShutdown>>,
     },
     Closed {
@@ -282,7 +261,6 @@ impl CentralState {
         matches!(self, Self::Running { .. })
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     fn is_retirable_for_hold(&self) -> bool {
         matches!(
             self,
@@ -349,6 +327,16 @@ struct AssemblyBackend {
 
 impl Drop for AssemblyBackend {
     fn drop(&mut self) {
+        self.trigger_rollback();
+    }
+}
+
+impl AssemblyBackend {
+    /// Claims and offloads disposal of the underlying backend onto a dedicated worker thread if
+    /// `BackendGate::new` never claimed it via [`BleBackend::capabilities`]. Non-blocking on the
+    /// normal path so `force_retire()` stays cancellable by `SHUTDOWN_BUDGET` even if `dispose()`
+    /// stalls.
+    fn trigger_rollback(&self) {
         self.rollback_with(|job| {
             std::thread::Builder::new()
                 .name("bleng-ffi-start-dispose".to_owned())
@@ -356,31 +344,14 @@ impl Drop for AssemblyBackend {
                 .map(drop)
         });
     }
-}
 
-impl AssemblyBackend {
-    /// Synchronously claims and disposes the underlying backend if `BackendGate::new` never
-    /// claimed it via [`BleBackend::capabilities`]. Used by host force-retirement when a foreign
-    /// `start()` `RustFuture` is abandoned without being dropped.
-    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
-    fn force_dispose_if_unclaimed(&self) -> Option<Result<(), String>> {
-        let tx = self
+    fn rollback_with(&self, spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>) {
+        let Some(tx) = self
             .rollback
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()?;
-        let result = dispose_unstarted(self.backend.as_ref())
-            .map(|_| ())
-            .map_err(|err| err.to_string());
-        let _ = tx.send(Some(result.clone()));
-        Some(result)
-    }
-
-    fn rollback_with(
-        &mut self,
-        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
-    ) {
-        let Some(tx) = self.rollback.get_mut().unwrap().take() else {
+            .take()
+        else {
             return;
         };
         // The last reference may drop on a runtime worker. Keep the cleanup right
@@ -388,7 +359,7 @@ impl AssemblyBackend {
         let backend = Arc::clone(&self.backend);
         let state = Arc::new(Mutex::new(Some((backend, tx))));
         let dispose = move || {
-            let Some((backend, tx)) = state.lock().unwrap().take() else {
+            let Some((backend, tx)) = state.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return;
             };
             let result = dispose_unstarted(backend.as_ref())
@@ -411,7 +382,12 @@ impl BleBackend for AssemblyBackend {
     fn capabilities(&self) -> Result<BackendCapabilities, BackendError> {
         // BackendGate::new calls this first, and owns even failed construction
         // from here on. Disarm before invoking any native code.
-        if let Some(tx) = self.rollback.lock().unwrap().take() {
+        if let Some(tx) = self
+            .rollback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = tx.send(Some(Ok(())));
         }
         self.backend.capabilities()
@@ -584,7 +560,6 @@ impl Drop for ShutdownGuard<'_> {
 
 /// Ensures timing out or dropping `force_retire()` mid-await never leaves `CentralState::ShuttingDown`
 /// permanently wedged (even when `StartGuard` / `ShutdownGuard` yielded ownership to `force_retire`).
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 struct ForceRetireGuard<'a> {
     central: &'a Central,
     settled_tx: Option<Arc<watch::Sender<bool>>>,
@@ -594,7 +569,6 @@ struct ForceRetireGuard<'a> {
     armed: bool,
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
 impl Drop for ForceRetireGuard<'_> {
     fn drop(&mut self) {
         if !self.armed {
@@ -665,7 +639,6 @@ impl Central {
         f(&bleng).map_err(SubmitError::into_submission_failure)
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     pub(crate) fn is_retirable_for_hold(&self) -> bool {
         let Ok(guard) = self.inner.lock() else {
             return false;
@@ -1016,13 +989,47 @@ impl Central {
         })
     }
 
+    async fn shutdown_bleng(
+        bleng: &Bleng,
+        cleanup_primary: &str,
+    ) -> Result<Vec<ForeignResourceCount>, CentralFfiError> {
+        match bleng.shutdown().await {
+            Ok(counts) => verify_zero_counts(counts),
+            Err(BlengError::Cleanup { error: cleanup }) => {
+                Err(CentralFfiError::RetirementCleanup {
+                    primary: cleanup_primary.to_owned(),
+                    additional: cleanup.to_string(),
+                })
+            }
+            Err(error) => Err(CentralFfiError::Platform {
+                detail: error.to_string(),
+            }),
+        }
+    }
+
+    async fn drain_unclaimed_backend(
+        backend: Option<Weak<AssemblyBackend>>,
+        rollback_done: Option<watch::Receiver<RollbackResult>>,
+    ) -> Result<(), CentralFfiError> {
+        if let Some(assembly_backend) = backend.and_then(|weak| weak.upgrade()) {
+            assembly_backend.trigger_rollback();
+        }
+        let result = match rollback_done {
+            Some(rx) => Self::await_rollback(rx).await,
+            None => Ok(()),
+        };
+        result.map_err(|detail| CentralFfiError::RetirementCleanup {
+            primary: "forced unattached backend disposal failed".to_owned(),
+            additional: detail,
+        })
+    }
+
     /// Host/runtime forced retirement used exclusively by process-level retention teardown
     /// (React Native reload/invalidate, Flutter Hot Restart/detach, Dart NativeFinalizer).
     ///
     /// Unlike caller-facing `shutdown()` (which returns `Busy` during `Starting`/`ShuttingDown`),
     /// `force_retire()` actively aborts and drains any in-flight startup or shutdown even if the
     /// foreign `RustFuture` that initiated it was abandoned by a destroyed Hermes/Dart VM.
-    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos", test))]
     pub(crate) async fn force_retire(&self) -> Result<Vec<ForeignResourceCount>, CentralFfiError> {
         enum ForceAction {
             Normal(RetireTarget),
@@ -1123,34 +1130,16 @@ impl Central {
                     armed: true,
                 };
                 let owner_cleanup = match bleng {
-                    Some(bleng) => match bleng.shutdown().await {
-                        Ok(counts) => verify_zero_counts(counts).map(|_| ()),
-                        Err(BlengError::Cleanup { error: cleanup }) => {
-                            Err(CentralFfiError::RetirementCleanup {
-                                primary: "forced startup abort cleanup failed".to_owned(),
-                                additional: cleanup.to_string(),
-                            })
-                        }
-                        Err(error) => Err(CentralFfiError::Platform {
-                            detail: error.to_string(),
-                        }),
-                    },
+                    Some(bleng) => {
+                        Self::shutdown_bleng(&bleng, "forced startup abort cleanup failed")
+                            .await
+                            .map(|_| ())
+                    }
                     None => Ok(()),
                 };
                 guard.bleng = None;
-                let direct_backend_cleanup = backend
-                    .and_then(|weak| weak.upgrade())
-                    .and_then(|b| b.force_dispose_if_unclaimed());
-                let rollback_cleanup = match rollback_done {
-                    Some(rx) => Self::await_rollback(rx).await,
-                    None => direct_backend_cleanup.unwrap_or(Ok(())),
-                };
+                let backend_cleanup = Self::drain_unclaimed_backend(backend, rollback_done).await;
                 guard.rollback_done = None;
-                let backend_cleanup =
-                    rollback_cleanup.map_err(|detail| CentralFfiError::RetirementCleanup {
-                        primary: "forced unattached backend disposal failed".to_owned(),
-                        additional: detail,
-                    });
                 let cleanup_error = owner_cleanup.err().or_else(|| backend_cleanup.err());
                 let seal_error =
                     cleanup_error
@@ -1188,41 +1177,17 @@ impl Central {
                     || rollback_done.is_some()
                     || disposal_done.is_some();
                 let mut cleanup_error: Option<CentralFfiError> = None;
-                if let Some(bleng) = bleng {
-                    match bleng.shutdown().await {
-                        Ok(counts) => {
-                            if let Err(err) = verify_zero_counts(counts) {
-                                cleanup_error = Some(err);
-                            }
-                        }
-                        Err(BlengError::Cleanup { error: cleanup }) => {
-                            cleanup_error = Some(CentralFfiError::RetirementCleanup {
-                                primary: "forced retirement cleanup failed".to_owned(),
-                                additional: cleanup.to_string(),
-                            });
-                        }
-                        Err(error) => {
-                            cleanup_error = Some(CentralFfiError::Platform {
-                                detail: error.to_string(),
-                            });
-                        }
-                    }
+                if let Some(bleng) = bleng
+                    && let Err(err) =
+                        Self::shutdown_bleng(&bleng, "forced retirement cleanup failed").await
+                {
+                    cleanup_error = Some(err);
                 }
                 guard.bleng = None;
-                let direct_backend_cleanup = backend
-                    .and_then(|weak| weak.upgrade())
-                    .and_then(|b| b.force_dispose_if_unclaimed());
-                let rollback_result = match rollback_done {
-                    Some(rx) => Self::await_rollback(rx).await,
-                    None => direct_backend_cleanup.unwrap_or(Ok(())),
-                };
-                guard.rollback_done = None;
-                if let Err(detail) = rollback_result {
-                    cleanup_error.get_or_insert_with(|| CentralFfiError::RetirementCleanup {
-                        primary: "forced unattached backend disposal failed".to_owned(),
-                        additional: detail,
-                    });
+                if let Err(err) = Self::drain_unclaimed_backend(backend, rollback_done).await {
+                    cleanup_error.get_or_insert(err);
                 }
+                guard.rollback_done = None;
                 if let Some(done_rx) = disposal_done {
                     if let Err(err) = Self::await_created_disposal(done_rx).await {
                         cleanup_error.get_or_insert(err);
@@ -1329,18 +1294,7 @@ impl Central {
             }
             RetireTarget::Running { bleng, .. } => {
                 guard.bleng = Some(Arc::clone(&bleng));
-                match bleng.shutdown().await {
-                    Ok(snapshot) => verify_zero_counts(snapshot),
-                    Err(BlengError::Cleanup { error: cleanup }) => {
-                        Err(CentralFfiError::RetirementCleanup {
-                            primary: "owner retirement cleanup failed".to_owned(),
-                            additional: cleanup.to_string(),
-                        })
-                    }
-                    Err(error) => Err(CentralFfiError::Platform {
-                        detail: error.to_string(),
-                    }),
-                }
+                Self::shutdown_bleng(&bleng, "owner retirement cleanup failed").await
             }
         };
         guard.armed = false;

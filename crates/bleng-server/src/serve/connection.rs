@@ -115,7 +115,11 @@ impl SessionContext<'_> {
             .claim_link_change(owner, lease_id, self.session_token, id)
             .await?;
         self.slot
-            .wait(self.daemon.bleng.begin_disconnect(connection), timeout_ms)
+            .wait(
+                self.daemon,
+                self.daemon.bleng.begin_disconnect(connection),
+                timeout_ms,
+            )
             .await
             .inspect_err(|error| {
                 self.daemon.log(
@@ -265,12 +269,11 @@ impl Daemon {
                         return;
                     }
                     tracing::warn!(target: "bleng_server", lease_id, connection, ?error, "lost connection observation");
-                    let (scans, overflowed) = daemon.evict(vec![(owner, lease_id)]);
+                    let scans = daemon.evict(vec![(owner, lease_id)]);
                     drop(claim);
                     for scan in scans {
                         daemon.stop_scan_and_wait(scan).await;
                     }
-                    daemon.handle_overflow(overflowed).await;
                 }
             }
         });

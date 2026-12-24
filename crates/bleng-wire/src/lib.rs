@@ -76,9 +76,6 @@ pub const MAX_REQUEST_FRAME_BYTES: usize = 64 * 1024;
 /// inventories never hit the inbound request cap and disconnect a client.
 pub const MAX_RESPONSE_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
-/// Compatibility alias for [`MAX_REQUEST_FRAME_BYTES`].
-pub const MAX_FRAME_BYTES: usize = MAX_REQUEST_FRAME_BYTES;
-
 /// One client request.
 ///
 /// The attribute verbs are **flat variants** rather than one `attribute { descriptor? }` shape:

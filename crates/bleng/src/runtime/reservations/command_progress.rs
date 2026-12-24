@@ -6,20 +6,7 @@ use bleng_core::{
 use crate::{runtime::shared::CompletionObserver, waiter::WaiterError};
 
 use super::cancellation::{CancellationDecision, CancellationState};
-
-/// Maximum number of callbacks retained for one command before dispatch is
-/// acknowledged.
-const MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND: usize = 64;
-/// Sub-budget for high-rate data callbacks (`AdvertisementObserved` / `NotificationReceived`) so
-/// bursts can never exhaust the reserved slots needed by control/terminal callbacks.
-const MAX_BUFFERED_DISPATCH_DATA_EVENTS_PER_COMMAND: usize = 48;
-
-fn is_high_rate_data_event(event: &BleEvent) -> bool {
-    matches!(
-        event,
-        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
-    )
-}
+use super::event_buffer::{BoundedEventBuffer, BufferOutcome};
 
 #[derive(Debug)]
 pub(in crate::runtime) enum ReconciliationFault {
@@ -69,7 +56,7 @@ pub(in crate::runtime) struct CommandProgress {
     completion_observer: CompletionObserver,
     dispatch_accepted: bool,
     // Native callbacks can arrive during dispatch, before its result is reconciled.
-    dispatch_pending_events: Vec<BleEvent>,
+    dispatch_pending_events: BoundedEventBuffer,
     terminal_evidence: Option<Result<(), BleEventError>>,
     cancellation: CancellationState,
 }
@@ -80,7 +67,7 @@ impl CommandProgress {
             command_id,
             completion_observer: CompletionObserver::default(),
             dispatch_accepted: false,
-            dispatch_pending_events: Vec::new(),
+            dispatch_pending_events: BoundedEventBuffer::default(),
             terminal_evidence: None,
             cancellation: CancellationState::default(),
         }
@@ -149,53 +136,25 @@ impl CommandProgress {
         &mut self,
         event: BleEvent,
     ) -> Result<(), ReconciliationFault> {
-        if is_high_rate_data_event(&event) {
-            let buffered_data = self
-                .dispatch_pending_events
-                .iter()
-                .filter(|existing| is_high_rate_data_event(existing))
-                .count();
-            if buffered_data >= MAX_BUFFERED_DISPATCH_DATA_EVENTS_PER_COMMAND
-                || self.dispatch_pending_events.len() >= MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND
-            {
-                return match event {
-                    BleEvent::AdvertisementObserved { .. } => Ok(()),
-                    BleEvent::NotificationReceived {
-                        connection_id,
-                        gatt_session_id,
-                        subscription_id,
-                        characteristic_id,
-                        ..
-                    } => {
-                        if super::has_earlier_subscription_terminal(
-                            &self.dispatch_pending_events,
-                            connection_id,
-                            gatt_session_id,
-                            subscription_id,
-                        ) {
-                            Ok(())
-                        } else {
-                            Err(ReconciliationFault::NotificationOverflow {
-                                connection_id,
-                                gatt_session_id,
-                                subscription_id,
-                                characteristic_id,
-                            })
-                        }
-                    }
-                    _ => unreachable!(),
-                };
-            }
-        } else if self.dispatch_pending_events.len() >= MAX_BUFFERED_DISPATCH_EVENTS_PER_COMMAND {
-            return Err(ReconciliationFault::BufferOverflow);
+        match self.dispatch_pending_events.push(event)? {
+            BufferOutcome::Admitted | BufferOutcome::Suppressed => Ok(()),
+            BufferOutcome::OverflowNotification {
+                connection_id,
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+            } => Err(ReconciliationFault::NotificationOverflow {
+                connection_id,
+                gatt_session_id,
+                subscription_id,
+                characteristic_id,
+            }),
         }
-        self.dispatch_pending_events.push(event);
-        Ok(())
     }
 
     /// Transfers evidence without acknowledging dispatch or choosing a replay policy.
     fn take_dispatch_pending_events(&mut self) -> Vec<BleEvent> {
-        std::mem::take(&mut self.dispatch_pending_events)
+        self.dispatch_pending_events.take()
     }
 
     /// Acknowledges acceptance and transfers early callbacks for ordered replay.

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
+import 'package:flutter_bleng/src/facade/adapter.dart';
 import 'package:flutter_bleng/src/facade/scan.dart';
 import 'package:flutter_bleng/src/generated/bleng_core.dart' as core;
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
@@ -290,7 +291,7 @@ void main() {
 
   group('submitScan input validation', () {
     test('rejects out-of-range numeric ScanOptions fields before FFI lowering', () {
-      final owner = ScanOwner(
+      final owner = LaneOwner(
         central: _ThrowingCentral(),
         isAvailable: () => true,
       );

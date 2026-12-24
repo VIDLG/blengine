@@ -38,12 +38,11 @@
 //! | `leases.rs` | what a lease owns, its bounded queue, connection/subscription bookkeeping, teardown |
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::WebSocket;
 use bleng::lanes::{
     AdapterDelivery, ConnectionLane, LaneSubmissionError, NotificationDelivery, NotificationEvent,
     ScanEvent, ScanHandoff,
@@ -54,18 +53,15 @@ use bleng_core::{
     ConnectionId, GattCharacteristicId, GattDescriptorId, GattSessionId, MAX_OPERATION_TIMEOUT_MS,
     MtuInfo, OperationFailure, PeripheralId, PhyInfo, ScanOptions, ScanSessionId, SubscriptionId,
 };
-use futures_util::stream::SplitSink;
-use futures_util::{SinkExt, Stream, StreamExt};
-#[cfg(unix)]
-use tokio::net::{UnixListener, UnixStream};
+use futures_util::{Stream, StreamExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio_util::codec::Framed;
 
-use crate::frame::{ClientCodec, ServerCodec};
+use crate::frame::ServerCodec;
 use crate::protocol::{
     AdoptSource, CancelOutcome, ClientRequest, ErrorCategory, OperationKind, PROTOCOL_VERSION,
     ScanState, ServerFrame, Subscription, WireManufacturerData, WireServiceData, base64_decode,
-    base64_encode, canonical_uuids, parse_id, parse_request, to_json,
+    base64_encode, canonical_uuids, parse_id,
 };
 
 mod connection;
@@ -78,6 +74,35 @@ mod operation;
 mod scan;
 mod session;
 mod subscription;
+mod transport;
+#[cfg(unix)]
+mod unix;
+#[cfg(not(unix))]
+mod unix {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use super::transport::{AbortTaskOnDrop, FileCleanup};
+    use super::{Daemon, ServeError};
+
+    pub(super) async fn start_uds(
+        _daemon: Arc<Daemon>,
+        _path: &Path,
+    ) -> Result<(FileCleanup, AbortTaskOnDrop<Result<(), ServeError>>), ServeError> {
+        Err(ServeError::Socket(
+            "Unix domain sockets are only supported on Unix platforms".to_owned(),
+        ))
+    }
+}
+
+pub(crate) use transport::CloseFlag;
+use transport::{AbortTaskOnDrop, write_framed, write_ws, ws_requests};
+pub use transport::{
+    HttpOptions, serve_config, serve_config_with_dashboard, serve_config_with_ready,
+    serve_config_with_ready_and_shutdown, serve_stdio,
+};
+#[cfg(unix)]
+pub use unix::{probe_owner, serve, serve_once, serve_once_with_options, serve_with};
 
 use dispatch::{RequestError, SessionContext, resolve_timeout};
 
@@ -91,6 +116,7 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONCURRENT_SESSIONS: usize = 64;
 const MAX_TOTAL_LEASES: usize = 128;
 const MAX_AUTO_CONNECTS_PER_LEASE: usize = 16;
+#[cfg(unix)]
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_CLIENT_ID_LEN: usize = 64;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -689,15 +715,8 @@ impl Daemon {
                     // Adapter state is global, so every connected post-hello lease hears it.
                     let mut overflowed = Vec::new();
                     for (id, lease) in &state.leases {
-                        if !lease.connected() || !lease.hello_completed {
-                            continue;
-                        }
-                        match lease.sender.try_send(frame.clone()) {
-                            Ok(()) => {}
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                overflowed.push((id.clone(), lease.lease_id))
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => {}
+                        if matches!(lease.try_send(frame.clone()), LeaseSend::Overflowed) {
+                            overflowed.push((id.clone(), lease.lease_id));
                         }
                     }
                     overflowed
@@ -711,11 +730,6 @@ impl Daemon {
         with_shutdown(result, self.shutdown_host().await)
     }
 
-    #[cfg(unix)]
-    async fn handle(self: Arc<Self>, stream: UnixStream) -> Result<(), ServeError> {
-        self.serve_stream(stream).await
-    }
-
     /// Runs one byte-stream session (Unix socket, stdio or an in-process pipe) over
     /// the typed protocol.
     pub(crate) async fn serve_stream<T>(self: Arc<Self>, stream: T) -> Result<(), ServeError>
@@ -726,7 +740,11 @@ impl Daemon {
         let (sink, frames) = framed.split();
         let (tx, rx) = mpsc::channel(self.options.queue_capacity.max(1));
         let writer_closed = Arc::new(CloseFlag::new());
-        let writer = tokio::spawn(write_framed(sink, rx, Arc::clone(&writer_closed)));
+        let writer = AbortTaskOnDrop::new(tokio::spawn(write_framed(
+            sink,
+            rx,
+            Arc::clone(&writer_closed),
+        )));
         let requests = frames.map(|item| item.map_err(|error| error.to_string()));
         self.run_session(requests, tx, writer, writer_closed).await
     }
@@ -741,130 +759,15 @@ impl Daemon {
         let (sink, stream) = socket.split();
         let (tx, rx) = mpsc::channel(self.options.queue_capacity.max(1));
         let writer_closed = Arc::new(CloseFlag::new());
-        let writer = tokio::spawn(write_ws(sink, rx, Arc::clone(&writer_closed)));
+        let writer =
+            AbortTaskOnDrop::new(tokio::spawn(write_ws(sink, rx, Arc::clone(&writer_closed))));
         self.run_session(ws_requests(stream), tx, writer, writer_closed)
             .await
     }
 }
 
-/// Latching close signal so a writer exit can never be lost between `select!` polls.
-pub(crate) struct CloseFlag {
-    closed: std::sync::atomic::AtomicBool,
-    notify: tokio::sync::Notify,
-}
-
-impl CloseFlag {
-    pub(crate) fn new() -> Self {
-        Self {
-            closed: std::sync::atomic::AtomicBool::new(false),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    pub(crate) fn signal(&self) {
-        self.closed
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    pub(crate) async fn wait(&self) {
-        let notified = self.notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.is_closed() {
-            return;
-        }
-        notified.await;
-    }
-}
-
-struct NotifyOnDrop(Arc<CloseFlag>);
-
-impl Drop for NotifyOnDrop {
-    fn drop(&mut self) {
-        self.0.signal();
-    }
-}
-
-/// Drains one byte-stream client's queue as length-prefixed JSON frames.
-async fn write_framed<T>(
-    mut sink: SplitSink<Framed<T, ServerCodec>, ServerFrame>,
-    mut rx: mpsc::Receiver<ServerFrame>,
-    writer_closed: Arc<CloseFlag>,
-) where
-    T: tokio::io::AsyncWrite + Send + Unpin,
-{
-    let _guard = NotifyOnDrop(writer_closed);
-    while let Some(frame) = rx.recv().await {
-        match tokio::time::timeout(WRITE_TIMEOUT, sink.send(frame)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) | Err(_) => return,
-        }
-    }
-}
-
 async fn send_frame(tx: &mpsc::Sender<ServerFrame>, frame: &ServerFrame) {
     let _ = tx.send(frame.clone()).await;
-}
-
-/// Adapts the WebSocket message stream to the request stream the byte carriers produce.
-///
-/// Ping/Pong are answered by the WebSocket layer itself and never become requests; a
-/// transport error ends the stream (the session then enters its grace window), exactly as
-/// before this carrier shared the session loop.
-fn ws_requests(
-    stream: futures_util::stream::SplitStream<WebSocket>,
-) -> std::pin::Pin<Box<dyn Stream<Item = Result<ClientRequest, String>> + Send>> {
-    Box::pin(futures_util::stream::unfold(
-        stream,
-        |mut stream| async move {
-            loop {
-                match stream.next().await {
-                    Some(Ok(Message::Text(text))) => {
-                        let request =
-                            parse_request(text.as_str()).map_err(|error| error.to_string());
-                        return Some((request, stream));
-                    }
-                    Some(Ok(Message::Binary(bytes))) => {
-                        let request = std::str::from_utf8(&bytes)
-                            .map_err(|_| "binary message is not UTF-8".to_owned())
-                            .and_then(|text| {
-                                parse_request(text).map_err(|error| error.to_string())
-                            });
-                        return Some((request, stream));
-                    }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_))) | None => return None,
-                    Some(Err(error)) => {
-                        tracing::warn!(target: "bleng_server::ws", %error, "websocket read error");
-                        return None;
-                    }
-                }
-            }
-        },
-    ))
-}
-
-/// Drains one WebSocket client's queue as text frames, then closes the socket.
-async fn write_ws(
-    mut sink: SplitSink<WebSocket, Message>,
-    mut rx: mpsc::Receiver<ServerFrame>,
-    writer_closed: Arc<CloseFlag>,
-) {
-    let _guard = NotifyOnDrop(writer_closed);
-    while let Some(frame) = rx.recv().await {
-        let message = Message::Text(to_json(&frame).into());
-        match tokio::time::timeout(WRITE_TIMEOUT, sink.send(message)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) | Err(_) => return,
-        }
-    }
-    let close = sink.send(Message::Close(None));
-    let _ = tokio::time::timeout(WRITE_TIMEOUT, close).await;
 }
 
 /// One host refusal, projected by the table every surface renders from.
@@ -930,458 +833,6 @@ fn filter_predicate_count(options: &ScanOptions) -> usize {
         + usize::from(options.min_rssi.is_some())
         + usize::from(options.company_id.is_some())
         + usize::from(options.manufacturer_data.is_some())
-}
-
-/// Binds the socket, failing closed on a stale/in-use path instead of deleting it.
-///
-/// A missing parent directory is created `0700` (this is how the Linux default
-/// `$XDG_RUNTIME_DIR/bleng-desktop/desktop.sock` comes into being). The socket file is
-/// forced to `0600`: connecting to a Unix socket needs write permission on it, so
-/// this is the access boundary that replaces the HTTP carrier's token. It matters
-/// on systems where the parent directory is shared (`/tmp` on Linux); macOS
-/// already keeps `temp_dir()` per user.
-///
-/// A path that is already in use is not a dead end: the daemon asks the owner who it
-/// is, so the second start can say "there is already an owner, use it" instead of
-/// leaving the caller to guess whether the file is stale.
-#[cfg(unix)]
-async fn bind(socket: &Path) -> Result<UnixListener, ServeError> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-
-    if let Some(parent) = socket
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        && !parent.exists()
-    {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .map_err(ServeError::Io)?;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-            .map_err(ServeError::Io)?;
-    }
-
-    let listener = match UnixListener::bind(socket) {
-        Ok(listener) => listener,
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-            let detail = match probe_owner(socket).await {
-                Some(owner) => format!(
-                    "{} is already in use by a running `bleng-desktop serve` ({owner}); \
-                     use that daemon instead of starting a second owner",
-                    socket.display()
-                ),
-                None => format!(
-                    "{} is already in use but nothing answered there; another \
-                     `bleng-desktop serve` may own it, or the file is stale (remove it or pass --socket)",
-                    socket.display()
-                ),
-            };
-            return Err(ServeError::Socket(detail));
-        }
-        Err(error) => return Err(ServeError::Io(error)),
-    };
-    if let Err(error) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)) {
-        // Never keep listening on a socket whose permissions we could not tighten.
-        let _ = std::fs::remove_file(socket);
-        return Err(ServeError::Socket(format!(
-            "cannot restrict {} to 0600: {error}",
-            socket.display()
-        )));
-    }
-    Ok(listener)
-}
-
-/// Asks the daemon that already owns `socket` who it is.
-///
-/// Read-only and bounded: one `hello`, no BLE command, then `quit`. It answers only
-/// "is a live daemon here, and what does it think it is" — a stale socket file (or a
-/// non-daemon listener) yields `None`, so the caller keeps the plain in-use error.
-/// `bleng-desktop agent status` uses the same probe, so "installed" and "answering" stay two
-/// separate facts instead of one guess.
-#[cfg(unix)]
-pub async fn probe_owner(socket: &Path) -> Option<String> {
-    let stream = tokio::net::UnixStream::connect(socket).await.ok()?;
-    let mut framed = Framed::new(stream, ClientCodec::new());
-    framed
-        .send(ClientRequest::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            client_id: None,
-        })
-        .await
-        .ok()?;
-    let frame = tokio::time::timeout(Duration::from_millis(500), framed.next())
-        .await
-        .ok()??
-        .ok()?;
-    let _ = framed.send(ClientRequest::Quit).await;
-    match frame {
-        ServerFrame::Hello {
-            client_id,
-            platform,
-            protocol_version,
-            contract_version,
-            ..
-        } => Some(format!(
-            "client {client_id}, platform {platform}, protocol v{protocol_version}, \
-             contract v{contract_version}"
-        )),
-        other => Some(format!("an unexpected hello answer: {other:?}")),
-    }
-}
-
-/// Options for the loopback HTTP/WebSocket carrier.
-#[derive(Clone, Debug)]
-pub struct HttpOptions {
-    /// Loopback address to bind. Port `0` asks the OS for a free port.
-    pub addr: SocketAddr,
-    /// Where to write the per-install token (`0600`). `None` keeps it in memory
-    /// and only prints it once at start-up.
-    pub token_file: Option<PathBuf>,
-}
-
-/// Serves clients until the process ends. Clients are concurrent; the host stays
-/// a single owner.
-#[cfg(unix)]
-pub async fn serve(source: OwnerSource, socket: &Path) -> Result<(), ServeError> {
-    serve_with(source, socket, ServeOptions::default()).await
-}
-
-/// Serves clients over a Unix domain socket with explicit tunables.
-#[cfg(unix)]
-pub async fn serve_with(
-    source: OwnerSource,
-    socket: &Path,
-    options: ServeOptions,
-) -> Result<(), ServeError> {
-    serve_config(source, Some(socket), None, options).await
-}
-
-/// Serves one host over any combination of enabled carriers.
-///
-/// Both carriers share the same daemon, so leases, scan ownership and reattach
-/// span them: the protocol and the lease state are carrier-independent, and only
-/// the framing differs.
-#[cfg(unix)]
-pub async fn serve_config(
-    source: OwnerSource,
-    socket: Option<&Path>,
-    http: Option<HttpOptions>,
-    options: ServeOptions,
-) -> Result<(), ServeError> {
-    serve_config_with_dashboard(source, socket, http, options, None).await
-}
-
-/// [`serve_config`] with an explicit front end for the browser carrier.
-///
-/// The library ships no UI: a front end that has one (the sample CLI) generates its
-/// asset table at build time and passes it here. Without it the browser carrier serves
-/// a placeholder page that explains how to build one, and `/ws` keeps working.
-#[cfg(unix)]
-pub async fn serve_config_with_dashboard(
-    source: OwnerSource,
-    socket: Option<&Path>,
-    http: Option<HttpOptions>,
-    options: ServeOptions,
-    dashboard: Option<DashboardAssets>,
-) -> Result<(), ServeError> {
-    serve_config_with_ready(source, socket, http, options, dashboard, |announcement| {
-        if let Some(uds) = &announcement.uds {
-            tracing::info!(target: "bleng_server", path = %uds.display(), "uds carrier listening");
-        }
-        if let Some(origin) = &announcement.http_origin {
-            tracing::info!(target: "bleng_server", origin = %origin, "http carrier listening");
-        }
-    })
-    .await
-}
-
-/// Removes a bound Unix domain socket file when dropped. Created only after `bind()` succeeds
-/// so a pre-existing stale or live socket owned by another process is never deleted.
-#[cfg(unix)]
-struct SocketCleanup(PathBuf);
-
-#[cfg(unix)]
-impl Drop for SocketCleanup {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// [`serve_config_with_dashboard`] with an explicit readiness callback invoked once listeners are
-/// bound, so CLI binaries can print startup lines without the library writing to stdout.
-#[cfg(unix)]
-pub async fn serve_config_with_ready(
-    source: OwnerSource,
-    socket: Option<&Path>,
-    http: Option<HttpOptions>,
-    options: ServeOptions,
-    dashboard: Option<DashboardAssets>,
-    on_ready: impl FnOnce(ServeAnnouncement),
-) -> Result<(), ServeError> {
-    serve_config_with_ready_and_shutdown(
-        source,
-        socket,
-        http,
-        options,
-        dashboard,
-        on_ready,
-        std::future::pending(),
-    )
-    .await
-}
-
-/// [`serve_config_with_ready`] with an explicit graceful-shutdown future (e.g. `SIGINT`/`SIGTERM`).
-///
-struct DaemonDropGuard(Option<Arc<Daemon>>);
-
-impl DaemonDropGuard {
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for DaemonDropGuard {
-    fn drop(&mut self) {
-        if let Some(daemon) = self.0.take() {
-            daemon.begin_shutdown();
-            daemon.abort_tracked_tasks();
-        }
-    }
-}
-
-struct AbortTaskOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
-
-impl<T> AbortTaskOnDrop<T> {
-    fn new(handle: tokio::task::JoinHandle<T>) -> Self {
-        Self(Some(handle))
-    }
-
-    fn abort(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-
-    fn handle_mut(&mut self) -> &mut tokio::task::JoinHandle<T> {
-        self.0.as_mut().expect("carrier task still active")
-    }
-}
-
-impl<T> Drop for AbortTaskOnDrop<T> {
-    fn drop(&mut self) {
-        self.abort();
-    }
-}
-
-/// When `shutdown` resolves, listeners stop accepting, active sessions are signalled to close,
-/// the host shuts down cleanly, and any Unix socket bound by this process is unlinked.
-#[cfg(unix)]
-pub async fn serve_config_with_ready_and_shutdown<F>(
-    source: OwnerSource,
-    socket: Option<&Path>,
-    http: Option<HttpOptions>,
-    options: ServeOptions,
-    dashboard: Option<DashboardAssets>,
-    on_ready: impl FnOnce(ServeAnnouncement),
-    shutdown: F,
-) -> Result<(), ServeError>
-where
-    F: std::future::Future<Output = ()>,
-{
-    if socket.is_none() && http.is_none() {
-        return Err(ServeError::Socket("no carrier enabled".to_owned()));
-    }
-    let daemon = Daemon::new(source, options).await?;
-    let mut daemon_guard = DaemonDropGuard(Some(Arc::clone(&daemon)));
-    let mut announcement = ServeAnnouncement::default();
-
-    let mut _uds_guard = None;
-    let mut uds = None;
-    if let Some(path) = socket {
-        let listener = match bind(path).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                daemon_guard.disarm();
-                return daemon.finish_serving(Err(error)).await;
-            }
-        };
-        _uds_guard = Some(SocketCleanup(path.to_path_buf()));
-        announcement.uds = Some(path.to_path_buf());
-        let daemon = Arc::clone(&daemon);
-        uds = Some(AbortTaskOnDrop::new(tokio::spawn(accept_uds(
-            daemon, listener,
-        ))));
-    }
-
-    let mut _token_guard = None;
-    let mut web = None;
-    if let Some(http) = http {
-        let (listener, endpoint) = match crate::http::bind(http.addr).await {
-            Ok(bound) => bound,
-            Err(error) => {
-                drop(uds);
-                daemon_guard.disarm();
-                return daemon.finish_serving(Err(error)).await;
-            }
-        };
-        if let Some(file) = &http.token_file {
-            if let Err(error) = crate::http::write_token(file, &endpoint.token) {
-                drop(uds);
-                daemon_guard.disarm();
-                return daemon.finish_serving(Err(error)).await;
-            }
-            _token_guard = Some(SocketCleanup(file.clone()));
-        }
-        announcement.token_file = http.token_file;
-        announcement.http_origin = Some(endpoint.origin());
-        announcement.http_open_url = Some(endpoint.open_url());
-        let daemon = Arc::clone(&daemon);
-        web = Some(AbortTaskOnDrop::new(tokio::spawn(crate::http::serve(
-            daemon, listener, endpoint, dashboard,
-        ))));
-    }
-
-    on_ready(announcement);
-
-    tokio::pin!(shutdown);
-    let result = match (uds, web) {
-        (Some(mut uds), None) => {
-            tokio::select! {
-                result = uds.handle_mut() => unwrap_carrier(result),
-                () = &mut shutdown => {
-                    daemon.begin_shutdown();
-                    uds.abort();
-                    Ok(())
-                }
-            }
-        }
-        (None, Some(mut web)) => {
-            tokio::select! {
-                result = web.handle_mut() => unwrap_carrier(result),
-                () = &mut shutdown => {
-                    daemon.begin_shutdown();
-                    web.abort();
-                    Ok(())
-                }
-            }
-        }
-        (Some(mut uds), Some(mut web)) => {
-            tokio::select! {
-                result = uds.handle_mut() => {
-                    web.abort();
-                    unwrap_carrier(result)
-                }
-                result = web.handle_mut() => {
-                    uds.abort();
-                    unwrap_carrier(result)
-                }
-                () = &mut shutdown => {
-                    daemon.begin_shutdown();
-                    uds.abort();
-                    web.abort();
-                    Ok(())
-                }
-            }
-        }
-        (None, None) => unreachable!("a carrier is required"),
-    };
-    daemon_guard.disarm();
-    daemon.finish_serving(result).await
-}
-
-#[cfg(unix)]
-fn unwrap_carrier(
-    result: Result<Result<(), ServeError>, tokio::task::JoinError>,
-) -> Result<(), ServeError> {
-    match result {
-        Ok(inner) => inner,
-        Err(error) => Err(ServeError::Socket(format!("carrier task failed: {error}"))),
-    }
-}
-
-#[cfg(unix)]
-async fn accept_uds(daemon: Arc<Daemon>, listener: UnixListener) -> Result<(), ServeError> {
-    loop {
-        let stream = tokio::select! {
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
-                Err(error) => {
-                    tracing::warn!(target: "bleng_server::uds", %error, "accept failed");
-                    tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
-                    continue;
-                }
-            },
-            () = daemon.wait_shutdown() => return Ok(()),
-        };
-        let Some(permit) = daemon.try_acquire_session() else {
-            tracing::warn!(
-                target: "bleng_server::uds",
-                max = MAX_CONCURRENT_SESSIONS,
-                "rejecting UDS client: concurrent session limit reached"
-            );
-            drop(stream);
-            continue;
-        };
-        let session_daemon = Arc::clone(&daemon);
-        daemon.spawn_tracked(async move {
-            let _permit = permit;
-            if let Err(error) = session_daemon.handle(stream).await {
-                tracing::warn!(target: "bleng_server::uds", %error, "client session ended with error");
-            }
-        });
-    }
-}
-
-/// Serves exactly one client over stdin/stdout, then shuts the owner down.
-///
-/// This is the editor-plugin carrier (Zed/VSCode spawn `bleng-desktop serve --stdio`):
-/// stdout carries frames only, so every diagnostic goes to stderr. The process
-/// stays the responsible process for TCC, unlike a helper library in the editor.
-pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(), ServeError> {
-    let daemon = Daemon::new(source, options).await?;
-    let mut daemon_guard = DaemonDropGuard(Some(Arc::clone(&daemon)));
-    let stream = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
-    let result = Arc::clone(&daemon).serve_stream(stream).await;
-    daemon_guard.disarm();
-    daemon.finish_serving(result).await
-}
-
-/// Serves exactly one client, then shuts the owner down. Used by tests and
-/// `bleng-desktop serve --once`.
-#[cfg(unix)]
-pub async fn serve_once(source: OwnerSource, socket: &Path) -> Result<(), ServeError> {
-    serve_once_with_options(source, socket, ServeOptions::default()).await
-}
-
-/// Serves exactly one client with explicit [`ServeOptions`], then shuts the owner down.
-#[cfg(unix)]
-pub async fn serve_once_with_options(
-    source: OwnerSource,
-    socket: &Path,
-    options: ServeOptions,
-) -> Result<(), ServeError> {
-    let daemon = Daemon::new(source, options).await?;
-    let mut daemon_guard = DaemonDropGuard(Some(Arc::clone(&daemon)));
-    let listener = match bind(socket).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            daemon_guard.disarm();
-            return daemon.finish_serving(Err(error)).await;
-        }
-    };
-    let _uds_guard = SocketCleanup(socket.to_path_buf());
-    tracing::info!(
-        target: "bleng_server",
-        path = %socket.display(),
-        "uds carrier listening (single client)"
-    );
-    let result = match listener.accept().await {
-        Ok((stream, _)) => Arc::clone(&daemon).handle(stream).await,
-        Err(error) => Err(error.into()),
-    };
-    daemon_guard.disarm();
-    daemon.finish_serving(result).await
 }
 
 #[cfg(all(test, unix))]

@@ -1,7 +1,9 @@
 use super::*;
 use crate::frame::ClientCodec;
 use crate::protocol::{FailureDomain, NotificationModeRequest, ScanFilters, WriteType};
-use std::path::PathBuf;
+use futures_util::SinkExt;
+use std::path::{Path, PathBuf};
+use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio_util::codec::{FramedRead, FramedWrite};
 
@@ -1488,9 +1490,8 @@ async fn overflowed_observer_is_evicted_fail_closed() {
 
     let overflowed = daemon.broadcast_event(&advertisement);
     assert_eq!(overflowed, vec![("c1".to_owned(), 1)]);
-    let (sessions, more_overflowed) = daemon.evict(overflowed);
+    let sessions = daemon.evict(overflowed);
     assert!(sessions.is_empty());
-    assert!(more_overflowed.is_empty());
     assert!(daemon.state.lock().unwrap().leases.is_empty());
 
     tokio::time::timeout(Duration::from_secs(1), close.wait())

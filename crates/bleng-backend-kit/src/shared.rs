@@ -121,8 +121,13 @@ impl<S: EventSink> Shared<S> {
             let mut state = self.lock();
             let mut events = Vec::new();
             let result = action(&mut state, &mut events);
-            let ingress = state.ingress();
-            let will_deliver = !events.is_empty() && ingress.is_some();
+            let (ingress, will_deliver) = if events.is_empty() {
+                (None, false)
+            } else {
+                let ingress = state.ingress();
+                let deliver = ingress.is_some();
+                (ingress, deliver)
+            };
             if will_deliver {
                 state.observe_emitted(&events);
             }

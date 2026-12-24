@@ -12,9 +12,12 @@ fn failed_waiter_registration_and_cancellation_consume_ids_without_reuse() {
         .build()
         .unwrap();
     host.block_on(async {
+        let command_ids = Arc::clone(&owner.command_ids);
         owner
             .actor
-            .ask_test(|actor| Box::pin(async move { actor.check_consumed_ids_for_test() }))
+            .ask_test(move |actor| {
+                Box::pin(async move { actor.check_consumed_ids_for_test(&command_ids) })
+            })
             .await
             .unwrap()
             .unwrap();

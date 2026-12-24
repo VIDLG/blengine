@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:typed_data';
 
 import '../generated/bleng_core.dart' as core;
@@ -300,16 +299,36 @@ class BlengBond extends BlengOperation<core.BondState> {
 class BlengSubscription {
   BlengSubscription(
     this._notifications, [
-    this._isOwnerAvailable = _alwaysAvailable,
-  ]);
+    bool Function() isOwnerAvailable = _alwaysAvailable,
+  ]) {
+    _cursor = BatchedPullCursor<
+      ffi.ForeignNotificationBatch,
+      BlengSubscriptionEvent,
+      BlengSubscriptionEnded
+    >(
+      detachedMessage: 'notification observation was detached',
+      busyMessage: 'another notification pull is pending',
+      bridgeMessage: _gattBridgeMessage,
+      isOwnerAvailable: isOwnerAvailable,
+      ownerClosedEvent: () => const BlengSubscriptionEnded(
+        BlengEnd(reason: BlengEndReason.ownerClosed),
+      ),
+      pullRawBatch: (timeoutMs) => _notifications.nextObservations(
+        maxValues: _notificationBatchSize,
+        timeoutMs: timeoutMs,
+      ),
+      decodeBatch: _toSubscriptionBatch,
+      detachNative: _notifications.detach,
+    );
+  }
 
   final ffi.CentralNotificationsInterface _notifications;
-  final bool Function() _isOwnerAvailable;
-
-  final Queue<BlengSubscriptionEvent> _buffered =
-      Queue<BlengSubscriptionEvent>();
-  bool _detached = false;
-  final _guard = LanePullGuard('another notification pull is pending');
+  late final BatchedPullCursor<
+    ffi.ForeignNotificationBatch,
+    BlengSubscriptionEvent,
+    BlengSubscriptionEnded
+  >
+  _cursor;
 
   /// Waits up to [timeout] for the platform to confirm subscription enablement.
   ///
@@ -341,69 +360,8 @@ class BlengSubscription {
   /// Pulls the next notification value or terminal event within [timeout].
   Future<BlengSubscriptionEvent> nextEvent([
     Duration timeout = defaultOperationTimeout,
-  ]) async {
-    final timeoutMs = durationToTimeoutMs(timeout);
-    if (_detached) {
-      throw const BlengOperationException(
-        BlengFailureInfo(
-          domain: core.FailureDomain.delivery,
-          code: 'delivery.detached',
-          message: 'notification observation was detached',
-        ),
-      );
-    }
-    // Acquire the single-pull guard first so a concurrent caller cannot mutate `_buffered`.
-    _guard.acquire();
-    try {
-      if (!_isOwnerAvailable()) {
-        final terminal = _buffered
-            .whereType<BlengSubscriptionEnded>()
-            .firstOrNull;
-        _buffered.clear();
-        return terminal ??
-            const BlengSubscriptionEnded(
-              BlengEnd(reason: BlengEndReason.ownerClosed),
-            );
-      }
-      if (_buffered.isNotEmpty) {
-        return _buffered.removeFirst();
-      }
-      final batch = await _notifications.nextObservations(
-        maxValues: _notificationBatchSize,
-        timeoutMs: timeoutMs,
-      );
-      if (_detached) {
-        _buffered.clear();
-        throw const BlengOperationException(
-          BlengFailureInfo(
-            domain: core.FailureDomain.delivery,
-            code: 'delivery.detached',
-            message: 'notification observation was detached',
-          ),
-        );
-      }
-      final items = _toSubscriptionBatch(batch);
-      if (!_isOwnerAvailable()) {
-        final terminal = items.whereType<BlengSubscriptionEnded>().firstOrNull;
-        _buffered.clear();
-        return terminal ??
-            const BlengSubscriptionEnded(
-              BlengEnd(reason: BlengEndReason.ownerClosed),
-            );
-      }
-      final first = items.first;
-      for (var i = 1; i < items.length; i++) {
-        _buffered.addLast(items[i]);
-      }
-      return first;
-    } on BlengOperationException {
-      rethrow;
-    } catch (error) {
-      throw BlengOperationException(toFfiFailure(error, _gattBridgeMessage));
-    } finally {
-      _guard.release();
-    }
-  }
+  ]) =>
+      _cursor.nextEvent(timeout);
 
   /// Exposes this subscription's observation cursor as a Dart [Stream].
   ///
@@ -412,13 +370,7 @@ class BlengSubscription {
   Stream<BlengSubscriptionEvent> events({
     Duration pollTimeout = defaultStreamPollTimeout,
   }) =>
-      pullLaneStream<BlengSubscriptionEvent>(
-        guard: _guard,
-        nextEvent: nextEvent,
-        isTerminal: (event) => event is BlengSubscriptionEnded,
-        onDetach: detach,
-        pollTimeout: pollTimeout,
-      );
+      _cursor.events(pollTimeout: pollTimeout);
 
   /// Submits a remote subscription disable operation.
   BlengOperation<void> beginDisable() {
@@ -435,15 +387,7 @@ class BlengSubscription {
   }
 
   /// Detaches local observation without disabling notifications on the remote peer.
-  void detach() {
-    _detached = true;
-    _buffered.clear();
-    try {
-      _notifications.detach();
-    } catch (_) {
-      // Detach is observation-only; there is no native teardown to report.
-    }
-  }
+  void detach() => _cursor.detach();
 }
 
 List<BlengSubscriptionEvent> _toSubscriptionBatch(

@@ -18,7 +18,6 @@ fn scan_args_validates_scan_options_as_usage_error() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn resolve_http_options_skips_default_socket_token_file_when_no_socket_set() {
     let socket = PathBuf::from("/tmp/bleng-primary.sock");

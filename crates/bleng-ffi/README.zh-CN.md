@@ -62,7 +62,7 @@ flowchart TD
 1. `src/lib.rs`：声明 `bleng_core::uniffi_reexport_scaffolding!()` 与 `uniffi::setup_scaffolding!()` 两个组件；除 Android/iOS/macOS 原生保留边界外全局禁止 `unsafe`。
 2. `src/central.rs`、`src/failure.rs`：`Central` 平台构造器（`native_android`、`native_apple`）、生命周期状态机（`start`、`shutdown`、`shutdown_view`）及统一等待/取消辅助函数。
 3. `src/views/{adapter,companion,scan,connection,link,gatt,notification}.rs`：按业务域拆分的跨语言能力对象，直接委托给 `bleng::Bleng` 与有界观察流（并支持批量拉取 `next_event_batch` 以消除高频广播时的跨语言往返开销）。
-4. `src/retention/{registry,android,apple}.rs`：进程级多槽位 Owner 保留注册表，在宿主引擎热重载或销毁时凭单调 `token` 在 10 秒预算内安全执行阻塞退休（Android 导出 `CentralLifetime` JNI，iOS 与 macOS 导出 `bleng_central_retain` / `bleng_central_retire` C ABI）。
+4. `src/retention/{registry,abi,android}.rs`：进程级多槽位 Owner 保留注册表，在宿主引擎热重载或销毁时凭单调 `token` 在 10 秒预算内安全执行阻塞退休（统一导出 C ABI `bleng_central_retain` / `bleng_central_retire` / `bleng_central_finalize_owner`，Android 额外导出 `CentralLifetime` JNI）。
 5. `src/uniffi_bindgen.rs`：供绑定生成工具调用的 `bindgen` 二进制入口。
 6. 下游消费方：[`integrations/react-native-bleng/`](../../integrations/react-native-bleng/README.zh-CN.md) 与 [`integrations/flutter-bleng/`](../../integrations/flutter-bleng/README.zh-CN.md)。
 

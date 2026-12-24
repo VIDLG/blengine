@@ -316,7 +316,8 @@ fn rejected_init_publication(denied_states: &[bool]) {
                 // The fault gate hides queued events from next_event(). Inspect
                 // the actual FIFO after teardown to detect premature publication.
                 let mut published = Vec::new();
-                let mut rx = owner.public_event_rx.lock().await;
+                let mut rx = owner.observations.test_event_rx().lock().await;
+                let rx = rx.as_mut().expect("test event tap receiver present");
                 while let Ok(event) = rx.try_recv() {
                     published.push(event);
                 }

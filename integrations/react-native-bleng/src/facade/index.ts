@@ -4,7 +4,6 @@
 export { createBlengCentral } from './central'
 
 export { beginScan, copyByteArray } from './scan'
-export type { ScanOwner } from './scan'
 
 export { wrapConnection } from './connection'
 
