@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
@@ -327,6 +328,7 @@ void main() {
     final executed = <String?>[];
     registry.setResetHandler(() async {
       executed.add(bridge.files[claim]);
+      return true;
     });
     Future<void> poll() async {
       final stop = startSceneWatcher(bridge, registry);
@@ -382,6 +384,69 @@ void main() {
     final receipt = jsonDecode(bridge.files[receiptFileName('blocked')]!);
     expect(receipt['verdict'], 'plan-error');
     expect(receipt['failure'], contains('disk full'));
+  });
+
+  testWidgets('malformed plan without steps writes plan-error receipt instead of hanging', (
+    tester,
+  ) async {
+    final bridge = _MemorySceneBridge();
+    final registry = SceneHarnessRegistry();
+    bridge.files[file] = jsonEncode({'scene': 'broken', 'run_id': 'bad-steps'});
+    final stop = startSceneWatcher(bridge, registry);
+    addTearDown(stop);
+    await tester.pump(const Duration(milliseconds: 100));
+    stop();
+    final receipt = jsonDecode(bridge.files[receiptFileName('bad-steps')]!);
+    expect(receipt['verdict'], 'plan-error');
+    expect(receipt['failure'], contains('steps'));
+    expect(bridge.files[file], isNull);
+  });
+
+  testWidgets('non-string or unsafe run_id writes plan-error receipt and deletes plan', (
+    tester,
+  ) async {
+    for (final rawRunId in <Object?>[42, '../escape', 'dir/file']) {
+      final bridge = _MemorySceneBridge();
+      final registry = SceneHarnessRegistry();
+      bridge.files[file] = jsonEncode({'scene': 'broken', 'run_id': rawRunId, 'steps': []});
+      final stop = startSceneWatcher(bridge, registry);
+      await tester.pump(const Duration(milliseconds: 100));
+      stop();
+      final receipt = jsonDecode(bridge.files[receiptFileName()]!);
+      expect(receipt['verdict'], 'plan-error');
+      expect(bridge.files[file], isNull);
+    }
+  });
+
+  test('DirectorySceneBridge rejects path traversal, absolute paths, and symlinks', () async {
+    final tmp = await Directory.systemTemp.createTemp('bleng_scene_bridge_test_');
+    final outside = await Directory.systemTemp.createTemp('bleng_scene_outside_');
+    addTearDown(() async {
+      await tmp.delete(recursive: true);
+      await outside.delete(recursive: true);
+    });
+    final outsideFile = File('${outside.path}/secret.txt');
+    await outsideFile.writeAsString('secret');
+    await Link('${tmp.path}/symfile.txt').create(outsideFile.path);
+    await Link('${tmp.path}/symdir').create(outside.path);
+
+    final bridge = DirectorySceneBridge(tmp);
+    for (final bad in const [
+      '../escape',
+      'a/../../b',
+      '/etc/passwd',
+      '',
+      '.',
+      '..',
+      'symfile.txt',
+      'symdir/secret.txt',
+      'symdir/newfile.txt',
+    ]) {
+      expect(() => bridge.readText(bad), throwsArgumentError);
+      expect(() => bridge.writeText(bad, 'x'), throwsArgumentError);
+      expect(() => bridge.deletePath(bad), throwsArgumentError);
+      expect(() => bridge.exists(bad), throwsArgumentError);
+    }
   });
 
   testWidgets(
@@ -459,4 +524,353 @@ void main() {
       expect(jsonEncode(receipt), contains('flutter-macos-scene-driver'));
     },
   );
+
+  test(
+    'fails closed before executing steps when resetSurface cannot release pinned owner',
+    () async {
+      final bridge = _MemorySceneBridge();
+      final registry = SceneHarnessRegistry();
+      var stepCalled = false;
+      registry.setResetHandler(() async => false);
+      registry.registerNode(
+        WorkbenchIds.startSession,
+        HarnessNode(
+          disabled: () => false,
+          press: () => stepCalled = true,
+        ),
+      );
+      final receipt = await executeHarnessPlan(
+        <String, Object?>{
+          'scene': 'pinned-owner-fail-closed',
+          'steps': <Object?>[
+            <String, Object?>{'op': 'tap', 'id': WorkbenchIds.startSession},
+          ],
+        },
+        bridge,
+        registry,
+        resetBeforeRun: true,
+      );
+      expect(receipt['verdict'], 'failed');
+      expect(receipt['failure'], contains('previous native owner is still open'));
+      expect(stepCalled, isFalse);
+    },
+  );
+
+  for (final badRunId in const <String>['.', 'run1.', '.run1']) {
+    testWidgets(
+      'rejects leading or trailing dot run_id $badRunId as plan-error',
+      (tester) async {
+        final bridge = _MemorySceneBridge();
+        final registry = SceneHarnessRegistry();
+        bridge.files[file] = jsonEncode(<String, Object?>{
+          'scene': 'dot-run-id',
+          'run_id': badRunId,
+          'steps': <Object?>[],
+        });
+        final stop = startSceneWatcher(bridge, registry);
+        addTearDown(stop);
+        await tester.pump(const Duration(milliseconds: 100));
+        stop();
+        expect(bridge.files[file], isNull);
+        final receipt = jsonDecode(bridge.files[receiptFileName()]!);
+        expect(receipt['verdict'], 'plan-error');
+        expect(receipt['failure'], contains('run_id'));
+      },
+    );
+  }
+
+  test('DirectorySceneBridge rejects embedded NUL bytes and never deletes rootDir', () async {
+    final tmp = await Directory.systemTemp.createTemp('bleng_scene_bridge_nul_');
+    addTearDown(() async {
+      if (await tmp.exists()) {
+        await tmp.delete(recursive: true);
+      }
+    });
+    final sentinel = File('${tmp.path}/keep.txt');
+    await sentinel.writeAsString('safe');
+    final bridge = DirectorySceneBridge(tmp);
+
+    for (final bad in const <String>['\u0000', '.\u0000', 'file\u0000.json']) {
+      await expectLater(
+        () => bridge.deletePath(bad),
+        throwsArgumentError,
+      );
+      await expectLater(
+        () => bridge.writeText(bad, 'data'),
+        throwsArgumentError,
+      );
+    }
+    expect(await tmp.exists(), isTrue);
+    expect(await sentinel.exists(), isTrue);
+  });
+
+  testWidgets('malformed plan reusing sealed run_id does not overwrite receipt and unscoped deletes plan before receipt', (tester) async {
+    final bridge = _MemorySceneBridge();
+    final registry = SceneHarnessRegistry();
+    bridge.files[receiptFileName('sealed-1')] = jsonEncode({'verdict': 'passed', 'scene': 'ok'});
+    bridge.files[file] = jsonEncode({'scene': 123, 'run_id': 'sealed-1', 'steps': [null]});
+    final stop1 = startSceneWatcher(bridge, registry);
+    addTearDown(stop1);
+    await tester.pump(const Duration(milliseconds: 100));
+    stop1();
+    expect(bridge.files[file], isNull);
+    expect(jsonDecode(bridge.files[receiptFileName('sealed-1')]!)['verdict'], 'passed');
+
+    // Unscoped malformed steps must delete bleng-scene.json BEFORE writing bleng-scene-receipt.json.
+    final bridge2 = _MemorySceneBridge();
+    var planDeletedBeforeReceipt = false;
+    bridge2.onWrite = (path) {
+      if (path == receiptFileName()) {
+        planDeletedBeforeReceipt = !bridge2.files.containsKey(file);
+      }
+    };
+    bridge2.files[file] = jsonEncode({'scene': 'broken', 'steps': [null]});
+    final stop2 = startSceneWatcher(bridge2, registry);
+    addTearDown(stop2);
+    await tester.pump(const Duration(milliseconds: 100));
+    stop2();
+    expect(planDeletedBeforeReceipt, isTrue);
+
+    // Non-string step op and overflowing step_timeout_ms / timeout must not bypass resetSurface
+    // or crash executeHarnessPlan.
+    var resetCalled = false;
+    final registry3 = SceneHarnessRegistry()
+      ..setResetHandler(() async {
+        resetCalled = true;
+        return true;
+      });
+    final badOpReceipt = await executeHarnessPlan(
+      <String, Object?>{
+        'scene': 'bad-op',
+        'step_timeout_ms': double.infinity,
+        'steps': <Object?>[
+          <String, Object?>{'op': 123, 'timeout': 1e306},
+        ],
+      },
+      _MemorySceneBridge(),
+      registry3,
+      resetBeforeRun: false,
+    );
+    expect(badOpReceipt['verdict'], 'failed');
+    expect(resetCalled, isTrue);
+
+    // Transient planError writeText failure must NOT permanently remember runId and drop receipt.
+    final bridge4 = _MemorySceneBridge();
+    var writeAttempts = 0;
+    bridge4.onWrite = (path) {
+      if (path == receiptFileName('retry-1')) {
+        writeAttempts += 1;
+        if (writeAttempts == 1) {
+          bridge4.files.remove(path);
+          throw StateError('transient write error');
+        }
+      }
+    };
+    bridge4.files[file] = jsonEncode({'scene': 123, 'run_id': 'retry-1', 'steps': []});
+    final stop4 = startSceneWatcher(bridge4, SceneHarnessRegistry());
+    addTearDown(stop4);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    stop4();
+    expect(writeAttempts, 2);
+    expect(jsonDecode(bridge4.files[receiptFileName('retry-1')]!)['verdict'], 'plan-error');
+  });
+
+  test('normalizes int64-wrapping timeout and overflowing/fractional for & maxTaps safely', () async {
+    // 1. Huge integer timeout (would wrap negative or small in int64 * 1000) does NOT fail at 1ms.
+    final registry1 = SceneHarnessRegistry();
+    var ready = false;
+    registry1.registerNode(
+      'flag',
+      HarnessNode(text: () => ready ? 'ok' : 'pending'),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 60), () {
+      ready = true;
+    });
+    final r1 = await executeHarnessPlan(
+      <String, Object?>{
+        'scene': 'huge-int-timeout',
+        'steps': <Object?>[
+          <String, Object?>{
+            'op': 'wait',
+            'id': 'flag',
+            'label': 'ok',
+            'timeout': 10000000000000000,
+          },
+        ],
+      },
+      _MemorySceneBridge(),
+      registry1,
+      resetBeforeRun: false,
+    );
+    expect(r1['verdict'], 'passed');
+
+    // 2. still with `for: 1e20` must NOT wrap holdDeadline negative and falsely pass in 0ms.
+    final registry2 = SceneHarnessRegistry();
+    var stillOk = true;
+    registry2.registerNode(
+      'steady',
+      HarnessNode(text: () => stillOk ? 'held' : 'broken'),
+    );
+    Future<void>.delayed(const Duration(milliseconds: 60), () {
+      stillOk = false;
+    });
+    final r2 = await executeHarnessPlan(
+      <String, Object?>{
+        'scene': 'huge-still-for',
+        'steps': <Object?>[
+          <String, Object?>{
+            'op': 'still',
+            'id': 'steady',
+            'label': 'held',
+            'for': 1e20,
+          },
+        ],
+      },
+      _MemorySceneBridge(),
+      registry2,
+      resetBeforeRun: false,
+    );
+    expect(r2['verdict'], 'failed');
+    expect(r2['failure'], contains('broke condition'));
+
+    // 3. background with `for: double.infinity` and tapUntil with `maxTaps: 0.1` / `double.infinity`
+    //    must not throw UnsupportedError or truncate maxTaps to 0.
+    final bridge3 = _MemorySceneBridge();
+    String? bgReq;
+    bridge3.onWrite = (path) {
+      if (path == 'handoff/001-background.req') {
+        bgReq = bridge3.writes[path];
+        bridge3.files['handoff/001-background.ack'] = 'ok\n';
+      }
+    };
+    var taps = 0;
+    final registry3 = SceneHarnessRegistry();
+    registry3.registerNode(
+      'btn',
+      HarnessNode(press: () => taps += 1),
+    );
+    registry3.registerNode(
+      'done',
+      HarnessNode(text: () => taps >= 1 ? 'yes' : 'no'),
+    );
+    final r3 = await executeHarnessPlan(
+      <String, Object?>{
+        'scene': 'edge-numeric',
+        'sequenced_handoffs': true,
+        'steps': <Object?>[
+          <String, Object?>{'op': 'background', 'for': double.infinity},
+          <String, Object?>{
+            'op': 'tapUntil',
+            'id': 'btn',
+            'maxTaps': 0.1,
+            'until': <String, Object?>{'id': 'done', 'label': 'yes'},
+          },
+        ],
+      },
+      bridge3,
+      registry3,
+      resetBeforeRun: false,
+    );
+    expect(r3['verdict'], 'passed');
+    expect(jsonDecode(bgReq!)['seconds'], 3.0);
+    expect(taps, 1);
+    // Receipt returned by executeHarnessPlan must serialize cleanly even when input had Infinity.
+    expect(() => jsonEncode(r3), returnsNormally);
+  });
+
+  testWidgets('watcher serializes receipts cleanly for valid JSON plans containing 1e500', (tester) async {
+    final bridge = _MemorySceneBridge();
+    final registry = SceneHarnessRegistry()
+      ..registerNode('flag', HarnessNode(text: () => 'ok'));
+    bridge.onWrite = (path) {
+      if (path == 'handoff/001-background.req') {
+        bridge.files['handoff/001-background.ack'] = 'ok\n';
+      }
+    };
+    bridge.files[file] =
+        '{"scene":"inf-json","run_id":"inf-1","sequenced_handoffs":true,'
+        '"steps":[{"op":"background","for":1e500},'
+        '{"op":"wait","id":"flag","label":"ok","timeout_ms":1e500}]}';
+    final stop = startSceneWatcher(bridge, registry);
+    addTearDown(stop);
+    await tester.pump(const Duration(milliseconds: 100));
+    stop();
+    final receipt = jsonDecode(bridge.files[receiptFileName('inf-1')]!);
+    expect(receipt['verdict'], 'passed');
+    expect((receipt['steps'] as List).length, 2);
+  });
+
+  test('rejects missing/null/non-finite status expectations and non-finite string fields', () async {
+    // Non-finite or null status expectations on missing keys must NOT falsely pass, and
+    // non-finite values in string fields (e.g. `advance: 1e500`) must still fail with TypeError
+    // while producing a clean JSON-encodable failed receipt.
+    final registry2 = SceneHarnessRegistry()
+      ..registerNode('run-status', HarnessNode(text: () => 'state=started'))
+      ..registerNode('flag', HarnessNode(text: () => 'ok'))
+      ..registerNode('btn', HarnessNode(press: () {}));
+    for (final expected in const <Object?>[null, double.infinity]) {
+      final statusReceipt = await executeHarnessPlan(
+        <String, Object?>{
+          'scene': 'null-status',
+          'steps': <Object?>[
+            <String, Object?>{
+              'op': 'wait',
+              'id': 'run-status',
+              'timeout_ms': 60,
+              'status': <String, Object?>{'missingKey': expected},
+            },
+          ],
+        },
+        _MemorySceneBridge(),
+        registry2,
+        resetBeforeRun: false,
+      );
+      expect(statusReceipt['verdict'], 'failed');
+      expect(() => jsonEncode(statusReceipt), returnsNormally);
+    }
+
+    final badAdvanceReceipt = await executeHarnessPlan(
+      <String, Object?>{
+        'scene': 'bad-advance',
+        'steps': <Object?>[
+          <String, Object?>{
+            'op': 'tapUntil',
+            'id': 'btn',
+            'advance': double.infinity,
+            'until': <String, Object?>{'id': 'flag', 'label': 'ok'},
+          },
+        ],
+      },
+      _MemorySceneBridge(),
+      registry2,
+      resetBeforeRun: false,
+    );
+    expect(badAdvanceReceipt['verdict'], 'failed');
+    expect(() => jsonEncode(badAdvanceReceipt), returnsNormally);
+
+    for (final badPredicate in const <Map<String, Object?>>[
+      {'label': double.infinity},
+      {'label': null},
+      {'labelContains': 42},
+      {'status': 'state=closed'},
+      {'status': null},
+      {'enabled': 'false'},
+      {'exists': 'false'},
+    ]) {
+      final badCondReceipt = await executeHarnessPlan(
+        <String, Object?>{
+          'scene': 'bad-condition',
+          'steps': <Object?>[
+            <String, Object?>{'op': 'wait', 'id': 'run-status', ...badPredicate},
+          ],
+        },
+        _MemorySceneBridge(),
+        registry2,
+        resetBeforeRun: false,
+      );
+      expect(badCondReceipt['verdict'], 'failed', reason: '$badPredicate');
+      expect(() => jsonEncode(badCondReceipt), returnsNormally);
+    }
+  });
 }

@@ -70,9 +70,9 @@ Future<void> buildAssets(
         );
         return;
       }
-      if (targetOS == OS.macOS) {
-        throw StateError('macOS FFI override does not exist: $overridePath');
-      }
+      throw StateError(
+        '${targetOS.name} FFI override does not exist: $overridePath',
+      );
     }
 
     output.assets.code.add(

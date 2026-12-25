@@ -364,7 +364,7 @@ pub(crate) fn advertisement(blob: &[u8]) -> Option<RawAdvertisement> {
         address,
         local_name,
         // Android/HCI reports 127 (0x7F) when RSSI is unavailable; map to None so min_rssi is never bypassed.
-        rssi: (rssi != 127).then_some(rssi),
+        rssi: bleng_backend_kit::scan::normalize_rssi(rssi),
         connectable,
         service_uuids,
         manufacturer_data,

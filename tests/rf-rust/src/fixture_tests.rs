@@ -89,3 +89,121 @@ profile = 'profiles/a#1.json'
     assert_eq!(serial.as_deref(), Some("0010#5025"));
     assert_eq!(profile.as_deref(), Some("profiles/a#1.json"));
 }
+
+#[test]
+fn send_and_ack_skips_stale_unread_ack_and_waits_for_fresh_reply() {
+    // Emit a stale `ack` for `publish` before reading stdin, then only emit a fresh `ack`
+    // after receiving the new command line (followed by clean finish).
+    let script = concat!(
+        r#"printf '{"event":"ack","op":"publish"}\n'"#,
+        "\n",
+        "read _cmd\n",
+        r#"printf '{"event":"peer-connected","timestamp_us":2,"conn_id":1,"generation":1,"peer_hex":"001122334455","mtu":247,"conn_interval_1250us":12}\n'"#,
+        "\n",
+        r#"printf '{"event":"ack","op":"publish"}\n'"#,
+        "\n",
+        "read _finish\n",
+        r#"printf '{"event":"finished"}\n'"#,
+        "\n",
+        r#"printf '{"mode":0,"active_connections":0,"active_fault_rules":0,"active_burst_id":0,"resyncs":0}\n'"#,
+        "\n",
+    );
+    let child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shell stub");
+    let mut owner = NrfixOwner::from_child(child, Duration::from_secs(2)).expect("wrap child");
+    // Give the stale ack time to arrive in the reader channel before sending.
+    thread::sleep(Duration::from_millis(50));
+    owner
+        .send_and_ack(
+            &FixtureCommand::Publish {
+                conn_id: 1,
+                role: Some("updates".to_owned()),
+                handle: None,
+                mode: "notify".to_owned(),
+                value_hex: "01".to_owned(),
+            },
+            "publish",
+        )
+        .expect("fresh ack must be received");
+    // Because send_and_ack waited past the stale ack, the PeerConnected emitted after `_cmd`
+    // must now be buffered in `pending_events`.
+    let conn = owner.wait_connected().expect("peer-connected buffered");
+    assert_eq!(conn, 1);
+    let summary = owner.finish().expect("clean close must succeed");
+    assert_eq!(summary["mode"], 0);
+}
+
+#[test]
+fn finish_rejects_dirty_closing_inspection() {
+    let script = concat!(
+        "read _finish\n",
+        r#"printf '{"event":"finished"}\n'"#,
+        "\n",
+        r#"printf '{"mode":1,"active_connections":0,"active_fault_rules":0,"resyncs":0}\n'"#,
+        "\n",
+    );
+    let child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shell stub");
+    let owner = NrfixOwner::from_child(child, Duration::from_secs(2)).expect("wrap child");
+    let err = owner
+        .finish()
+        .expect_err("non-idle mode=1 must fail closed");
+    assert!(matches!(err, FixtureError::Protocol(_)), "{err:?}");
+}
+
+#[test]
+fn finish_rejects_malformed_json_before_summary() {
+    let script = concat!(
+        "read _finish\n",
+        "printf 'not-json\\n'\n",
+        r#"printf '{"event":"finished"}\n'"#,
+        "\n",
+        r#"printf '{"mode":0,"active_connections":0,"active_fault_rules":0,"active_burst_id":0,"resyncs":0}\n'"#,
+        "\n",
+    );
+    let child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shell stub");
+    let owner = NrfixOwner::from_child(child, Duration::from_secs(2)).expect("wrap child");
+    let err = owner
+        .finish()
+        .expect_err("malformed line before finished must fail closed");
+    assert!(matches!(err, FixtureError::Json(_)), "{err:?}");
+}
+
+#[test]
+fn finish_rejects_state_event_masquerading_as_closing_inspection() {
+    let script = concat!(
+        "read _finish\n",
+        r#"printf '{"event":"finished"}\n'"#,
+        "\n",
+        r#"printf '{"event":"state","generation":1,"database_epoch":1,"mode":0,"active_connections":0,"active_fault_rules":0,"active_burst_id":0,"disconnects":0,"resyncs":0}\n'"#,
+        "\n",
+    );
+    let child = Command::new("/bin/sh")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn shell stub");
+    let owner = NrfixOwner::from_child(child, Duration::from_secs(2)).expect("wrap child");
+    let err = owner
+        .finish()
+        .expect_err("State event must not satisfy closing WireInspection");
+    assert!(matches!(err, FixtureError::Protocol(_)), "{err:?}");
+}

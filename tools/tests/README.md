@@ -5,8 +5,9 @@
 `tools/tests/` is the single discovery root for all hardware-free Python tooling regressions. Its
 subpackages mirror `tools/` 1-to-1:
 
-- Root (`test_clean_work.py`, `test_layering.py`, `test_layout.py`, `test_loc.py`): workspace tier
-  boundaries, acyclic `tools/` layering, `.work/` hygiene, and LOC accounting.
+- Root (`test_clean_work.py`, `test_layering.py`, `test_layout.py`, `test_loc.py`, `test_naming.py`): workspace tier
+  boundaries, acyclic `tools/` layering, `.work/` hygiene, LOC accounting, and the engine
+  vocabulary/naming guard.
 - `abi/`: API snapshots, RN/Tauri/Flutter API parity, freeze inventory, and closed-loop checklist.
 - `desktop/`: desktop assets, bundle, icon, and window tooling.
 - `io/`: bounded capture I/O, host command termination, and quiet runner.

@@ -126,9 +126,18 @@ class BundleInspectTests(unittest.TestCase):
         for entry in (self.ui_root / "dist").iterdir():
             entry.unlink()
         self.assertEqual(self.failed(), {"frontendDist"})
+        # A non-empty dist directory that lacks index.html is still unusable.
+        (self.ui_root / "dist" / "placeholder.txt").write_text("x", encoding="utf-8")
+        self.assertEqual(self.failed(), {"frontendDist"})
+        (self.ui_root / "dist" / "placeholder.txt").unlink()
         (self.ui_root / "dist" / "index.html").write_text(
             "<html></html>", encoding="utf-8"
         )
+        # Missing or empty frontendDist must not silently resolve to `root` itself.
+        self.config["build"]["frontendDist"] = ""
+        self.publish()
+        self.assertIn("frontendDist", self.failed())
+        self.config["build"]["frontendDist"] = "../ui/dist"
         self.config["app"]["security"]["csp"] = "script-src 'self' 'unsafe-inline'"
         self.publish()
         self.assertEqual(self.failed(), {"csp"})

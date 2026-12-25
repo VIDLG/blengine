@@ -4,6 +4,44 @@ use bleng_core::{
 
 use super::command_progress::ReconciliationFault;
 use super::event_buffer::{BoundedEventBuffer, BufferOutcome};
+use crate::runtime::shared::CompletionObserver;
+
+/// Connection-scoped start-observer settlement action queued behind pending
+/// sibling cancellations so out-of-band `mark_start_failed()` signals never
+/// overtake deferred `ScopedPublication` events.
+pub(in crate::runtime) enum DeferredStartAction {
+    AcceptCancellation {
+        completion: CompletionObserver,
+    },
+    RecordOperationFailure {
+        completion: CompletionObserver,
+        cancellation_pending: bool,
+    },
+    RecordOutcome {
+        completion: CompletionObserver,
+        succeeded: bool,
+        cancellation_pending: bool,
+    },
+}
+
+impl DeferredStartAction {
+    pub(in crate::runtime) fn execute(self) {
+        match self {
+            Self::AcceptCancellation { completion } => {
+                completion.resolve_cancellation_outcome(true);
+            }
+            Self::RecordOperationFailure {
+                completion,
+                cancellation_pending,
+            } => completion.record_operation_failure(cancellation_pending),
+            Self::RecordOutcome {
+                completion,
+                succeeded,
+                cancellation_pending,
+            } => completion.record_outcome(succeeded, cancellation_pending),
+        }
+    }
+}
 
 /// Publication ordering owned by one connection or scan session. Pending
 /// control delays the whole scope so passive teardown cannot overtake earlier
@@ -15,6 +53,7 @@ pub(super) struct ScopedPublication {
     // have no command ID but still must not overtake an unresolved cancellation
     // in the same connection or scan session.
     events: BoundedEventBuffer,
+    deferred_start_actions: Vec<DeferredStartAction>,
 }
 
 /// Independent facts selected by the owning reservation for one publication
@@ -54,11 +93,33 @@ pub(in crate::runtime) enum PublicationDecision {
     },
 }
 
+fn is_unsuppressible_terminal(event: &BleEvent) -> bool {
+    // Command terminals, link-loss transitions, and native subscription-disabled transitions are
+    // authoritative teardown facts that must remain observable even when the originating command
+    // was cancelled.
+    matches!(
+        event,
+        BleEvent::CommandCompleted { .. }
+            | BleEvent::NotificationStateChanged {
+                state: bleng_core::NotificationState::Disabled,
+                ..
+            }
+            | BleEvent::ConnectionStateChanged {
+                result: bleng_core::ConnectionStateResult::Ok {
+                    state: bleng_core::ConnectionState::Disconnected,
+                } | bleng_core::ConnectionStateResult::Err { .. },
+                ..
+            }
+    )
+}
+
 impl ScopedPublication {
-    delegate::delegate! {
-        to self.events {
-            pub(super) fn is_empty(&self) -> bool;
-        }
+    pub(super) fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.deferred_start_actions.is_empty()
+    }
+
+    pub(super) fn defer_start_action(&mut self, action: DeferredStartAction) {
+        self.deferred_start_actions.push(action);
     }
 
     /// Chooses the public disposition for one event. Internal evidence is
@@ -71,9 +132,7 @@ impl ScopedPublication {
         // Accepted cancellation suppresses ordinary events for that command,
         // but never its terminal. The terminal remains the authoritative end
         // of the operation even when the caller stopped waiting for it.
-        if gate.cancellation_accepted_for_event
-            && !matches!(event, BleEvent::CommandCompleted { .. })
-        {
+        if gate.cancellation_accepted_for_event && !is_unsuppressible_terminal(event) {
             return Ok(PublicationDecision::Suppress);
         }
         // A pending control blocks the whole scope. Once the FIFO is non-empty,
@@ -99,29 +158,31 @@ impl ScopedPublication {
         Ok(PublicationDecision::Publish)
     }
 
-    /// Applies one cancellation result and releases public events when the
-    /// entire scope is no longer blocked. The current result may be complete
-    /// while another command in the same scope still has pending control.
-    pub(super) fn resolve(
+    /// Applies one cancellation result and returns both the released public
+    /// events and any deferred start-observer actions once no sibling
+    /// cancellation still blocks the scope.
+    pub(super) fn resolve_with_actions(
         &mut self,
         command_id: CommandId,
         release: PublicationRelease,
-    ) -> Vec<BleEvent> {
+    ) -> (Vec<BleEvent>, Vec<DeferredStartAction>) {
         if release.cancellation_accepted {
             // Remove only ordinary events for the accepted cancellation target.
-            // Events from sibling commands and the target's terminal remain.
+            // Events from sibling commands and authoritative terminals remain.
             self.events.retain(|event| {
-                event.command_id() != Some(command_id)
-                    || matches!(event, BleEvent::CommandCompleted { .. })
+                event.command_id() != Some(command_id) || is_unsuppressible_terminal(event)
             });
         }
         if release.another_cancellation_pending {
-            // Keep the FIFO intact for the next resolution; returning an empty
-            // vector here does not mean the buffered events were discarded.
-            return Vec::new();
+            // Keep the FIFO and deferred start actions intact for the next
+            // resolution; returning empty vectors here does not discard them.
+            return (Vec::new(), Vec::new());
         }
         // `take` both preserves the original order and reopens immediate
         // publication for the next event in this scope.
-        self.events.take()
+        (
+            self.events.take(),
+            std::mem::take(&mut self.deferred_start_actions),
+        )
     }
 }

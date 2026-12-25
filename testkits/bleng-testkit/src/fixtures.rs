@@ -188,6 +188,66 @@ pub fn unified_event_catalog_fixture() -> Vec<BleEvent> {
             connection_id,
             rssi: -48,
         },
+        BleEvent::DescriptorRead {
+            command_id,
+            connection_id,
+            gatt_session_id,
+            characteristic_id,
+            descriptor_id: bleng_core::GattDescriptorId { value: 901 },
+            value: vec![0x01, 0x00],
+        },
+        BleEvent::DescriptorWritten {
+            command_id,
+            connection_id,
+            gatt_session_id,
+            characteristic_id,
+            descriptor_id: bleng_core::GattDescriptorId { value: 901 },
+        },
+        BleEvent::MtuRead {
+            command_id,
+            connection_id,
+            info: bleng_core::MtuInfo {
+                mtu: Some(247),
+                maximum_write_with_response: Some(244),
+                maximum_write_without_response: Some(244),
+            },
+        },
+        BleEvent::PhyRead {
+            command_id,
+            connection_id,
+            info: bleng_core::PhyInfo {
+                tx_phy: bleng_core::BlePhy::Le2m,
+                rx_phy: bleng_core::BlePhy::Le2m,
+            },
+        },
+        BleEvent::BondStateChanged {
+            command_id: Some(command_id),
+            connection_id,
+            state: bleng_core::BondState::Bonded,
+        },
+        BleEvent::DevicesListed {
+            command_id,
+            devices: vec![bleng_core::DeviceRecord {
+                key: "1".to_owned(),
+                platform_id: Some("fixture-platform-peer".to_owned()),
+                local_name: Some("Fixture Peer".to_owned()),
+                connected: true,
+                bonded: false,
+            }],
+        },
+        BleEvent::PlatformPeerAdopted {
+            command_id,
+            peripheral_id: PeripheralId { value: 201 },
+        },
+        BleEvent::CompanionPresenceChanged {
+            key: "201".to_owned(),
+            local_name: Some("Fixture Peer".to_owned()),
+            present: true,
+        },
+        BleEvent::GattInvalidated {
+            connection_id,
+            gatt_session_id,
+        },
         BleEvent::CommandCompleted {
             command_id,
             error: None,

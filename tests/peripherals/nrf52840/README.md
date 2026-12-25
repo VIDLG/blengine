@@ -15,6 +15,8 @@ This package holds BLEngine's Layer 2 nRF52840 fixture harness built exclusively
 
 Both slots expose identical GATT characteristic roles (`read-write`, `updates` + User Description `0x2901`, `indications`, `read-only`, `write-only`) whose live ATT handles are advertised dynamically by the board in `Hello.handles`.
 
+These profile files are reviewed snapshots. Changing one is a reviewed change: update the static selectors and coverage that name it in the same change, and never rewrite past evidence under `docs/testing/reports/`. Live sessions fail closed when the installed board does not match the profile digest.
+
 ## Modules
 
 - [`nrfix_controller.py`](nrfix_controller.py): Shared full-duplex NDJSON controller over `nrfix gatt` (`arm-fault`, `resolve-fault`, `publish`, `end-link`, `renew-lease`, `update-advertising`, `mutate-gatt`, `finish`, and `require_clean_close`).

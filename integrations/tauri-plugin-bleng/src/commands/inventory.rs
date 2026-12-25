@@ -2,14 +2,26 @@ use super::*;
 
 /// Submits a read-only system inventory query. Records are not connectable capabilities; adopt a
 /// key with [`adopt_peripheral`] to address one.
-#[tauri::command]
+pub(crate) async fn begin_device_query_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
+    kind: DeviceQueryKind,
+    services: Option<Vec<String>>,
+) -> CommandResult<OperationView> {
+    let services = uuids(&services.unwrap_or_default())?;
+    submit_for_webview(state, owner_webview, |bleng| {
+        bleng.begin_query_devices(kind, services)
+    })
+    .await
+}
+
+#[cfg(test)]
 pub async fn begin_device_query(
     state: State<'_, Arc<HostState>>,
     kind: DeviceQueryKind,
     services: Option<Vec<String>>,
 ) -> CommandResult<OperationView> {
-    let services = uuids(&services.unwrap_or_default())?;
-    submit(&state, |bleng| bleng.begin_query_devices(kind, services)).await
+    begin_device_query_for_webview(&state, None, kind, services).await
 }
 
 /// Adopts one inventory key as an addressable peripheral.
@@ -38,18 +50,39 @@ pub async fn adopt_peripheral(
 /// Unlike [`adopt_peripheral`], this asks the backend whether the platform knows the identity, so it
 /// settles asynchronously through `wait_operation` with `{ peripheral }` or a typed failure. Nothing
 /// is connected; the returned id submits a normal `begin_connect`.
-#[tauri::command]
-pub async fn begin_adopt_platform(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn begin_adopt_platform_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     platform_id: String,
 ) -> CommandResult<OperationView> {
-    if platform_id.trim().is_empty() {
+    let trimmed = platform_id.trim();
+    if trimmed.is_empty() {
         return Err(Failure::input(
             "invalid_platform_id",
             "the platform identity is empty",
         ));
     }
-    submit(&state, move |bleng| bleng.begin_adopt_platform(platform_id)).await
+    if trimmed.len() > bleng_core::MAX_PLATFORM_ID_BYTES {
+        return Err(Failure::input(
+            "invalid_platform_id",
+            format!(
+                "the platform identity exceeds {} UTF-8 bytes",
+                bleng_core::MAX_PLATFORM_ID_BYTES
+            ),
+        ));
+    }
+    submit_for_webview(state, owner_webview, move |bleng| {
+        bleng.begin_adopt_platform(platform_id)
+    })
+    .await
+}
+
+#[cfg(test)]
+pub async fn begin_adopt_platform(
+    state: State<'_, Arc<HostState>>,
+    platform_id: String,
+) -> CommandResult<OperationView> {
+    begin_adopt_platform_for_webview(&state, None, platform_id).await
 }
 
 /// Opens the window's companion-presence lane.

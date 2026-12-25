@@ -39,12 +39,13 @@ const SEPARATOR = ';'
  * else `domain/code`, else `none`.
  */
 export function failureIdentity(text: string): string {
-  if (text.trim() === '') return RUN_STATUS_NONE
-  const platform = /\[([^/\]\s:]+)\/([^\]\s:]+)/.exec(text)
+  const trimmed = text.trim()
+  if (trimmed === '') return RUN_STATUS_NONE
+  const platform = /\[([^/\]\s:]+)\/([^\]\s:]+)(?:[^\]]*)\]$/.exec(trimmed)
   if (platform && platform[1] !== undefined && platform[2] !== undefined) {
     return `${platform[1].toLowerCase()}/${platform[2]}`
   }
-  const domain = /^([a-z]+)\/([a-z0-9_.]+)/.exec(text)
+  const domain = /^([a-z]+)\/([a-z0-9_.]+)/.exec(trimmed)
   if (domain && domain[1] !== undefined && domain[2] !== undefined) {
     return `${domain[1]}/${domain[2]}`
   }

@@ -13,11 +13,10 @@ import type { LaneOwner } from './adapter'
 import {
   adapterBridgeFailure,
   centralClosedFailure,
-  resolveTimeoutMs,
   toFfiFailure,
   toStreamEnd,
 } from './errors'
-import { pullLaneEvents } from './events'
+import { SinglePullCursor } from './events'
 
 /**
  * Companion presence lane over the generated `CentralCompanionPresenceObservation` proxy.
@@ -37,34 +36,35 @@ export function beginCompanionPresence(owner: LaneOwner): BlengCompanionPresence
 }
 
 class CentralCompanionPresenceFacade implements BlengCompanionPresence {
-  constructor(private readonly presence: CentralCompanionPresenceObservationLike) {}
+  private readonly cursor: SinglePullCursor<
+    ForeignCompanionPresenceObservation,
+    BlengCompanionPresenceEvent
+  >
 
-  async nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent> {
-    const budget = resolveTimeoutMs(timeoutMs)
-    try {
-      return toCompanionPresenceEvent(await this.presence.nextObservation(budget))
-    } catch (error) {
-      if (error instanceof BlengOperationError) {
-        throw error
-      }
-      throw new BlengOperationError(toFfiFailure(error, 'Native adapter bridge failed.'))
-    }
+  constructor(presence: CentralCompanionPresenceObservationLike) {
+    this.cursor = new SinglePullCursor<
+      ForeignCompanionPresenceObservation,
+      BlengCompanionPresenceEvent
+    >({
+      busyMessage: 'another companion presence pull is pending',
+      bridgeMessage: 'Native adapter bridge failed.',
+      detachedEvent: () => ({ kind: 'ended', ended: { reason: 'detached' } }),
+      pullRaw: (budget) => presence.nextObservation(budget),
+      decode: toCompanionPresenceEvent,
+      detachNative: () => presence.detach(),
+    })
+  }
+
+  nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent> {
+    return this.cursor.nextEvent(timeoutMs)
   }
 
   events(options?: BlengEventsOptions): AsyncIterable<BlengCompanionPresenceEvent> {
-    return pullLaneEvents(
-      (timeoutMs) => this.nextEvent(timeoutMs),
-      () => this.detach(),
-      options,
-    )
+    return this.cursor.events(options)
   }
 
   detach(): void {
-    try {
-      this.presence.detach()
-    } catch {
-      // Detach is observation-only; nothing native to tear down.
-    }
+    this.cursor.detach()
   }
 }
 

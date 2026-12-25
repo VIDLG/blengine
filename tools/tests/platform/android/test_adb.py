@@ -28,15 +28,45 @@ class AdbCommandTests(unittest.TestCase):
             )
 
 
+class _FakeRunProcess:
+    def __init__(
+        self,
+        returncode: int = 0,
+        stdout: str = "",
+        stderr: str | None = None,
+        *,
+        timeout_exc: subprocess.TimeoutExpired | None = None,
+    ) -> None:
+        self.returncode = returncode
+        self.pid = 0
+        self._stdout = stdout
+        self._stderr = stderr
+        self._timeout_exc = timeout_exc
+        self._timed_out = False
+
+    def poll(self) -> int | None:
+        return None if self._timed_out else self.returncode
+
+    def communicate(self, timeout: float | None = None) -> tuple[str, str | None]:
+        del timeout
+        if self._timeout_exc is not None and not self._timed_out:
+            self._timed_out = True
+            raise self._timeout_exc
+        return self._stdout, self._stderr
+
+
 class AdbRunCommandTests(unittest.TestCase):
     def test_bounded_run_merges_stderr_and_returns_the_result(self) -> None:
-        completed = subprocess.CompletedProcess(["tool"], 0, "output")
-        with patch.object(adb.subprocess, "run", return_value=completed) as run:
+        proc = _FakeRunProcess(0, "output")
+        with patch.object(
+            adb.host_command.subprocess, "Popen", return_value=proc
+        ) as popen:
             result = adb.run_command(
                 ["tool"], cwd=Path("/work"), timeout=3.5, check=True
             )
-        self.assertIs(result, completed)
-        run.assert_called_once_with(
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "output")
+        popen.assert_called_once_with(
             ["tool"],
             cwd=Path("/work"),
             stdin=subprocess.DEVNULL,
@@ -45,30 +75,35 @@ class AdbRunCommandTests(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
-            check=False,
-            timeout=3.5,
+            start_new_session=True,
+            env=None,
         )
 
     def test_check_true_rejects_nonzero_exit_with_bounded_tail(self) -> None:
         with (
             patch.object(
-                adb.subprocess,
-                "run",
-                return_value=subprocess.CompletedProcess([], 7, "failure"),
+                adb.host_command.subprocess,
+                "Popen",
+                return_value=_FakeRunProcess(7, "failure"),
             ),
             self.assertRaisesRegex(adb.AdbError, "exit=7"),
         ):
             adb.run_command(["tool"], timeout=1, check=True)
 
     def test_check_false_returns_a_nonzero_exit_as_the_devices_answer(self) -> None:
-        failed = subprocess.CompletedProcess([], 2, "device said no")
-        with patch.object(adb.subprocess, "run", return_value=failed):
-            self.assertIs(adb.run_command(["tool"], timeout=1), failed)
+        with patch.object(
+            adb.host_command.subprocess,
+            "Popen",
+            return_value=_FakeRunProcess(2, "device said no"),
+        ):
+            result = adb.run_command(["tool"], timeout=1)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "device said no")
 
     def test_a_command_that_cannot_start_is_never_a_device_answer(self) -> None:
         cause = FileNotFoundError("no adb")
         with (
-            patch.object(adb.subprocess, "run", side_effect=cause),
+            patch.object(adb.host_command.subprocess, "Popen", side_effect=cause),
             self.assertRaises(adb.AdbError) as caught,
         ):
             adb.run_command(["tool"], timeout=1)
@@ -76,14 +111,16 @@ class AdbRunCommandTests(unittest.TestCase):
         self.assertIn("tool", str(caught.exception))
 
     def test_a_timeout_keeps_its_type_and_partial_output(self) -> None:
-        expire = subprocess.TimeoutExpired(["tool"], 1, output=b"partial")
+        expire = subprocess.TimeoutExpired(["tool"], 1, output="partial")
+        proc = _FakeRunProcess(0, "partial", timeout_exc=expire)
         with (
-            patch.object(adb.subprocess, "run", side_effect=expire),
+            patch.object(adb.host_command.subprocess, "Popen", return_value=proc),
+            patch.object(adb.host_command, "stop") as stop_mock,
             self.assertRaises(subprocess.TimeoutExpired) as caught,
         ):
             adb.run_command(["tool"], timeout=1)
-        self.assertIs(caught.exception, expire)
-        self.assertEqual(caught.exception.stdout, b"partial")
+        stop_mock.assert_called_once_with(proc, grace=2.0)
+        self.assertEqual(caught.exception.stdout, "partial")
 
     def test_started_commands_run_with_a_finite_budget_and_merged_stderr(self) -> None:
         process = Mock()

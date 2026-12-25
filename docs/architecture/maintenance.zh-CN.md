@@ -54,7 +54,11 @@
 2. **定义最小契约。** 在 [commands](../../crates/bleng-core/src/contract/commands.rs) 和 [events](../../crates/bleng-core/src/contract/events.rs) 检查 DTO、验证与完成条件。只有确实共用的原生规则才下沉到 [backend-kit](../../crates/bleng-backend-kit/src/)。平台支持范围要与 [capabilities](../../crates/bleng-core/src/contract/capabilities.rs) 一致。
 3. **覆盖平台和引擎。** Apple、Android、内存实现都要有明确行为。按 [messages](../../crates/bleng/src/runtime/messages/) → [reservations](../../crates/bleng/src/runtime/reservations/) → [门面](../../crates/bleng/src/facade/) 检查提交、关联和结果。只有连续观察需要额外考虑 [lanes](../../crates/bleng/src/lanes/)。新增等待者时验证另一台设备仍可推进。
 4. **核对每个消费者。** RN 与 Flutter 共用 [FFI views](../../crates/bleng-ffi/src/views/)。Tauri 另查 [命令](../../integrations/tauri-plugin-bleng/src/commands/)、[权限](../../integrations/tauri-plugin-bleng/permissions/)和 [guest](../../integrations/tauri-plugin-bleng/guest-js/index.ts)。桌面协议变更另查 [wire](../../crates/bleng-wire/) 和 [server](../../crates/bleng-server/)。先决定该能力是否应该经该入口公开。对齐行为，保留传输和平台真实限制。
-5. **选择验证层并记录结论。** 白盒时序放在同模块的 `*_tests.rs` 或 `src/tests/`，只用公开接口的场景放在 crate 的 `tests/`。三端共用行为放入[门面契约](../../testkits/facade-contract.json)。改动公开 API 时同步双语文档，生成文件只通过所属生成器更新。六份 [API 快照](../../api-snapshots/)的更新需要独立评审，差异出现时先定位原因。
+5. **选择验证层并记录结论。** 白盒时序放在同模块的 `*_tests.rs` 或 `src/tests/`（生产模块不写内联 `mod tests`），测试专用 helper 留在测试模块里，不要散落成生产类型上的 `#[cfg(test)]` 方法。crate `tests/` 下的黑盒测试只使用公开 API、线协议或场景表面。三端共用行为放入[门面契约](../../testkits/facade-contract.json)。改动公开 API 时同步双语文档，生成文件只通过所属生成器更新。六份 [API 快照](../../api-snapshots/)的更新需要独立评审，差异出现时先定位原因。
+
+## 诊断输出去向
+
+库、后端与适配层只通过 `tracing` 发出记录，不安装 subscriber；由进程入口（CLI、应用、测试宿主）安装落点。`eprintln!` 只用于 CLI 输出与回执，统一带 `bleng: ` 前缀。不要为方便在生产代码里加打印。
 
 ## 从小到大运行检查
 

@@ -54,6 +54,7 @@ RF evidence and cleanup separately for each platform.
 | `pixi run just apple::ios-device-doctor` | Read-only preflight of Xcode, configured Team ID, Apple Development certificate, or prebuilt `.app` entitlements |
 | `pixi run just react-native::formal-host-ios-device-build <udid>` | Builds the signed RN iPhone candidate `BlengHost.app` using local signing material |
 | `pixi run just flutter::consumer-ios-device-build` | Builds signed Release Flutter `Runner.app` using `[apple].development_team` from `blengine.local.toml` |
+| `pixi run just tauri::ios-build release` | Builds the signed Tauri workbench iOS app using `APPLE_DEVELOPMENT_TEAM` or `[apple].development_team` from `blengine.local.toml` |
 | `pixi run just rf::rust-apple` | Layer 1 direct Rust RF (21 live scenes) driving macOS CoreBluetooth against 1–2 Rust/Embassy `nrfix` nRF52840 DKs |
 | `pixi run just desktop::apple-scan` / `apple-scenes` / `apple-native-basic-scenes` | Real Mac CoreBluetooth controller + thin browser consumer UI/WebSocket smoke against a Rust `nrfix gatt` DK-A peer |
 | `pixi run just tauri::scenes-radio` / `apple-native-basic-scenes` | Real Mac CoreBluetooth controller + thin Tauri window UI smoke (+ LaunchServices bundle TCC gates `bundle-radio-*`) |

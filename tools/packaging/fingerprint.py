@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -14,10 +15,14 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_VERSION = 1
 CHUNK_SIZE = 1024 * 1024
 # SwiftPM index databases change while an editor is open, independently of source.
-IGNORED_DIRECTORY_NAMES = frozenset({".build", ".cxx", ".gradle", ".kotlin", "build"})
+IGNORED_DIRECTORY_NAMES = frozenset(
+    {".build", ".cxx", ".gradle", ".kotlin", ".swiftpm", "build", "target"}
+)
 
 PROFILE_INPUTS: dict[str, tuple[str, ...]] = {
     "apple-bleng": (
+        "VERSION",
+        "pixi.toml",
         "Cargo.toml",
         "Cargo.lock",
         "crates/bleng-core",
@@ -41,27 +46,60 @@ class FingerprintError(RuntimeError):
     """Raised when a fingerprint input or manifest is unsafe or invalid."""
 
 
+def _walk_directory(directory: Path, files: list[Path]) -> None:
+    try:
+        entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+    except OSError as error:
+        raise FingerprintError(
+            f"cannot read fingerprint directory {directory}: {error}"
+        ) from error
+    for entry in entries:
+        try:
+            mode = entry.lstat().st_mode
+        except OSError as error:
+            raise FingerprintError(
+                f"cannot stat fingerprint input {entry}: {error}"
+            ) from error
+        if stat.S_ISLNK(mode):
+            raise FingerprintError(f"fingerprint input contains a symlink: {entry}")
+        if stat.S_ISDIR(mode):
+            if entry.name in IGNORED_DIRECTORY_NAMES:
+                continue
+            _walk_directory(entry, files)
+        elif stat.S_ISREG(mode):
+            files.append(entry)
+        else:
+            raise FingerprintError(
+                f"fingerprint input contains unsupported entry: {entry}"
+            )
+
+
 def _iter_files(relative_root: str) -> list[Path]:
     root = PROJECT_ROOT / relative_root
-    if root.is_symlink():
+    try:
+        root_mode = root.lstat().st_mode
+    except FileNotFoundError as error:
+        raise FingerprintError(
+            f"fingerprint input is missing: {relative_root}"
+        ) from error
+    except OSError as error:
+        raise FingerprintError(
+            f"cannot stat fingerprint input {relative_root}: {error}"
+        ) from error
+    if stat.S_ISLNK(root_mode):
         raise FingerprintError(
             f"fingerprint input must not be a symlink: {relative_root}"
         )
-    if root.is_file():
+    if stat.S_ISREG(root_mode):
         return [root]
-    if not root.is_dir():
-        raise FingerprintError(f"fingerprint input is missing: {relative_root}")
+    if not stat.S_ISDIR(root_mode):
+        raise FingerprintError(
+            f"fingerprint input is not a file or directory: {relative_root}"
+        )
 
     files: list[Path] = []
-    for path in sorted(root.rglob("*")):
-        if any(
-            part in IGNORED_DIRECTORY_NAMES for part in path.relative_to(root).parts
-        ):
-            continue
-        if path.is_symlink():
-            raise FingerprintError(f"fingerprint input contains a symlink: {path}")
-        if path.is_file():
-            files.append(path)
+    _walk_directory(root, files)
+    files.sort()
     return files
 
 

@@ -6,9 +6,112 @@
 
 use super::*;
 
+pub(super) enum LeaseSend {
+    Sent,
+    Overflowed,
+    /// The lease exists but its connection is in grace; skip this value and keep
+    /// pumping so a reattach resumes delivery.
+    Unavailable,
+    Gone,
+}
+
+pub(super) enum SubscriptionRecord {
+    Recorded(LeaseSend),
+    /// The connection already ended and left the lease before `Subscribed` could be enqueued.
+    ConnectionClosed,
+}
+
+pub(super) struct Lease {
+    pub(super) sender: mpsc::Sender<ServerFrame>,
+    pub(super) close: Arc<CloseFlag>,
+    /// Monotonic lease identity preserved across `reattach` and unique across newly created leases.
+    pub(super) lease_id: u64,
+    /// Monotonic token uniquely identifying the currently attached carrier session.
+    pub(super) session_token: u64,
+    /// True only once `ServerFrame::Hello` has been enqueued for the currently attached session.
+    pub(super) hello_completed: bool,
+    pub(super) observing: bool,
+    pub(super) owner: bool,
+    /// None while attached; otherwise the start of the current carrier's grace window.
+    pub(super) grace_since: Option<tokio::time::Instant>,
+    pub(super) connections: HashMap<u64, LeaseConnection>,
+    /// Subscriptions this lease enabled, by subscription id.
+    pub(super) subscriptions: HashMap<u64, LeaseSubscription>,
+    /// Pending background `auto_connect` operations (keyed by monotonic id) so they never
+    /// head-of-line block the client session and are cancelled cleanly on `cancel` or teardown.
+    pub(super) auto_connects: HashMap<u64, InFlightOperation>,
+}
+
+impl Lease {
+    pub(super) fn connected(&self) -> bool {
+        self.grace_since.is_none()
+    }
+
+    pub(super) fn public_label(&self) -> String {
+        format!("lease-{}", self.lease_id)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LeaseConnection {
+    /// A foreground change gets first claim on the end of the link or its old database.
+    pub(super) change: Arc<tokio::sync::Mutex<()>>,
+    pub(super) gatt:
+        tokio::sync::watch::Sender<Option<(GattSessionId, bleng::lanes::GattSessionValidity)>>,
+}
+
+pub(super) struct LeaseSubscription {
+    pub(super) target: Attribute,
+    pub(super) delivery: Arc<NotificationDelivery>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Attribute {
+    pub(super) connection: u64,
+    pub(super) session: u64,
+    pub(super) characteristic: u64,
+}
+
+/// Native resources to release after a lease is gone: cancel pending background auto-connects,
+/// disable its subscriptions first (they need the link), then disconnect its connections.
+#[derive(Default)]
+pub(super) struct Teardown {
+    pub(super) connections: Vec<u64>,
+    pub(super) subscriptions: Vec<(u64, u64, u64)>,
+    pub(super) auto_connects: Vec<InFlightOperation>,
+}
+
 pub(super) enum AutoConnectRegisterError {
     LeaseGone,
     LimitReached,
+    GlobalLimitReached,
+}
+
+impl DaemonState {
+    /// Removes one lease under `self` lock, signals its carrier to close, checks whether it
+    /// owned the active scan, and extracts its native teardown inventory.
+    pub(super) fn remove_lease_locked(
+        &mut self,
+        id: &str,
+    ) -> Option<(Option<ScanSessionId>, Teardown, bool)> {
+        let lease = self.leases.remove(id)?;
+        let expired = !lease.connected();
+        lease.close.signal();
+        let owned_session = self
+            .scan
+            .as_ref()
+            .filter(|active| active.owner_lease_id == lease.lease_id)
+            .map(|active| active.session);
+        let teardown = Teardown::from(lease);
+        Some((owned_session, teardown, expired))
+    }
+
+    pub(super) fn total_auto_connects(&self) -> usize {
+        self.leases
+            .values()
+            .map(|lease| lease.auto_connects.len())
+            .sum()
+    }
 }
 
 impl From<Lease> for Teardown {
@@ -67,7 +170,7 @@ impl Daemon {
     }
 
     // Only this lease's session can add attempts. Check before touching the backend;
-    // concurrent completions can only free capacity, and registration rechecks identity.
+    // registration rechecks both per-lease and daemon-wide limits atomically under lock.
     pub(super) fn check_auto_connect_capacity(
         &self,
         owner: &str,
@@ -84,6 +187,9 @@ impl Daemon {
         if lease.auto_connects.len() >= MAX_AUTO_CONNECTS_PER_LEASE {
             return Err(AutoConnectRegisterError::LimitReached);
         }
+        if state.total_auto_connects() >= MAX_TOTAL_AUTO_CONNECTS {
+            return Err(AutoConnectRegisterError::GlobalLimitReached);
+        }
         Ok(())
     }
 
@@ -92,16 +198,31 @@ impl Daemon {
         owner: &str,
         lease_id: u64,
         operation: InFlightOperation,
-    ) -> Option<u64> {
+    ) -> Result<u64, AutoConnectRegisterError> {
         let mut state = self.lock_state();
+        let total = state.total_auto_connects();
+        let Some(lease_count) = state
+            .leases
+            .get(owner)
+            .filter(|lease| lease.lease_id == lease_id)
+            .map(|lease| lease.auto_connects.len())
+        else {
+            return Err(AutoConnectRegisterError::LeaseGone);
+        };
+        if lease_count >= MAX_AUTO_CONNECTS_PER_LEASE {
+            return Err(AutoConnectRegisterError::LimitReached);
+        }
+        if total >= MAX_TOTAL_AUTO_CONNECTS {
+            return Err(AutoConnectRegisterError::GlobalLimitReached);
+        }
         state.next_auto_connect_id += 1;
         let id = state.next_auto_connect_id;
         let lease = state
             .leases
             .get_mut(owner)
-            .filter(|lease| lease.lease_id == lease_id)?;
+            .expect("lease verified present under state lock");
         lease.auto_connects.insert(id, operation);
-        Some(id)
+        Ok(id)
     }
 
     pub(super) fn latest_auto_connect(
@@ -282,25 +403,56 @@ impl Daemon {
         let daemon = Arc::clone(self);
         self.spawn_tracked(async move {
             for cancel in teardown.auto_connects {
-                let _ = cancel.cancel().await;
+                if let Err(error) = cancel.cancel().await {
+                    daemon.log(
+                        "teardown.auto_connect_cancel_error",
+                        &format!("error={error}"),
+                    );
+                }
             }
             for (subscription, connection, session) in teardown.subscriptions {
-                if let Ok(op) = daemon.bleng.begin_disable_notifications(
+                match daemon.bleng.begin_disable_notifications(
                     ConnectionId { value: connection },
                     GattSessionId { value: session },
                     SubscriptionId {
                         value: subscription,
                     },
                 ) {
-                    let _ = op.wait(OPERATION_TIMEOUT_MS).await;
+                    Ok(op) => {
+                        if let Err(error) = op.wait(OPERATION_TIMEOUT_MS).await {
+                            daemon.log(
+                                "teardown.unsubscribe_error",
+                                &format!("subscription={subscription} error={error}"),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        daemon.log(
+                            "teardown.unsubscribe_error",
+                            &format!("subscription={subscription} error={error}"),
+                        );
+                    }
                 }
             }
             for connection in teardown.connections {
-                if let Ok(op) = daemon
+                match daemon
                     .bleng
                     .begin_disconnect(ConnectionId { value: connection })
                 {
-                    let _ = op.wait(OPERATION_TIMEOUT_MS).await;
+                    Ok(op) => {
+                        if let Err(error) = op.wait(OPERATION_TIMEOUT_MS).await {
+                            daemon.log(
+                                "teardown.disconnect_error",
+                                &format!("connection={connection} error={error}"),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        daemon.log(
+                            "teardown.disconnect_error",
+                            &format!("connection={connection} error={error}"),
+                        );
+                    }
                 }
             }
         });
@@ -320,15 +472,7 @@ impl Daemon {
             if !owned_by_session {
                 return None;
             }
-            let lease = state.leases.remove(id)?;
-            let owned_session = state
-                .scan
-                .as_ref()
-                .filter(|active| active.owner_lease_id == lease.lease_id)
-                .map(|active| active.session);
-            let expired = !lease.connected();
-            let teardown = Teardown::from(lease);
-            (owned_session, teardown, expired)
+            state.remove_lease_locked(id)?
         };
         if expired {
             self.log(
@@ -345,6 +489,62 @@ impl Daemon {
         }
         self.spawn_teardown(teardown);
         session
+    }
+
+    /// Removes overflowed leases fail-closed: their connection is signalled to
+    /// end and, if a removed lease owned the scan, that session is returned so the
+    /// caller stops it on the native host before `ScanDone` is published.
+    pub(super) fn evict(self: &Arc<Self>, ids: Vec<(String, u64)>) -> Vec<ScanSessionId> {
+        let mut sessions = Vec::new();
+        let mut teardowns = Vec::new();
+        {
+            let mut state = self.lock_state();
+            for (id, lease_id) in ids {
+                let matches_lease = state
+                    .leases
+                    .get(&id)
+                    .is_some_and(|lease| lease.lease_id == lease_id);
+                if !matches_lease {
+                    continue;
+                }
+                if let Some((owned_session, teardown, _)) = state.remove_lease_locked(&id) {
+                    if let Some(session) = owned_session {
+                        sessions.push(session);
+                    }
+                    teardowns.push(teardown);
+                }
+            }
+        }
+        for teardown in teardowns {
+            self.spawn_teardown(teardown);
+        }
+        sessions
+    }
+
+    pub(super) async fn handle_overflow(self: &Arc<Self>, overflowed: Vec<(String, u64)>) {
+        let _ = self.handle_overflow_for_scan(overflowed, None).await;
+    }
+
+    /// Processes overflowed leases. When called from `run_scan` for `current_scan`, returns `true`
+    /// if the scan's own owner was evicted instead of awaiting `stop_scan_and_wait(current_scan)`
+    /// (which would wait on `run_scan` itself).
+    pub(super) async fn handle_overflow_for_scan(
+        self: &Arc<Self>,
+        overflowed: Vec<(String, u64)>,
+        current_scan: Option<ScanSessionId>,
+    ) -> bool {
+        if overflowed.is_empty() || self.is_shutting_down() {
+            return false;
+        }
+        let mut stop_current = false;
+        for session in self.evict(overflowed) {
+            if current_scan == Some(session) {
+                stop_current = true;
+            } else {
+                self.stop_scan_and_wait(session).await;
+            }
+        }
+        stop_current
     }
 
     pub(super) fn begin_grace(self: &Arc<Self>, id: &str, lease_id: u64, session_token: u64) {

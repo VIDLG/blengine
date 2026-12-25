@@ -99,3 +99,40 @@ export function gattPropertyFlags(entry: { properties: GattPropertiesLike }): st
 export function gattCharacteristicText(entry: GattAddressableLike): string {
   return `${entry.uuid} [${gattPropertyFlags(entry)}]`
 }
+
+const SHORT_UUID_16_HEX = /^[0-9a-f]{4}$/
+const SHORT_UUID_32_HEX = /^[0-9a-f]{8}$/
+
+/**
+ * Normalizes a descriptor target string, expanding 16-bit and 32-bit Bluetooth SIG short UUIDs
+ * (e.g. `2902`, `00002902`) to their canonical 128-bit lowercase form.
+ */
+export function normalizeDescriptorTarget(raw: string, fallback: string): string {
+  const target = (raw.trim() || fallback).toLowerCase()
+  if (SHORT_UUID_16_HEX.test(target)) {
+    return `0000${target}-0000-1000-8000-00805f9b34fb`
+  }
+  if (SHORT_UUID_32_HEX.test(target)) {
+    return `${target}-0000-1000-8000-00805f9b34fb`
+  }
+  return target
+}
+
+/** Matches a discovered descriptor UUID against a user/plan descriptor target string. */
+export function matchesDescriptorUuid(
+  candidateUuid: string,
+  rawTarget: string,
+  fallback: string,
+): boolean {
+  const target = normalizeDescriptorTarget(rawTarget, fallback)
+  if (target === '') return false
+  const candidate = normalizeDescriptorTarget(candidateUuid, '')
+  return candidate === target
+}
+
+/** Returns true when `rawTarget` addresses the Bluetooth SIG CCCD (`0x2902`). */
+export function isCccdDescriptorTarget(rawTarget: string, cccdUuid: string): boolean {
+  const canonicalCccd = normalizeDescriptorTarget(cccdUuid, '')
+  if (canonicalCccd === '') return false
+  return normalizeDescriptorTarget(rawTarget, canonicalCccd) === canonicalCccd
+}

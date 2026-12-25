@@ -240,7 +240,7 @@ impl ConnectionReservations {
     pub(in crate::runtime) fn is_foreign_disconnect(&self, event: &BleEvent) -> bool {
         // Both variants end observation lanes. Only the link lifecycle commands
         // can report a correlated end; an uncorrelated loss remains passive.
-        if let BleEvent::ConnectionStateChanged {
+        let BleEvent::ConnectionStateChanged {
             command_id: Some(command_id),
             connection_id,
             result:
@@ -249,11 +249,15 @@ impl ConnectionReservations {
                     state: ConnectionState::Disconnected,
                 },
         } = event
-            && let Some(connection) = self.reserved_for_conn(*connection_id)
-        {
-            return connection.is_foreign_disconnect(*command_id);
+        else {
+            return false;
+        };
+        match self.reserved_for_conn(*connection_id) {
+            Some(connection) => connection.is_foreign_disconnect(*command_id),
+            // Mirror `is_foreign_connected`: any command-correlated disconnect/error on an
+            // unreserved `connection_id` (including pre-admission) is foreign.
+            None => true,
         }
-        false
     }
 
     /// Gates live callbacks before publication; this is not an ownership query.
@@ -377,11 +381,22 @@ impl ConnectionReservations {
         }
     }
 
+    pub(super) fn defer_start_action_if_deferred_for_conn(
+        &mut self,
+        connection_id: ConnectionId,
+        action: super::publication::DeferredStartAction,
+    ) -> Result<(), super::publication::DeferredStartAction> {
+        match self.reserved_for_conn_mut(connection_id) {
+            Some(connection) => connection.defer_start_action_if_deferred(action),
+            None => Err(action),
+        }
+    }
+
     pub(super) fn take_cancellation_public_events_for_conn(
         &mut self,
         connection_id: ConnectionId,
         command_id: CommandId,
-    ) -> Vec<BleEvent> {
+    ) -> (Vec<BleEvent>, Vec<super::publication::DeferredStartAction>) {
         self.reserved_for_conn_mut(connection_id)
             .map(|connection| connection.take_cancellation_public_events(command_id))
             .unwrap_or_default()
@@ -398,32 +413,105 @@ impl ConnectionReservations {
             ) -> Option<WaiterOutcome>;
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime) struct FailedDisconnect {
+    pub(in crate::runtime) connection_id: ConnectionId,
+    pub(in crate::runtime) connect_command_id: CommandId,
+    pub(in crate::runtime) disconnect_command_id: CommandId,
+}
+
+pub(in crate::runtime) struct ConnectionRetirement {
+    pub(in crate::runtime) retired_commands: Vec<CommandId>,
+    pub(in crate::runtime) retired_connections: Vec<(ConnectionId, Vec<CommandId>)>,
+    pub(in crate::runtime) failed_disconnects: Vec<FailedDisconnect>,
+}
+
+impl ConnectionReservations {
+    pub(super) fn connect_command_for_conn(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Option<CommandId> {
+        self.reserved_for_conn(connection_id)
+            .map(ConnectionReservation::connect_command_id)
+    }
+
+    pub(super) fn on_failed_connect_terminal(&mut self, command_id: CommandId) {
+        if let Some(connection) = self.reserved_for_cmd_mut(command_id)
+            && connection.has_failed_connect_terminal(command_id)
+        {
+            connection.record_failed_connect_terminal();
+        }
+    }
+
+    pub(super) fn is_connect_command(
+        &self,
+        connection_id: ConnectionId,
+        command_id: CommandId,
+    ) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(|connection| connection.owns_root_command(command_id))
+    }
+
+    pub(super) fn is_failed_connect_terminal(
+        &self,
+        connection_id: ConnectionId,
+        command_id: CommandId,
+    ) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(|connection| connection.has_failed_connect_terminal(command_id))
+    }
+
+    pub(super) fn is_connection_ended(&self, connection_id: ConnectionId) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(ConnectionReservation::is_ended)
+    }
+
+    pub(super) fn is_connection_publication_deferred(&self, connection_id: ConnectionId) -> bool {
+        self.reserved_for_conn(connection_id)
+            .is_some_and(ConnectionReservation::is_publication_deferred)
+    }
 
     /// Call only after settling affected waiters, including after late callbacks.
     /// Releases completed child operations and connection roots, returning every
-    /// command route that can now be removed from the coordinator.
+    /// command route that can now be removed from the coordinator alongside any
+    /// whole retired connections whose still-pending child waiters/lanes must end.
     pub(in crate::runtime) fn retire_completed_with_failed_disconnects(
         &mut self,
-    ) -> (Vec<CommandId>, Vec<(ConnectionId, CommandId)>) {
-        let mut retired = Vec::new();
+    ) -> ConnectionRetirement {
+        let mut retired_commands = Vec::new();
+        let mut retired_connections = Vec::new();
         let mut failed_disconnects = Vec::new();
         self.by_peripheral.retain(|_, connection| {
             let (ops, failed_disconnect) = connection.retire_completed_operations();
-            retired.extend(ops);
+            retired_commands.extend(ops);
             if connection.is_retirable() {
                 connection.confirm_retired();
-                retired.extend(connection.command_ids());
+                let connection_commands: Vec<CommandId> = connection.command_ids().collect();
+                retired_commands.extend(connection_commands.iter().copied());
+                retired_connections.push((connection.connection_id(), connection_commands));
                 false
             } else {
                 if let Some(command_id) = failed_disconnect {
-                    failed_disconnects.push((connection.connection_id(), command_id));
+                    failed_disconnects.push(FailedDisconnect {
+                        connection_id: connection.connection_id(),
+                        connect_command_id: connection.connect_command_id(),
+                        disconnect_command_id: command_id,
+                    });
                 }
                 true
             }
         });
-        (retired, failed_disconnects)
+        ConnectionRetirement {
+            retired_commands,
+            retired_connections,
+            failed_disconnects,
+        }
     }
+}
 
+impl ConnectionReservations {
     // Private lookup; entry variants also retain the peripheral key.
 
     /// Admission must have validated this peripheral before installing a child command.

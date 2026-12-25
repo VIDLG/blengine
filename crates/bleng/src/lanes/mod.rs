@@ -443,11 +443,33 @@ impl ObservationRouter {
 
     pub(crate) fn clear_operator_disconnect(
         &self,
+        connect: CommandId,
         connection: ConnectionId,
         failed_command: Option<CommandId>,
     ) {
+        Self::lock_unpoisoned(&self.connections).for_each_live(|lane| {
+            lane.clear_operator_disconnect(connect, connection, failed_command)
+        });
+    }
+
+    pub(crate) fn mark_connect_failed(&self, connect: CommandId) {
         Self::lock_unpoisoned(&self.connections)
-            .for_each_live(|lane| lane.clear_operator_disconnect(connection, failed_command));
+            .for_each_live(|lane| lane.mark_connect_failed(connect));
+    }
+
+    /// Ends any observation lanes still attached to a retiring connection when connect fails
+    /// after `Connected` without a separate `ConnectionStateChanged(Disconnected)` event.
+    pub(crate) fn retire_connection_lanes(&self, connection_id: ConnectionId) {
+        let end = BleEvent::ConnectionStateChanged {
+            command_id: None,
+            connection_id,
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Disconnected,
+            },
+        };
+        Self::fan_out(&self.connections, &end);
+        Self::fan_out(&self.bonds, &end);
+        Self::lock_unpoisoned(&self.notifications).publish(&end, self.notifications.is_poisoned());
     }
 
     pub(crate) fn submit_bond(

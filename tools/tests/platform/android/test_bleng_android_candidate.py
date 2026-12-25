@@ -29,7 +29,7 @@ class AndroidCandidateTests(unittest.TestCase):
     )
 
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.apk = self.root / "candidate.apk"
         self.apk.write_bytes(b"synthetic APK bytes; aapt2 is mocked")
         self.digest = hashlib.sha256(self.apk.read_bytes()).hexdigest()
@@ -503,7 +503,7 @@ class AndroidCandidateTests(unittest.TestCase):
                         self.phone,
                         self.apk,
                     )
-                    self.root = Path(directory)
+                    self.root = Path(directory).resolve()
                     self.apk = self.root / "candidate.apk"
                     self.apk.write_bytes(original_apk.read_bytes())
                     self.phone = AndroidRadioController(

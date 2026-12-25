@@ -503,3 +503,98 @@ class ReleaseSmokeTests(unittest.TestCase):
             release_smoke.smoke(self.root)
         self.run_pnpm.assert_called_once()
         self.assertFalse(self.run_pnpm.call_args.kwargs["cwd"].exists())
+
+    def test_verify_apple_zip_rejects_symlinks_stray_files_and_bad_headers(
+        self,
+    ) -> None:
+        self.pack_apple()
+        release = dist.build_release(self.root)
+        native = release / "BlengFfiNative-1.2.3.xcframework.zip"
+        original = native.read_bytes()
+        with zipfile.ZipFile(native) as archive:
+            files = {name: archive.read(name) for name in archive.namelist()}
+
+        # 1. Stray un-namespaced Headers/module.modulemap fails closed.
+        with zipfile.ZipFile(native, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+            archive.writestr(
+                "BlengFfiNative.xcframework/ios-arm64/Headers/module.modulemap",
+                "module collide {}\n",
+            )
+        self.rehash(native)
+        with self.assertRaisesRegex(dist.PackageError, "XCFramework ZIP file mismatch"):
+            dist.verify_release(self.root)
+
+        # 2. Symlink member in XCFramework ZIP fails closed.
+        with zipfile.ZipFile(native, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+            link = zipfile.ZipInfo("BlengFfiNative.xcframework/ios-arm64/link")
+            link.external_attr = 0o120777 << 16
+            archive.writestr(link, "/etc/passwd")
+        self.rehash(native)
+        with self.assertRaisesRegex(dist.PackageError, "symlink in XCFramework ZIP"):
+            dist.verify_release(self.root)
+
+        # 3. Missing HeadersPath in Info.plist fails closed.
+        bad_info = plistlib.loads(files["BlengFfiNative.xcframework/Info.plist"])
+        del bad_info["AvailableLibraries"][0]["HeadersPath"]
+        with zipfile.ZipFile(native, "w") as archive:
+            for name, data in files.items():
+                payload = (
+                    plistlib.dumps(bad_info)
+                    if name == "BlengFfiNative.xcframework/Info.plist"
+                    else data
+                )
+                archive.writestr(name, payload)
+        self.rehash(native)
+        with self.assertRaisesRegex(dist.PackageError, "invalid HeadersPath"):
+            dist.verify_release(self.root)
+        native.write_bytes(original)
+        self.rehash(native)
+
+    def test_verify_release_audits_exported_maven_and_npm_tarball_interiors(
+        self,
+    ) -> None:
+        self.pack_flutter()
+        self.export()
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        aar = write_release_android(repo, "1.2.3")
+        self.enterContext(patch.object(android_aar, "BLENG_VERSION", "1.2.3"))
+        self.enterContext(
+            patch.object(android_aar, "ARTIFACT_PATH", aar.relative_to(repo))
+        )
+        dist.package_maven([repo], self.root)
+        release = dist.build_release(self.root, complete=True)
+
+        # Tamper Android Maven tarball interior with a corrupted .module and rehash release.json + SHA256SUMS.
+        maven_asset = release / "bleng-android-maven-1.2.3.tar.gz"
+        bad_repo = Path(self.enterContext(tempfile.TemporaryDirectory())) / "repo"
+        bad_aar = write_release_android(bad_repo, "1.2.3")
+        bad_aar.with_suffix(".module").write_text("{}", encoding="utf-8")
+        dist._deterministic_tarball(bad_repo, maven_asset)
+        self.rehash(maven_asset)
+        with self.assertRaisesRegex(dist.PackageError, "Android release payload"):
+            dist.verify_release(self.root, complete=True)
+
+        # Non-canonical alias (`repo/./dev/...`) shadowing a tampered AAR must fail closed.
+        with tarfile.open(maven_asset, "w:gz") as archive:
+            import io as _io
+
+            for name, payload in (
+                (
+                    "repo/dev/blengine/bleng/1.2.3/bleng-1.2.3.aar",
+                    b"tampered",
+                ),
+                (
+                    "repo/./dev/blengine/bleng/1.2.3/bleng-1.2.3.aar",
+                    aar.read_bytes(),
+                ),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                archive.addfile(info, _io.BytesIO(payload))
+        self.rehash(maven_asset)
+        with self.assertRaisesRegex(dist.PackageError, "invalid Maven tarball path"):
+            dist.verify_release(self.root, complete=True)

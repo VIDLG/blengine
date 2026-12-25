@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 export interface HarnessNode {
   text?: () => string
@@ -21,19 +21,24 @@ export function trackPendingCentralClose(closing: Promise<void>): void {
   })
 }
 
-async function awaitPendingCentralCloses(timeoutMs: number): Promise<void> {
-  if (pendingCentralCloses.size === 0) return
+async function awaitPendingCentralCloses(timeoutMs: number): Promise<boolean> {
+  if (pendingCentralCloses.size === 0) return true
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
   try {
     await Promise.race([
       Promise.allSettled(Array.from(pendingCentralCloses)),
       new Promise<void>(resolve => {
-        timer = setTimeout(resolve, timeoutMs)
+        timer = setTimeout(() => {
+          timedOut = true
+          resolve()
+        }, timeoutMs)
       }),
     ])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+  return !timedOut
 }
 
 export function registerHarnessNode(id: string, node: HarnessNode): void {
@@ -70,32 +75,37 @@ export function notifyHarnessEpochMounted(epoch: number): void {
 }
 
 export async function resetHarnessSurface(timeoutMs = 5_000): Promise<boolean> {
-  if (!resetHandler) return false
+  if (!resetHandler) return awaitPendingCentralCloses(timeoutMs)
   const targetEpoch = currentEpoch + 1
-  const committed = new Promise<void>(resolve => {
-    const timer = setTimeout(resolve, timeoutMs)
-    epochWaiters.push({
+  const committed = new Promise<boolean>(resolve => {
+    const waiter = {
       target: targetEpoch,
       resolve: () => {
         clearTimeout(timer)
-        resolve()
+        resolve(true)
       },
-    })
+    }
+    const timer = setTimeout(() => {
+      epochWaiters = epochWaiters.filter(entry => entry !== waiter)
+      resolve(false)
+    }, timeoutMs)
+    epochWaiters.push(waiter)
   })
   resetHandler()
-  await committed
-  await awaitPendingCentralCloses(timeoutMs)
-  return true
+  const remounted = await committed
+  const closesDrained = await awaitPendingCentralCloses(timeoutMs)
+  return remounted && closesDrained
 }
 
 /**
- * Registers a live map of testID -> HarnessNode for the current commit and
+ * Registers a live map of testID -> HarnessNode synchronously on commit (`useLayoutEffect`)
+ * so an immediate `setText` -> `tap` sequence never invokes a stale render closure, and
  * removes keys that become undefined or when the owning component unmounts.
  */
 export function useHarnessNodes(entries: Record<string, HarnessNode | undefined>): void {
   const ownedRef = useRef<Map<string, HarnessNode>>(new Map())
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const owned = ownedRef.current
     for (const [id, prev] of Array.from(owned.entries())) {
       if (entries[id] === undefined) {

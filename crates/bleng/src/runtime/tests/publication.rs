@@ -1640,3 +1640,2187 @@ fn publication_order_scan_has_a_64_event_bound_including_passive_stop() {
     drop(actor);
     assert_eq!(result.try_recv(), Ok(Err(WaiterError::TransportFault)));
 }
+
+#[test]
+fn flooding_subscription_overflows_itself_without_killing_healthy_sibling_during_cancellation() {
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    drain(&mut rx);
+
+    let sub_a = bleng_core::SubscriptionId { value: 21 };
+    let sub_b = bleng_core::SubscriptionId { value: 22 };
+    let char_a = bleng_core::GattCharacteristicId { value: 40 };
+    let char_b = bleng_core::GattCharacteristicId { value: 41 };
+
+    let (read_cmd, _read_rx) = reserve_read(&mut actor, 42);
+    let _receipt = cancel(&mut actor, read_cmd);
+
+    // Sub A fills all 48 high-rate data slots in the connection deferral buffer.
+    for index in 0..48_u8 {
+        let decision = actor
+            .reservations
+            .decide_publication(&BleEvent::NotificationReceived {
+                connection_id: 10.into(),
+                gatt_session_id: 20.into(),
+                subscription_id: sub_a,
+                characteristic_id: char_a,
+                value: vec![index],
+            })
+            .expect("defer sub A");
+        assert_eq!(
+            decision,
+            crate::runtime::reservations::PublicationDecision::Defer
+        );
+    }
+
+    // Sub B emits its first notification: Sub A must be selected as the overflow victim and
+    // evicted, while Sub B's notification is admitted and survives cancellation resolution.
+    let sub_b_event = BleEvent::NotificationReceived {
+        connection_id: 10.into(),
+        gatt_session_id: 20.into(),
+        subscription_id: sub_b,
+        characteristic_id: char_b,
+        value: vec![0xBB],
+    };
+    let decision = actor
+        .reservations
+        .decide_publication(&sub_b_event)
+        .expect("evict flooder sub A");
+    assert_eq!(
+        decision,
+        crate::runtime::reservations::PublicationDecision::OverflowNotification {
+            connection_id: 10.into(),
+            gatt_session_id: 20.into(),
+            subscription_id: sub_a,
+            characteristic_id: char_a,
+        }
+    );
+
+    // Subsequent Sub A bursts are suppressed immediately without consuming buffer slots.
+    for index in 0..64_u8 {
+        let decision = actor
+            .reservations
+            .decide_publication(&BleEvent::NotificationReceived {
+                connection_id: 10.into(),
+                gatt_session_id: 20.into(),
+                subscription_id: sub_a,
+                characteristic_id: char_a,
+                value: vec![index],
+            })
+            .expect("suppress already-overflowed sub A");
+        assert_eq!(
+            decision,
+            crate::runtime::reservations::PublicationDecision::Suppress
+        );
+    }
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+    // Resolve the cancellation: only healthy Sub B's notification is released.
+    let (released, _) = actor
+        .reservations
+        .resolve_cancellation_and_release_public_events(
+            read_cmd,
+            Ok(CancelOutcome::NotCancellable),
+        );
+    assert_eq!(released, vec![sub_b_event]);
+}
+
+#[test]
+fn notification_order_rejected_enable_after_self_overflow_still_faults_fail_closed() {
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (id, mut result) = reserve_notification_transition(&mut actor, false);
+    drain(&mut rx);
+
+    // 49 same-route notifications overflow and evict the enable dispatch buffer's own
+    // buffered events, yet rejected dispatch must still fault the runtime fail-closed.
+    for index in 0..49_u8 {
+        actor.handle_ingress_event(BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: 50.into(),
+            characteristic_id: 40.into(),
+            value: vec![index],
+        });
+    }
+    let error = bleng_core::CommandDispatchError::InvalidState {
+        detail: "rejected enable".into(),
+    };
+    resolve_notification_dispatch(&mut actor, id, Err(error.clone()));
+    assert_eq!(
+        lifecycle.phase(),
+        RuntimePhase::Faulted,
+        "self-overflowed enable notifications must not mask DispatchEvidenceConflict"
+    );
+    assert_eq!(
+        result.try_recv(),
+        Ok(Err(WaiterError::DispatchRejected(error)))
+    );
+}
+
+#[test]
+fn dead_post_disable_notifications_are_purged_before_evicting_sibling_or_failing_disabled_lane() {
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    drain(&mut rx);
+
+    let sub_a = bleng_core::SubscriptionId { value: 31 };
+    let sub_b = bleng_core::SubscriptionId { value: 32 };
+    let char_a = bleng_core::GattCharacteristicId { value: 40 };
+    let char_b = bleng_core::GattCharacteristicId { value: 41 };
+
+    let (read_cmd, _read_rx) = reserve_read(&mut actor, 42);
+    let _receipt = cancel(&mut actor, read_cmd);
+
+    // Sub A receives a clean Disabled terminal followed by 25 late post-disable notifications.
+    let disabled_a = BleEvent::NotificationStateChanged {
+        command_id: 99.into(),
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: sub_a,
+        characteristic_id: char_a,
+        state: bleng_core::NotificationState::Disabled,
+    };
+    assert_eq!(
+        actor.reservations.decide_publication(&disabled_a).unwrap(),
+        crate::runtime::reservations::PublicationDecision::Defer
+    );
+    for index in 0..25_u8 {
+        assert_eq!(
+            actor
+                .reservations
+                .decide_publication(&BleEvent::NotificationReceived {
+                    connection_id: 10.into(),
+                    gatt_session_id: 30.into(),
+                    subscription_id: sub_a,
+                    characteristic_id: char_a,
+                    value: vec![index],
+                })
+                .unwrap(),
+            crate::runtime::reservations::PublicationDecision::Defer
+        );
+    }
+
+    // Sub B emits 24 healthy notifications (total 49 > 48 data cap): dead post-disable
+    // notifications for Sub A must be purged silently without reporting OverflowNotification.
+    let mut expected_b = Vec::new();
+    for index in 0..24_u8 {
+        let ev = BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: sub_b,
+            characteristic_id: char_b,
+            value: vec![0xB0 + index],
+        };
+        assert_eq!(
+            actor.reservations.decide_publication(&ev).unwrap(),
+            crate::runtime::reservations::PublicationDecision::Defer,
+            "Sub B event {index} must be admitted after purging Sub A's dead post-disable traffic"
+        );
+        expected_b.push(ev);
+    }
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+    let (released, _) = actor
+        .reservations
+        .resolve_cancellation_and_release_public_events(
+            read_cmd,
+            Ok(CancelOutcome::NotCancellable),
+        );
+    assert_eq!(released.first(), Some(&disabled_a));
+    assert_eq!(&released[1..], expected_b.as_slice());
+}
+
+#[test]
+fn overlapping_cancellations_keep_overflowed_subscription_suppressed_and_control_events_purge_dead_traffic()
+ {
+    // Part 1: Resolving one cancellation while a second remains pending must not wipe
+    // `overflowed_subscriptions`, so an already-overflowed flooder stays suppressed.
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    drain(&mut rx);
+
+    let sub_a = bleng_core::SubscriptionId { value: 61 };
+    let sub_b = bleng_core::SubscriptionId { value: 62 };
+    let char_a = bleng_core::GattCharacteristicId { value: 40 };
+    let char_b = bleng_core::GattCharacteristicId { value: 41 };
+
+    let (read_1, _rx_1) = reserve_read(&mut actor, 42);
+    let (read_2, _rx_2) = reserve_read(&mut actor, 43);
+    let _c1 = cancel(&mut actor, read_1);
+    let _c2 = cancel(&mut actor, read_2);
+
+    assert_eq!(
+        actor
+            .reservations
+            .decide_publication(&read(read_1, 42))
+            .unwrap(),
+        crate::runtime::reservations::PublicationDecision::Defer
+    );
+    for index in 0..48_u8 {
+        assert_eq!(
+            actor
+                .reservations
+                .decide_publication(&BleEvent::NotificationReceived {
+                    connection_id: 10.into(),
+                    gatt_session_id: 30.into(),
+                    subscription_id: sub_a,
+                    characteristic_id: char_a,
+                    value: vec![index],
+                })
+                .unwrap(),
+            crate::runtime::reservations::PublicationDecision::Defer
+        );
+    }
+    assert_eq!(
+        actor
+            .reservations
+            .decide_publication(&BleEvent::NotificationReceived {
+                connection_id: 10.into(),
+                gatt_session_id: 30.into(),
+                subscription_id: sub_a,
+                characteristic_id: char_a,
+                value: vec![48],
+            })
+            .unwrap(),
+        crate::runtime::reservations::PublicationDecision::OverflowNotification {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: sub_a,
+            characteristic_id: char_a,
+        }
+    );
+    // Resolve read_1 (stripping Read(read_1) and leaving events empty) while read_2 is still pending.
+    assert!(
+        actor
+            .reservations
+            .resolve_cancellation_and_release_public_events(read_1, Ok(CancelOutcome::Requested))
+            .0
+            .is_empty()
+    );
+    // sub_a must remain suppressed so it cannot refill the buffer and evict healthy sub_b.
+    for index in 0..24_u8 {
+        assert_eq!(
+            actor
+                .reservations
+                .decide_publication(&BleEvent::NotificationReceived {
+                    connection_id: 10.into(),
+                    gatt_session_id: 30.into(),
+                    subscription_id: sub_a,
+                    characteristic_id: char_a,
+                    value: vec![index],
+                })
+                .unwrap(),
+            crate::runtime::reservations::PublicationDecision::Suppress
+        );
+    }
+    let mut expected_b = Vec::new();
+    for index in 0..25_u8 {
+        let ev = BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: sub_b,
+            characteristic_id: char_b,
+            value: vec![0xD0 + index],
+        };
+        assert_eq!(
+            actor.reservations.decide_publication(&ev).unwrap(),
+            crate::runtime::reservations::PublicationDecision::Defer
+        );
+        expected_b.push(ev);
+    }
+    let (released, _) = actor
+        .reservations
+        .resolve_cancellation_and_release_public_events(read_2, Ok(CancelOutcome::NotCancellable));
+    assert_eq!(released, expected_b);
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+    // Part 2: Control events hitting MAX_BUFFERED_EVENTS purge dead post-disable notifications
+    // instead of faulting the runtime with BufferOverflow.
+    let (read_3, _rx_3) = reserve_read(&mut actor, 44);
+    let _c3 = cancel(&mut actor, read_3);
+    let disabled_a = BleEvent::NotificationStateChanged {
+        command_id: 101.into(),
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: sub_a,
+        characteristic_id: char_a,
+        state: bleng_core::NotificationState::Disabled,
+    };
+    assert_eq!(
+        actor.reservations.decide_publication(&disabled_a).unwrap(),
+        crate::runtime::reservations::PublicationDecision::Defer
+    );
+    for index in 0..48_u8 {
+        assert_eq!(
+            actor
+                .reservations
+                .decide_publication(&BleEvent::NotificationReceived {
+                    connection_id: 10.into(),
+                    gatt_session_id: 30.into(),
+                    subscription_id: sub_a,
+                    characteristic_id: char_a,
+                    value: vec![index],
+                })
+                .unwrap(),
+            crate::runtime::reservations::PublicationDecision::Defer
+        );
+    }
+    for n in 0..16_u64 {
+        let ctrl = read((200 + n).into(), 44);
+        assert_eq!(
+            actor.reservations.decide_publication(&ctrl).unwrap(),
+            crate::runtime::reservations::PublicationDecision::Defer,
+            "control event {n} must purge dead post-disable notifications rather than BufferOverflow"
+        );
+    }
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+}
+
+#[test]
+fn bond_progress_preserves_bonding_and_error_across_sibling_and_self_cancel_deferral() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    use bleng_core::{BleErrorCategory, BleEventError, BondState};
+
+    use crate::lanes::{BondProgressDelivery, BondProgressEnd, BondProgressStep};
+    use crate::runtime::shared::OperationSubmission;
+    use crate::waiter::WaiterSender;
+
+    fn poll_next(lane: &BondProgressDelivery) -> Poll<BondProgressStep> {
+        let mut fut = std::pin::pin!(lane.next_state());
+        match fut.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(step)) => Poll::Ready(step),
+            Poll::Ready(Err(err)) => panic!("unexpected lane error: {err:?}"),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn attach_bond(
+        actor: &mut BlengActor,
+        connection: ConnectionId,
+    ) -> (CommandId, ResultReceiver, Arc<BondProgressDelivery>) {
+        let (bond_id, result_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: connection,
+            })
+            .unwrap();
+        let (dummy_tx, _dummy_rx) = WaiterSender::new();
+        let submission = OperationSubmission::<()>::new(bond_id, dummy_tx, true);
+        let lane = actor
+            .observations
+            .install_bond_for_test(bond_id, connection, BondState::Bonded);
+        submission.attach_start_target(
+            Arc::downgrade(&lane) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+        );
+        actor
+            .reservations
+            .test_connections()
+            .reserve_create_bond(20.into(), bond_id);
+        let completion = actor.reservations.attach_completion_observer(bond_id);
+        submission.observe_completion(completion);
+        actor.reservations.resolve_dispatch(bond_id, &Ok(()));
+        (bond_id, result_rx, lane)
+    }
+
+    // Case 1: Sibling read cancellation defers BondStateChanged(Bonding) + CommandCompleted(Err).
+    // BondProgressDelivery must wait for deferred publication rather than stamping StartFailed.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (read_id, _read_rx) = reserve_read(&mut actor, 40);
+    let (bond_id, mut bond_rx, lane) = attach_bond(&mut actor, 10.into());
+    let _read_cancel = cancel(&mut actor, read_id);
+
+    let err = BleEventError {
+        category: BleErrorCategory::Gatt,
+        message: "pairing rejected".to_owned(),
+        platform_details: None,
+    };
+    actor.handle_ingress_event(BleEvent::BondStateChanged {
+        command_id: Some(bond_id),
+        connection_id: 10.into(),
+        state: BondState::Bonding,
+    });
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: bond_id,
+        error: Some(err.clone()),
+    });
+    assert_eq!(
+        bond_rx.try_recv(),
+        Ok(Err(WaiterError::Operation(err.clone())))
+    );
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Pending,
+        "bond lane must not stamp StartFailed while sibling cancel defers BondStateChanged/CommandCompleted"
+    );
+
+    actor.handle_cancellation_result(read_id, control(read_id, true));
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Ready(BondProgressStep::State {
+            state: BondState::Bonding,
+            ended: false,
+        })
+    );
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Ready(BondProgressStep::Failed(err.clone()))
+    );
+
+    // Case 2: Self-cancellation resolves AlreadyTerminal: public events publish BEFORE
+    // resolve_cancellation_outcome so Bonding + Failed(err) are delivered in order.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (bond_id, mut bond_rx, lane) = attach_bond(&mut actor, 10.into());
+    let _bond_cancel = cancel(&mut actor, bond_id);
+
+    actor.handle_ingress_event(BleEvent::BondStateChanged {
+        command_id: Some(bond_id),
+        connection_id: 10.into(),
+        state: BondState::Bonding,
+    });
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: bond_id,
+        error: Some(err.clone()),
+    });
+    assert_eq!(poll_next(&lane), Poll::Pending);
+
+    actor.handle_cancellation_result(bond_id, control(bond_id, false));
+    assert_eq!(
+        bond_rx.try_recv(),
+        Ok(Err(WaiterError::Operation(err.clone())))
+    );
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Ready(BondProgressStep::State {
+            state: BondState::Bonding,
+            ended: false,
+        })
+    );
+    assert_eq!(poll_next(&lane), Poll::Ready(BondProgressStep::Failed(err)));
+
+    // Case 3: Accepted self-cancellation (Requested) still ends the bond lane with StartFailed.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (bond_id, mut bond_rx, lane) = attach_bond(&mut actor, 10.into());
+    let _bond_cancel = cancel(&mut actor, bond_id);
+
+    actor.handle_cancellation_result(bond_id, control(bond_id, true));
+    assert_eq!(bond_rx.try_recv(), Ok(Err(WaiterError::Cancelled)));
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Ready(BondProgressStep::End(BondProgressEnd::StartFailed))
+    );
+
+    // Case 4: Accepted self-cancellation with deferred `ConnectionStateChanged(Disconnected)`
+    // publishes `ConnectionLost` BEFORE `resolve_cancellation_outcome` marks `start_failed`.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (bond_id, _bond_rx, lane) = attach_bond(&mut actor, 10.into());
+    actor.handle_ingress_event(BleEvent::BondStateChanged {
+        command_id: Some(bond_id),
+        connection_id: 10.into(),
+        state: BondState::Bonding,
+    });
+    let _bond_cancel = cancel(&mut actor, bond_id);
+    actor.handle_ingress_event(lost(10.into()));
+    actor.handle_cancellation_result(bond_id, control(bond_id, true));
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Ready(BondProgressStep::State {
+            state: BondState::Bonding,
+            ended: false,
+        })
+    );
+    assert_eq!(
+        poll_next(&lane),
+        Poll::Ready(BondProgressStep::End(BondProgressEnd::ConnectionLost))
+    );
+}
+
+#[test]
+fn cancellation_resolution_preserves_buffered_scan_and_bound_notification_values() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    use bleng_core::{
+        AdvertisementObservation, NotificationEndReason, NotificationState, ScanStopReason,
+        ScanStopResult,
+    };
+
+    use crate::lanes::{NotificationDelivery, NotificationEvent, NotificationSource, ScanEvent};
+    use crate::runtime::shared::OperationSubmission;
+    use crate::waiter::WaiterSender;
+
+    // 1. ScanDelivery: buffered advertisement + deferred ScanStopped survive cancel Requested.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    let (scan_cmd, _scan_rx) = actor.register_waiter(CommandRoute::ScanStart).unwrap();
+    let scan_lane = actor.observations.install_scan_for_test(scan_cmd);
+    let (dummy_tx, _dummy_rx) = WaiterSender::new();
+    let scan_sub = OperationSubmission::<()>::new(scan_cmd, dummy_tx, true);
+    scan_sub.attach_start_target(
+        Arc::downgrade(&scan_lane) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+    );
+    actor.reservations.reserve_scan_start(scan_cmd, 7.into());
+    let completion = actor.reservations.attach_completion_observer(scan_cmd);
+    scan_sub.observe_completion(completion);
+    actor.handle_dispatch_result(scan_cmd, Ok(()));
+    actor.handle_ingress_event(BleEvent::ScanStarted {
+        command_id: scan_cmd,
+        scan_id: 7.into(),
+    });
+    let ad = AdvertisementObservation {
+        scan_session_id: 7.into(),
+        peripheral_id: PeripheralId { value: 1 },
+        local_name: Some("Peer".to_owned()),
+        advertised_services: vec![],
+        manufacturer_data: vec![],
+        service_data: vec![],
+        rssi: Some(-50),
+        connectable: Some(true),
+    };
+    actor.handle_ingress_event(BleEvent::AdvertisementObserved {
+        advertisement: ad.clone(),
+    });
+    let _scan_cancel = cancel(&mut actor, scan_cmd);
+    actor.handle_ingress_event(BleEvent::ScanStopped {
+        scan_id: 7.into(),
+        result: ScanStopResult::Ok {
+            reason: ScanStopReason::SystemSuspended,
+        },
+    });
+    actor.handle_cancellation_result(scan_cmd, control(scan_cmd, true));
+
+    let mut scan_fut1 = std::pin::pin!(scan_lane.next_event());
+    assert_eq!(
+        scan_fut1
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(ScanEvent::Advertisement { advertisement: ad }))
+    );
+    let mut scan_fut2 = std::pin::pin!(scan_lane.next_event());
+    assert_eq!(
+        scan_fut2
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(ScanEvent::Stopped {
+            scan_id: 7.into(),
+            result: ScanStopResult::Ok {
+                reason: ScanStopReason::SystemSuspended,
+            },
+        }))
+    );
+
+    // 2. Bound NotificationDelivery: buffered value + deferred GattInvalidated survive cancel Requested.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (enable_id, _enable_rx) = reserve_notification_transition(&mut actor, false);
+    let source = NotificationSource {
+        connection: 10.into(),
+        session: 30.into(),
+        characteristic: 40.into(),
+    };
+    let lane = Arc::new(NotificationDelivery::new(enable_id, source));
+    actor.observations.install_notification_for_test(&lane);
+    let (dummy_tx, _dummy_rx) = WaiterSender::new();
+    let sub = OperationSubmission::<()>::new(enable_id, dummy_tx, true);
+    sub.attach_start_target(
+        Arc::downgrade(&lane) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+    );
+    let completion = actor.reservations.attach_completion_observer(enable_id);
+    sub.observe_completion(completion);
+    resolve_notification_dispatch(&mut actor, enable_id, Ok(()));
+
+    // Bind subscription and deliver one value BEFORE cancel() is requested.
+    actor.handle_ingress_event(BleEvent::NotificationStateChanged {
+        command_id: enable_id,
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        state: NotificationState::Enabled { actual_mode: None },
+    });
+    actor.handle_ingress_event(notification(10.into()));
+    let _cancel = cancel(&mut actor, enable_id);
+    actor.handle_ingress_event(BleEvent::GattInvalidated {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+    });
+    actor.handle_cancellation_result(enable_id, control(enable_id, true));
+
+    let mut fut1 = std::pin::pin!(lane.next_event());
+    assert_eq!(
+        fut1.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(NotificationEvent::Value { value: vec![9] }))
+    );
+    let mut fut2 = std::pin::pin!(lane.next_event());
+    assert_eq!(
+        fut2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(NotificationEvent::Ended(
+            crate::lanes::NotificationEnd {
+                reason: NotificationEndReason::GattInvalidated,
+            }
+        )))
+    );
+}
+
+#[test]
+fn overlapping_sibling_cancellation_defers_start_observer_actions_until_scope_releases() {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    use bleng_core::{BondState, NotificationEndReason, NotificationState};
+
+    use crate::lanes::{
+        BondProgressEnd, BondProgressStep, NotificationDelivery, NotificationEvent,
+        NotificationSource,
+    };
+    use crate::runtime::shared::OperationSubmission;
+    use crate::waiter::WaiterSender;
+
+    // 1. Overlapping sibling read cancel + bound NotificationDelivery self-cancel:
+    //    enable_id's Requested resolution arrives BEFORE read_id's cancel finishes.
+    //    ResolveCancellation must be deferred behind read_id so deferred GattInvalidated
+    //    publishes first and buffered Value + Ended(GattInvalidated) are never overtaken by StartFailed.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (read_id, _read_rx) = reserve_read(&mut actor, 41);
+    let (enable_id, _enable_rx) = reserve_notification_transition(&mut actor, false);
+    let source = NotificationSource {
+        connection: 10.into(),
+        session: 30.into(),
+        characteristic: 40.into(),
+    };
+    let lane = Arc::new(NotificationDelivery::new(enable_id, source));
+    actor.observations.install_notification_for_test(&lane);
+    let (dummy_tx, _dummy_rx) = WaiterSender::new();
+    let sub = OperationSubmission::<()>::new(enable_id, dummy_tx, true);
+    sub.attach_start_target(
+        Arc::downgrade(&lane) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+    );
+    let completion = actor.reservations.attach_completion_observer(enable_id);
+    sub.observe_completion(completion);
+    resolve_notification_dispatch(&mut actor, enable_id, Ok(()));
+
+    // Bind subscription and deliver one value BEFORE sibling read cancel starts, then
+    // defer GattInvalidated behind sibling read cancel while enable_id itself resolves Requested.
+    actor.handle_ingress_event(BleEvent::NotificationStateChanged {
+        command_id: enable_id,
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        state: NotificationState::Enabled { actual_mode: None },
+    });
+    actor.handle_ingress_event(notification(10.into()));
+    let _read_cancel = cancel(&mut actor, read_id);
+    let _enable_cancel = cancel(&mut actor, enable_id);
+    actor.handle_ingress_event(BleEvent::GattInvalidated {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+    });
+
+    // enable_id resolves Requested while read_id still holds the connection's ScopedPublication.
+    // Without DeferredStartAction, ResolveCancellation would stamp StartFailed now and wipe
+    // the buffered value [9] before GattInvalidated publishes.
+    actor.handle_cancellation_result(enable_id, control(enable_id, true));
+
+    // Resolving read_id drains deferred GattInvalidated first, then runs DeferredStartAction.
+    actor.handle_cancellation_result(read_id, control(read_id, false));
+    let mut fut1 = std::pin::pin!(lane.next_event());
+    assert_eq!(
+        fut1.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(NotificationEvent::Value { value: vec![9] }))
+    );
+    let mut fut2 = std::pin::pin!(lane.next_event());
+    assert_eq!(
+        fut2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(NotificationEvent::Ended(
+            crate::lanes::NotificationEnd {
+                reason: NotificationEndReason::GattInvalidated,
+            }
+        )))
+    );
+
+    // 2. Overlapping sibling read cancel + BondProgressDelivery self-cancel:
+    //    bond_id already emitted Bonding, then read_id & bond_id cancel while Disconnected
+    //    is deferred behind read_id. bond_id resolves Requested BEFORE read_id resolves.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (read_id, _read_rx) = reserve_read(&mut actor, 41);
+    let (bond_id, _bond_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor.reservations.reserve_io(
+        20.into(),
+        bond_id,
+        crate::runtime::reservations::IoKind::Bond(BondState::Bonded),
+    );
+    let bond_lane = actor
+        .observations
+        .install_bond_for_test(bond_id, 10.into(), BondState::Bonded);
+    let (dummy_tx, _dummy_rx) = WaiterSender::new();
+    let bond_sub = OperationSubmission::<()>::new(bond_id, dummy_tx, true);
+    bond_sub.attach_start_target(
+        Arc::downgrade(&bond_lane) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+    );
+    let bond_completion = actor.reservations.attach_completion_observer(bond_id);
+    bond_sub.observe_completion(bond_completion);
+    actor.handle_dispatch_result(bond_id, Ok(()));
+
+    actor.handle_ingress_event(BleEvent::BondStateChanged {
+        command_id: Some(bond_id),
+        connection_id: 10.into(),
+        state: BondState::Bonding,
+    });
+    let _read_cancel = cancel(&mut actor, read_id);
+    let _bond_cancel = cancel(&mut actor, bond_id);
+    actor.handle_ingress_event(lost(10.into()));
+
+    actor.handle_cancellation_result(bond_id, control(bond_id, true));
+    // First step is the already-queued Bonding state; the terminal must still be pending until read_id resolves.
+    {
+        let mut step1 = std::pin::pin!(bond_lane.next_state());
+        assert_eq!(
+            step1.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(BondProgressStep::State {
+                state: BondState::Bonding,
+                ended: false,
+            }))
+        );
+        let mut bond_pending = std::pin::pin!(bond_lane.next_state());
+        assert_eq!(
+            bond_pending
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending,
+            "bond ResolveCancellation must remain deferred behind sibling read cancel"
+        );
+    }
+
+    actor.handle_cancellation_result(read_id, control(read_id, false));
+    let mut step2 = std::pin::pin!(bond_lane.next_state());
+    assert_eq!(
+        step2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(BondProgressStep::End(BondProgressEnd::ConnectionLost)))
+    );
+
+    // 3. Sibling-only read cancel + enable_notifications failing with CommandCompleted(Err)
+    //    after Enabled + Value + GattInvalidated were all deferred behind read_id:
+    //    RecordOperationFailure must wait until read_id resolves so Enabled + Value +
+    //    GattInvalidated publish first.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (read_id, _read_rx) = reserve_read(&mut actor, 41);
+    let (enable_id, _enable_rx) = reserve_notification_transition(&mut actor, false);
+    let lane3 = Arc::new(NotificationDelivery::new(enable_id, source));
+    actor.observations.install_notification_for_test(&lane3);
+    let (dummy_tx, _dummy_rx) = WaiterSender::new();
+    let sub3 = OperationSubmission::<()>::new(enable_id, dummy_tx, true);
+    sub3.attach_start_target(
+        Arc::downgrade(&lane3) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+    );
+    let completion3 = actor.reservations.attach_completion_observer(enable_id);
+    sub3.observe_completion(completion3);
+    resolve_notification_dispatch(&mut actor, enable_id, Ok(()));
+
+    let _read_cancel = cancel(&mut actor, read_id);
+    actor.handle_ingress_event(BleEvent::NotificationStateChanged {
+        command_id: enable_id,
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        state: NotificationState::Enabled { actual_mode: None },
+    });
+    actor.handle_ingress_event(notification(10.into()));
+    actor.handle_ingress_event(BleEvent::GattInvalidated {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+    });
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: enable_id,
+        error: Some(bleng_core::BleEventError {
+            category: bleng_core::BleErrorCategory::Gatt,
+            message: "late cccd error".into(),
+            platform_details: None,
+        }),
+    });
+    {
+        let mut pending = std::pin::pin!(lane3.next_event());
+        assert_eq!(
+            pending
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending,
+            "RecordOperationFailure must remain deferred while sibling read cancel holds ScopedPublication"
+        );
+    }
+    actor.handle_cancellation_result(read_id, control(read_id, false));
+    let mut f1 = std::pin::pin!(lane3.next_event());
+    assert_eq!(
+        f1.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(NotificationEvent::Value { value: vec![9] }))
+    );
+    let mut f2 = std::pin::pin!(lane3.next_event());
+    assert_eq!(
+        f2.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Ok(NotificationEvent::Ended(
+            crate::lanes::NotificationEnd {
+                reason: NotificationEndReason::GattInvalidated,
+            }
+        )))
+    );
+
+    // 4. Retried cancellation under an overlapping sibling cancellation must not deadlock:
+    //    cancel attempt #1 on enable_id resolves NotInFlight before completion while read_id
+    //    keeps ScopedPublication deferred; attempt #2 later resolves Requested after Enabled +
+    //    CommandCompleted(Ok) were deferred. No stale requested=false action may poison attempt #2.
+    let (mut actor, _rx, _lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (read_id, _read_rx) = reserve_read(&mut actor, 41);
+    let (enable_id, _enable_rx) = reserve_notification_transition(&mut actor, false);
+    let lane4 = Arc::new(NotificationDelivery::new(enable_id, source));
+    actor.observations.install_notification_for_test(&lane4);
+    let (dummy_tx, _dummy_rx) = WaiterSender::new();
+    let sub4 = OperationSubmission::<()>::new(enable_id, dummy_tx, true);
+    sub4.attach_start_target(
+        Arc::downgrade(&lane4) as std::sync::Weak<dyn crate::runtime::StartFailureTarget>
+    );
+    let completion4 = actor.reservations.attach_completion_observer(enable_id);
+    sub4.observe_completion(completion4);
+    resolve_notification_dispatch(&mut actor, enable_id, Ok(()));
+
+    let _read_cancel = cancel(&mut actor, read_id);
+    let _enable_cancel_1 = cancel(&mut actor, enable_id);
+    // Attempt #1 resolves non-Requested (NotInFlight) BEFORE any completion for enable_id.
+    actor.handle_cancellation_result(enable_id, Ok(CancelOutcome::NotInFlight));
+
+    // Attempt #2 is retried while read_id is still cancelling.
+    let _enable_cancel_2 = cancel(&mut actor, enable_id);
+    actor.handle_ingress_event(BleEvent::NotificationStateChanged {
+        command_id: enable_id,
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        state: NotificationState::Enabled { actual_mode: None },
+    });
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: enable_id,
+        error: None,
+    });
+    // read_id resolves while enable_id attempt #2 is still awaiting cancellation.
+    actor.handle_cancellation_result(read_id, control(read_id, false));
+    // Attempt #2 resolves Requested: NotificationStateChanged(Enabled) is suppressed,
+    // and AcceptCancellation must mark lane4 StartFailed rather than deadlocking!
+    actor.handle_cancellation_result(enable_id, control(enable_id, true));
+
+    let mut f4 = std::pin::pin!(lane4.next_event());
+    assert_eq!(
+        f4.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Err(crate::lanes::NotificationDeliveryError::StartFailed))
+    );
+}
+
+#[test]
+fn rejected_enable_after_post_invalidation_suppression_or_control_purge_still_faults() {
+    // Path A: Register an active sibling subscription (sub=51, char=41) so GattInvalidated sets
+    // `invalidation_gate` and routes all 48 sibling NotificationReceived events into sub=50's
+    // `dispatch_pending_events`, filling `MAX_BUFFERED_DATA_EVENTS` (48). Then sub=50's own
+    // NotificationReceived hits `has_earlier_subscription_terminal` + `record_discarded` and is
+    // suppressed with zero sub=50 events remaining in `events`. Rejected enable MUST still fault.
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    {
+        let (sib_id, mut sib_result) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .test_connections()
+            .reserve_notification_enable(
+                20.into(),
+                sib_id,
+                51.into(),
+                30.into(),
+                41.into(),
+                bleng_core::NotificationModeRequest::PlatformDefault,
+            );
+        actor.handle_ingress_event(BleEvent::NotificationStateChanged {
+            command_id: sib_id,
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: 51.into(),
+            characteristic_id: 41.into(),
+            state: bleng_core::NotificationState::Enabled {
+                actual_mode: Some(bleng_core::NotificationMode::Notification),
+            },
+        });
+        actor.handle_ingress_event(terminal(sib_id));
+        resolve_notification_dispatch(&mut actor, sib_id, Ok(()));
+        assert!(sib_result.try_recv().is_ok());
+    }
+    let (id, mut result) = reserve_notification_transition(&mut actor, false);
+    drain(&mut rx);
+
+    actor.handle_ingress_event(BleEvent::GattInvalidated {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+    });
+    for index in 0..48_u8 {
+        actor.handle_ingress_event(BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: 51.into(),
+            characteristic_id: 41.into(),
+            value: vec![index],
+        });
+    }
+    // Verify none of the 48 sibling notifications escaped dispatch buffering.
+    assert!(
+        drain(&mut rx).is_empty(),
+        "sibling notifications must fill dispatch_pending_events via invalidation_gate"
+    );
+    actor.handle_ingress_event(BleEvent::NotificationReceived {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        value: vec![0xEE],
+    });
+    let err = bleng_core::CommandDispatchError::InvalidState {
+        detail: "rejected enable".into(),
+    };
+    resolve_notification_dispatch(&mut actor, id, Err(err.clone()));
+    assert_eq!(
+        lifecycle.phase(),
+        RuntimePhase::Faulted,
+        "post-invalidation suppressed enable value must still trigger DispatchEvidenceConflict"
+    );
+    assert_eq!(
+        result.try_recv(),
+        Ok(Err(WaiterError::DispatchRejected(err)))
+    );
+
+    // Path B: GattInvalidated + 48 enable values + 16 more GattInvalidated triggers
+    // purge_dead_post_terminal_notifications(). Rejected enable MUST still fault.
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (id, mut result) = reserve_notification_transition(&mut actor, false);
+    drain(&mut rx);
+
+    actor.handle_ingress_event(BleEvent::GattInvalidated {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+    });
+    for index in 0..48_u8 {
+        actor.handle_ingress_event(BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: 50.into(),
+            characteristic_id: 40.into(),
+            value: vec![index],
+        });
+    }
+    for _ in 0..16 {
+        actor.handle_ingress_event(BleEvent::GattInvalidated {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+        });
+    }
+    let err = bleng_core::CommandDispatchError::InvalidState {
+        detail: "rejected enable after purge".into(),
+    };
+    resolve_notification_dispatch(&mut actor, id, Err(err.clone()));
+    assert_eq!(
+        lifecycle.phase(),
+        RuntimePhase::Faulted,
+        "purged post-invalidation enable values must still trigger DispatchEvidenceConflict"
+    );
+    assert_eq!(
+        result.try_recv(),
+        Ok(Err(WaiterError::DispatchRejected(err)))
+    );
+}
+
+#[test]
+fn accepted_disable_cancellation_preserves_notification_disabled_terminal() {
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (disable_id, _result) = reserve_notification_transition(&mut actor, true);
+    resolve_notification_dispatch(&mut actor, disable_id, Ok(()));
+    drain(&mut rx);
+
+    assert!(
+        actor
+            .reservations
+            .request_cancellation(disable_id)
+            .is_some()
+    );
+    // Native stack already disabled CCCD and emitted NotificationStateChanged(Disabled) while
+    // cancellation was pending.
+    let disabled = notification_state(disable_id, true);
+    actor.handle_ingress_event(disabled.clone());
+    // Fill data budget with sibling notifications and send a post-Disabled value for sub=50
+    // (which will be suppressed because `disabled` is in the buffer).
+    for index in 0..48_u8 {
+        actor.handle_ingress_event(BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: 51.into(),
+            characteristic_id: 41.into(),
+            value: vec![index],
+        });
+    }
+    actor.handle_ingress_event(BleEvent::NotificationReceived {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        value: vec![0xAA],
+    });
+    assert!(drain(&mut rx).is_empty());
+
+    // Cancellation resolves `Requested`: `NotificationStateChanged(Disabled)` must NOT be stripped.
+    actor.handle_cancellation_result(disable_id, control(disable_id, true));
+    let published = drain(&mut rx);
+    assert!(
+        published.contains(&disabled),
+        "NotificationStateChanged(Disabled) must survive accepted DisableNotifications cancellation: {published:?}"
+    );
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+}
+
+#[test]
+fn overflow_across_too_many_distinct_subscriptions_fails_closed_boundedly() {
+    let (mut actor, mut rx, lifecycle) = fixture();
+    ready_connection(&mut actor);
+    let (read_id, _result) = reserve_read(&mut actor, 41);
+    actor.handle_dispatch_result(read_id, Ok(()));
+    drain(&mut rx);
+
+    assert!(actor.reservations.request_cancellation(read_id).is_some());
+    // 48 distinct subscriptions fill MAX_BUFFERED_DATA_EVENTS, then 49 more force >48 distinct
+    // subscriptions into `overflowed_subscriptions`, which must fail closed with BufferOverflow
+    // rather than growing unboundedly.
+    for sub_id in 1_u64..=100 {
+        if lifecycle.phase() == RuntimePhase::Faulted {
+            break;
+        }
+        actor.handle_ingress_event(BleEvent::NotificationReceived {
+            connection_id: 10.into(),
+            gatt_session_id: 30.into(),
+            subscription_id: sub_id.into(),
+            characteristic_id: 40.into(),
+            value: vec![1],
+        });
+    }
+    assert_eq!(
+        lifecycle.phase(),
+        RuntimePhase::Faulted,
+        "exceeding MAX_TRACKED_SUBSCRIPTIONS distinct overflows must fail closed"
+    );
+}
+
+#[test]
+fn accepted_connect_cancellation_preserves_link_teardown_and_retires_child_waiters() {
+    // 1. Accepted connect cancellation must NEVER strip/suppress ConnectionStateChanged(Disconnected).
+    let (mut actor, mut rx, lifecycle) = fixture();
+    let (connect_id, _connect_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor
+        .reservations
+        .reserve_connection(20.into(), connect_id, 10.into());
+    actor.handle_dispatch_result(connect_id, Ok(()));
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_id),
+        connection_id: 10.into(),
+        result: bleng_core::ConnectionStateResult::Ok {
+            state: bleng_core::ConnectionState::Connected,
+        },
+    });
+    drain(&mut rx);
+
+    assert!(
+        actor
+            .reservations
+            .request_cancellation(connect_id)
+            .is_some()
+    );
+    let disconnected = BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_id),
+        connection_id: 10.into(),
+        result: bleng_core::ConnectionStateResult::Ok {
+            state: bleng_core::ConnectionState::Disconnected,
+        },
+    };
+    actor.handle_ingress_event(disconnected.clone());
+    actor.handle_cancellation_result(connect_id, control(connect_id, true));
+    let published = drain(&mut rx);
+    assert!(
+        published.contains(&disconnected),
+        "ConnectionStateChanged(Disconnected) must survive accepted Connect cancellation: {published:?}"
+    );
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+    // 2. Child waiter admitted after Connected must settle with Disconnected if Connect then fails
+    //    via CommandCompleted(Err) without a separate ConnectionStateChanged(Disconnected).
+    let (mut actor, mut rx, lifecycle) = fixture();
+    let (connect_id, mut connect_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor
+        .reservations
+        .reserve_connection(20.into(), connect_id, 10.into());
+    actor.handle_dispatch_result(connect_id, Ok(()));
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_id),
+        connection_id: 10.into(),
+        result: bleng_core::ConnectionStateResult::Ok {
+            state: bleng_core::ConnectionState::Connected,
+        },
+    });
+    let (bond_id, mut bond_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor.reservations.reserve_io(
+        20.into(),
+        bond_id,
+        crate::runtime::reservations::IoKind::Bond(bleng_core::BondState::Bonded),
+    );
+    let bond_lane =
+        actor
+            .observations
+            .install_bond_for_test(bond_id, 10.into(), bleng_core::BondState::Bonded);
+    actor.handle_dispatch_result(bond_id, Ok(()));
+    drain(&mut rx);
+
+    let err = bleng_core::BleEventError {
+        category: bleng_core::BleErrorCategory::Connection,
+        message: "link dropped".into(),
+        platform_details: None,
+    };
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: connect_id,
+        error: Some(err.clone()),
+    });
+    assert_eq!(connect_rx.try_recv(), Ok(Err(WaiterError::Operation(err))));
+    assert_eq!(
+        bond_rx.try_recv(),
+        Ok(Err(WaiterError::Disconnected)),
+        "child waiter admitted after Connected must settle Disconnected on Connect failure"
+    );
+    let mut next_state = std::pin::pin!(bond_lane.next_state());
+    assert_eq!(
+        next_state
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+        std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::End(
+            crate::lanes::BondProgressEnd::ConnectionLost,
+        ))),
+        "child BondProgressDelivery must end with ConnectionLost when Connect fails"
+    );
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+    // 3. Connect failure after Connected while RemoveBond holds the reservation must STILL
+    //    immediately settle non-surviving child waiters, end child lanes, and revoke GattSessionValidity.
+    let (mut actor, mut rx, lifecycle) = fixture();
+    let (connect_id, mut connect_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor
+        .reservations
+        .reserve_connection(20.into(), connect_id, 10.into());
+    actor.handle_dispatch_result(connect_id, Ok(()));
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_id),
+        connection_id: 10.into(),
+        result: bleng_core::ConnectionStateResult::Ok {
+            state: bleng_core::ConnectionState::Connected,
+        },
+    });
+    // Admit RemoveBond (retirement blocker, survives disconnect) + ReadRssi (non-surviving child).
+    let (remove_bond_id, mut remove_bond_rx) = actor
+        .register_disconnect_waiter_for_test(10.into())
+        .unwrap();
+    actor.reservations.reserve_io(
+        20.into(),
+        remove_bond_id,
+        crate::runtime::reservations::IoKind::Bond(bleng_core::BondState::None),
+    );
+    actor.handle_dispatch_result(remove_bond_id, Ok(()));
+    let (rssi_id, mut rssi_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor.reservations.reserve_io(
+        20.into(),
+        rssi_id,
+        crate::runtime::reservations::IoKind::Rssi,
+    );
+    actor.handle_dispatch_result(rssi_id, Ok(()));
+    drain(&mut rx);
+
+    let err2 = bleng_core::BleEventError {
+        category: bleng_core::BleErrorCategory::Connection,
+        message: "connect failed while remove_bond pending".into(),
+        platform_details: None,
+    };
+    actor.handle_ingress_event(BleEvent::CommandCompleted {
+        command_id: connect_id,
+        error: Some(err2.clone()),
+    });
+    assert_eq!(connect_rx.try_recv(), Ok(Err(WaiterError::Operation(err2))));
+    assert_eq!(
+        rssi_rx.try_recv(),
+        Ok(Err(WaiterError::Disconnected)),
+        "non-surviving child waiter must settle immediately even while RemoveBond blocks retirement"
+    );
+    assert!(
+        remove_bond_rx.try_recv().is_err(),
+        "RemoveBond must continue surviving disconnect"
+    );
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+    // 4. ConnectionStateChanged(Some(connect_cmd), Err) must buffer behind a pre-dispatch child
+    //    so early BondStateChanged(Bonding) is delivered BEFORE ConnectionLost on dispatch Ok(()).
+    let (mut actor, mut rx, lifecycle) = fixture();
+    let (connect_id, _connect_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor
+        .reservations
+        .reserve_connection(20.into(), connect_id, 10.into());
+    actor.handle_dispatch_result(connect_id, Ok(()));
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_id),
+        connection_id: 10.into(),
+        result: bleng_core::ConnectionStateResult::Ok {
+            state: bleng_core::ConnectionState::Connected,
+        },
+    });
+    let (bond_id, _bond_rx) = actor
+        .register_waiter(CommandRoute::Connection {
+            connection_id: 10.into(),
+        })
+        .unwrap();
+    actor.reservations.reserve_io(
+        20.into(),
+        bond_id,
+        crate::runtime::reservations::IoKind::Bond(bleng_core::BondState::Bonded),
+    );
+    let bond_lane =
+        actor
+            .observations
+            .install_bond_for_test(bond_id, 10.into(), bleng_core::BondState::Bonded);
+    drain(&mut rx);
+
+    // Early Bonding callback + connect error arrive BEFORE bond dispatch resolves.
+    actor.handle_ingress_event(BleEvent::BondStateChanged {
+        command_id: Some(bond_id),
+        connection_id: 10.into(),
+        state: bleng_core::BondState::Bonding,
+    });
+    actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+        command_id: Some(connect_id),
+        connection_id: 10.into(),
+        result: bleng_core::ConnectionStateResult::Err {
+            error: bleng_core::BleEventError {
+                category: bleng_core::BleErrorCategory::Connection,
+                message: "connect aborted".into(),
+                platform_details: None,
+            },
+        },
+    });
+    // Neither event may overtake pre-dispatch buffering.
+    assert!(drain(&mut rx).is_empty());
+    actor.handle_dispatch_result(bond_id, Ok(()));
+    // Replayed in causal order: Bonding first, then ConnectionLost.
+    let mut step1 = std::pin::pin!(bond_lane.next_state());
+    assert_eq!(
+        step1
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+        std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::State {
+            state: bleng_core::BondState::Bonding,
+            ended: false,
+        }))
+    );
+    let mut step2 = std::pin::pin!(bond_lane.next_state());
+    assert_eq!(
+        step2
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+        std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::End(
+            crate::lanes::BondProgressEnd::ConnectionLost,
+        )))
+    );
+    assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+}
+
+#[test]
+fn connect_failure_c5r5_edge_cases() {
+    let conn_err = |msg: &str| bleng_core::BleEventError {
+        category: bleng_core::BleErrorCategory::Connection,
+        message: msg.into(),
+        platform_details: None,
+    };
+
+    // 1a. Defect 1: CommandCompleted(connect_cmd, Err) buffers behind pre-dispatch CreateBond so
+    //     early Bonding replays BEFORE ConnectionLost on dispatch Ok(()).
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, _connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (bond_id, _bond_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            bond_id,
+            crate::runtime::reservations::IoKind::Bond(bleng_core::BondState::Bonded),
+        );
+        let bond_lane = actor.observations.install_bond_for_test(
+            bond_id,
+            10.into(),
+            bleng_core::BondState::Bonded,
+        );
+        drain(&mut rx);
+
+        actor.handle_ingress_event(BleEvent::BondStateChanged {
+            command_id: Some(bond_id),
+            connection_id: 10.into(),
+            state: bleng_core::BondState::Bonding,
+        });
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(conn_err("connect terminal failed")),
+        });
+        assert!(drain(&mut rx).is_empty());
+        actor.handle_dispatch_result(bond_id, Ok(()));
+        let mut s1 = std::pin::pin!(bond_lane.next_state());
+        assert_eq!(
+            s1.as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::State {
+                state: bleng_core::BondState::Bonding,
+                ended: false,
+            }))
+        );
+        let mut s2 = std::pin::pin!(bond_lane.next_state());
+        assert_eq!(
+            s2.as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::End(
+                crate::lanes::BondProgressEnd::ConnectionLost,
+            )))
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 1b. Defect 1 (rejected child): CommandCompleted(connect_cmd, Err) buffered behind a rejected
+    //     CreateBond replays cleanly without faulting and leaves bond_lane as StartFailed.
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, _connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (bond_id, _bond_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let (dummy_tx, _dummy_rx) = crate::waiter::WaiterSender::new();
+        let submission =
+            crate::runtime::shared::OperationSubmission::<()>::new(bond_id, dummy_tx, true);
+        let bond_lane = actor.observations.install_bond_for_test(
+            bond_id,
+            10.into(),
+            bleng_core::BondState::Bonded,
+        );
+        submission.attach_start_target(std::sync::Arc::downgrade(&bond_lane)
+            as std::sync::Weak<dyn crate::runtime::StartFailureTarget>);
+        actor.reservations.reserve_io(
+            20.into(),
+            bond_id,
+            crate::runtime::reservations::IoKind::Bond(bleng_core::BondState::Bonded),
+        );
+        let completion = actor.reservations.attach_completion_observer(bond_id);
+        submission.observe_completion(completion);
+        drain(&mut rx);
+
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(conn_err("connect terminal failed")),
+        });
+        actor.handle_dispatch_result(
+            bond_id,
+            Err(bleng_core::CommandDispatchError::InvalidState {
+                detail: "already dropped".into(),
+            }),
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+        let mut s1 = std::pin::pin!(bond_lane.next_state());
+        assert_eq!(
+            s1.as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::End(
+                crate::lanes::BondProgressEnd::StartFailed,
+            )))
+        );
+    }
+
+    // 2. Defect 2: Overlapping cancellations (`read_cmd` + `bond_cmd`) with deferred
+    //    CommandCompleted(connect_cmd, Err) retire connection lanes BEFORE deferred_start_actions,
+    //    so BondProgressDelivery ends with ConnectionLost (not StartFailed).
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, _connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (rssi_id, _rssi_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            rssi_id,
+            crate::runtime::reservations::IoKind::Rssi,
+        );
+        actor.handle_dispatch_result(rssi_id, Ok(()));
+        let (bond_id, _bond_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            bond_id,
+            crate::runtime::reservations::IoKind::Bond(bleng_core::BondState::Bonded),
+        );
+        let bond_lane = actor.observations.install_bond_for_test(
+            bond_id,
+            10.into(),
+            bleng_core::BondState::Bonded,
+        );
+        actor.handle_dispatch_result(bond_id, Ok(()));
+        drain(&mut rx);
+
+        assert!(actor.reservations.request_cancellation(rssi_id).is_some());
+        assert!(actor.reservations.request_cancellation(bond_id).is_some());
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(conn_err("connect failed during overlapping cancels")),
+        });
+        // bond_id cancellation resolves first while rssi_id still holds ScopedPublication.
+        actor.handle_cancellation_result(bond_id, control(bond_id, true));
+        // rssi_id cancellation releases the scope -> retire_connection_lanes must precede AcceptCancellation.
+        actor.handle_cancellation_result(rssi_id, control(rssi_id, false));
+        let mut s1 = std::pin::pin!(bond_lane.next_state());
+        assert_eq!(
+            s1.as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            std::task::Poll::Ready(Ok(crate::lanes::BondProgressStep::End(
+                crate::lanes::BondProgressEnd::ConnectionLost,
+            )))
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 3. Defect 3: Failed Disconnect while CommandCompleted(connect_cmd, Err) is deferred behind
+    //    a cancelling sibling must NOT clear operator_disconnect (`ConnectionEndReason::Requested`).
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, _connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane = actor.observations.install_connection_for_test(connect_id);
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (rssi_id, _rssi_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            rssi_id,
+            crate::runtime::reservations::IoKind::Rssi,
+        );
+        actor.handle_dispatch_result(rssi_id, Ok(()));
+        assert!(actor.reservations.request_cancellation(rssi_id).is_some());
+
+        let (disc_id, _disc_rx) = actor
+            .register_disconnect_waiter_for_test(10.into())
+            .unwrap();
+        actor.reservations.reserve_disconnect(20.into(), disc_id);
+        actor
+            .observations
+            .expect_operator_disconnect(connect_id, 10.into());
+        actor.handle_dispatch_result(disc_id, Ok(()));
+        drain(&mut rx);
+
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(conn_err("connect failed while deferred")),
+        });
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: disc_id,
+            error: Some(conn_err("disconnect timeout")),
+        });
+        actor.handle_cancellation_result(rssi_id, control(rssi_id, false));
+        let mut ended = std::pin::pin!(conn_lane.next_end());
+        let end = match ended
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(Ok(end)) => end,
+            other => panic!("expected ConnectionLane ended, got {other:?}"),
+        };
+        assert_eq!(end.reason, bleng_core::ConnectionEndReason::Requested);
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 4. Defect 4: Accepted DisconnectReservation completes when connect_cmd emits Ok(Disconnected)
+    //    (while ordinary Io rejection preserves the reviewed DispatchEvidenceConflict policy for
+    //    commanded Ok(Disconnected), replaying only connect error / passive loss).
+    {
+        let (mut actor2, mut rx2, lifecycle2) = fixture();
+        let (connect_id2, _c2) = actor2
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor2
+            .reservations
+            .reserve_connection(20.into(), connect_id2, 10.into());
+        actor2.handle_dispatch_result(connect_id2, Ok(()));
+        actor2.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id2),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (disc_id2, mut disc_rx2) = actor2
+            .register_disconnect_waiter_for_test(10.into())
+            .unwrap();
+        actor2.reservations.reserve_disconnect(20.into(), disc_id2);
+        actor2.handle_dispatch_result(disc_id2, Ok(()));
+        drain(&mut rx2);
+
+        actor2.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id2),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Disconnected,
+            },
+        });
+        actor2.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: disc_id2,
+            error: None,
+        });
+        assert_eq!(
+            disc_rx2.try_recv(),
+            Ok(Ok(crate::waiter::WaiterSuccess::Disconnected(10.into())))
+        );
+        assert!(
+            actor2
+                .reservations
+                .connection_for_command(connect_id2)
+                .is_none()
+        );
+        assert_eq!(lifecycle2.phase(), RuntimePhase::Open);
+    }
+
+    // 5. Defect 5: Duplicate CommandCompleted(connect_cmd, Err) after CommandCompleted(connect_cmd, Ok)
+    //    must NOT revoke GattSessionValidity or destroy committed GATT database.
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, _c) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: None,
+        });
+        let (disc_id, _d) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let validity = tokio_util::sync::CancellationToken::new();
+        actor.reservations.reserve_gatt_discovery(
+            20.into(),
+            disc_id,
+            30.into(),
+            Some(validity.clone().drop_guard()),
+        );
+        actor.handle_dispatch_result(disc_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::GattDiscovered {
+            command_id: disc_id,
+            database: bleng_core::GattDatabase {
+                connection_id: 10.into(),
+                gatt_session_id: 30.into(),
+                services: Vec::new(),
+            },
+        });
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: disc_id,
+            error: None,
+        });
+        drain(&mut rx);
+        assert!(!validity.is_cancelled());
+
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(conn_err("stray duplicate connect error")),
+        });
+        assert!(
+            !validity.is_cancelled(),
+            "duplicate CommandCompleted(connect_cmd, Err) after Ok must not revoke GATT validity"
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 6. Defect 6: Faulted runtime before handle_cancellation_result must NOT stamp synthetic
+    //    ConnectionLost / Unrequested on unrevoked lanes before observations.revoke().
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, _c) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane = actor.observations.install_connection_for_test(connect_id);
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (rssi_id, _r) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            rssi_id,
+            crate::runtime::reservations::IoKind::Rssi,
+        );
+        actor.handle_dispatch_result(rssi_id, Ok(()));
+        assert!(actor.reservations.request_cancellation(rssi_id).is_some());
+        drain(&mut rx);
+
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Err {
+                error: conn_err("real connect failure"),
+            },
+        });
+        // Runtime faults before cancellation resolves and before observations.revoke().
+        lifecycle.fault();
+        actor.handle_cancellation_result(rssi_id, Err(WaiterError::TransportFault));
+        actor.observations.revoke();
+        let mut ended = std::pin::pin!(conn_lane.next_end());
+        let end = match ended
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        {
+            std::task::Poll::Ready(Ok(end)) => end,
+            other => panic!("expected ConnectionLane ended, got {other:?}"),
+        };
+        assert_eq!(end.reason, bleng_core::ConnectionEndReason::OwnerClosed);
+    }
+
+    // 7. C5R6 Defect 1: Duplicate CommandCompleted(connect_cmd, Ok) arriving while an earlier
+    //    CommandCompleted(connect_cmd, Err) is buffered behind a pre-dispatch child must NOT
+    //    overtake the Err terminal (tested for both accepted and rejected child dispatch).
+    for accept_child in [true, false] {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, mut connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (rssi_id, mut rssi_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            rssi_id,
+            crate::runtime::reservations::IoKind::Rssi,
+        );
+        drain(&mut rx);
+
+        let err = conn_err("authoritative connect failure");
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(err.clone()),
+        });
+        // Duplicate Ok arrives before rssi_id dispatch resolves.
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: None,
+        });
+        assert!(
+            connect_rx.try_recv().is_err(),
+            "duplicate Ok must not overtake buffered Err behind pre-dispatch child"
+        );
+        if accept_child {
+            actor.handle_dispatch_result(rssi_id, Ok(()));
+            assert_eq!(rssi_rx.try_recv(), Ok(Err(WaiterError::Disconnected)));
+        } else {
+            actor.handle_dispatch_result(
+                rssi_id,
+                Err(bleng_core::CommandDispatchError::InvalidState {
+                    detail: "rejected".into(),
+                }),
+            );
+            assert!(matches!(
+                rssi_rx.try_recv(),
+                Ok(Err(WaiterError::DispatchRejected(_)))
+            ));
+        }
+        assert_eq!(connect_rx.try_recv(), Ok(Err(WaiterError::Operation(err))));
+        assert!(
+            actor
+                .reservations
+                .connection_for_command(connect_id)
+                .is_none()
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 8. C5R7 Defect 1: CommandCompleted(connect_cmd, Ok) must NOT overtake buffered
+    //    ConnectionStateChanged(None, Disconnected) or ConnectionStateChanged(Some(connect_cmd), Err)
+    //    behind a pre-dispatch child and falsely settle connect with Ok(Connected).
+    for passive_drop in [true, false] {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, mut connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        let (rssi_id, _rssi_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        actor.reservations.reserve_io(
+            20.into(),
+            rssi_id,
+            crate::runtime::reservations::IoKind::Rssi,
+        );
+        drain(&mut rx);
+
+        let err = conn_err("connect aborted before terminal");
+        if passive_drop {
+            actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+                command_id: None,
+                connection_id: 10.into(),
+                result: bleng_core::ConnectionStateResult::Ok {
+                    state: bleng_core::ConnectionState::Disconnected,
+                },
+            });
+        } else {
+            actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+                command_id: Some(connect_id),
+                connection_id: 10.into(),
+                result: bleng_core::ConnectionStateResult::Err { error: err.clone() },
+            });
+        }
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: None,
+        });
+        assert!(
+            connect_rx.try_recv().is_err(),
+            "CommandCompleted(connect, Ok) must not overtake buffered link-end ConnectionStateChanged"
+        );
+        actor.handle_dispatch_result(
+            rssi_id,
+            Err(bleng_core::CommandDispatchError::InvalidState {
+                detail: "dropped".into(),
+            }),
+        );
+        let expected = if passive_drop {
+            Err(WaiterError::Disconnected)
+        } else {
+            Err(WaiterError::Operation(err))
+        };
+        assert_eq!(connect_rx.try_recv(), Ok(expected));
+        assert!(
+            actor
+                .reservations
+                .connection_for_command(connect_id)
+                .is_none()
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 9. C5R7 Defect 2: Late Connected after connect failure (retained root OR pre-dispatch
+    //    Disconnect) must be dropped as foreign and never transition ConnectionLane to Linked/Ended.
+    {
+        // Path A: Retained failed root pinned by accepted Disconnect.
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, mut connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane = actor.observations.install_connection_for_test(connect_id);
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        let (disc_id, _disc_rx) = actor
+            .register_disconnect_waiter_for_test(10.into())
+            .unwrap();
+        actor.reservations.reserve_disconnect(20.into(), disc_id);
+        actor
+            .observations
+            .expect_operator_disconnect(connect_id, 10.into());
+        actor.handle_dispatch_result(disc_id, Ok(()));
+        drain(&mut rx);
+
+        let err = conn_err("connect failed before Connected");
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(err.clone()),
+        });
+        assert_eq!(connect_rx.try_recv(), Ok(Err(WaiterError::Operation(err))));
+        // Late zombie Connected arrives while root is still retained by Disconnect.
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        assert!(!conn_lane.is_connected());
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: disc_id,
+            error: None,
+        });
+        let mut ended = std::pin::pin!(conn_lane.next_end());
+        assert_eq!(
+            ended
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            std::task::Poll::Pending,
+            "failed connect must never fabricate ConnectionEnd on late zombie Connected"
+        );
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+
+        // Path B: Pre-dispatch Disconnect before Connected buffers late Connected behind connect Err.
+        let (mut actor2, mut rx2, lifecycle2) = fixture();
+        let (connect_id2, mut connect_rx2) = actor2
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane2 = actor2.observations.install_connection_for_test(connect_id2);
+        actor2
+            .reservations
+            .reserve_connection(20.into(), connect_id2, 10.into());
+        actor2.handle_dispatch_result(connect_id2, Ok(()));
+        let (disc_id2, _disc_rx2) = actor2
+            .register_disconnect_waiter_for_test(10.into())
+            .unwrap();
+        actor2.reservations.reserve_disconnect(20.into(), disc_id2);
+        actor2
+            .observations
+            .expect_operator_disconnect(connect_id2, 10.into());
+        drain(&mut rx2);
+
+        let err2 = conn_err("connect failed before pre-dispatch disconnect");
+        actor2.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id2),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Err {
+                error: err2.clone(),
+            },
+        });
+        actor2.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id2),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        actor2.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id2,
+            error: None,
+        });
+        assert!(!conn_lane2.is_connected());
+        actor2.handle_dispatch_result(
+            disc_id2,
+            Err(bleng_core::CommandDispatchError::InvalidState {
+                detail: "connect failed".into(),
+            }),
+        );
+        assert_eq!(
+            connect_rx2.try_recv(),
+            Ok(Err(WaiterError::Operation(err2)))
+        );
+        assert!(!conn_lane2.is_connected());
+        let mut ended2 = std::pin::pin!(conn_lane2.next_end());
+        assert_eq!(
+            ended2
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop())),
+            std::task::Poll::Pending
+        );
+        assert_eq!(lifecycle2.phase(), RuntimePhase::Open);
+    }
+
+    // 10. C5R8 Defect 1: Mismatched (Some(connect_cmd), unreserved_conn) Err/Disconnected must be
+    //     dropped by is_foreign_disconnect and never brick ConnectionLane into ConnectFailed.
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, mut connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane = actor.observations.install_connection_for_test(connect_id);
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        drain(&mut rx);
+
+        // Mismatched unreserved connection_id = 99 with connect_id must be ignored as foreign.
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 99.into(),
+            result: bleng_core::ConnectionStateResult::Err {
+                error: conn_err("foreign unreserved connection"),
+            },
+        });
+        assert!(drain(&mut rx).is_empty());
+
+        // Real Connected + CommandCompleted(Ok) still binds ConnectionLane normally.
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: None,
+        });
+        assert_eq!(
+            connect_rx.try_recv(),
+            Ok(Ok(crate::waiter::WaiterSuccess::Connected(10.into())))
+        );
+        assert!(conn_lane.is_connected());
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 11. C5R9 Defect 1: Duplicate CommandCompleted(connect_cmd, Err) after CommandCompleted(connect_cmd, Ok)
+    //     before Connected must NOT brick ConnectionLane into Phase::ConnectFailed.
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, mut connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane = actor.observations.install_connection_for_test(connect_id);
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        drain(&mut rx);
+
+        // Terminal-first Ok wins as authoritative first terminal.
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: None,
+        });
+        // Stray duplicate Err must be ignored by both reservations and ConnectionLane.
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: Some(conn_err("stray duplicate connect error before Connected")),
+        });
+        // Real Connected arrives -> ConnectionLane binds to Linked(10).
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        assert_eq!(
+            connect_rx.try_recv(),
+            Ok(Ok(crate::waiter::WaiterSuccess::Connected(10.into())))
+        );
+        assert!(conn_lane.is_connected());
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+
+    // 12. C5R9 Defect 2: Pre-admission (Some(connect_cmd), unreserved_conn) Err/Disconnected
+    //     arriving after ConnectionLane is installed but before reserve_connection is dropped
+    //     as foreign and cannot brick ConnectionLane.
+    {
+        let (mut actor, mut rx, lifecycle) = fixture();
+        let (connect_id, mut connect_rx) = actor
+            .register_waiter(CommandRoute::Connection {
+                connection_id: 10.into(),
+            })
+            .unwrap();
+        let conn_lane = actor.observations.install_connection_for_test(connect_id);
+        // Ingress arrives BEFORE actor.reservations.reserve_connection(...) runs.
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 99.into(),
+            result: bleng_core::ConnectionStateResult::Err {
+                error: conn_err("pre-admission stray disconnect"),
+            },
+        });
+        assert!(drain(&mut rx).is_empty());
+
+        actor
+            .reservations
+            .reserve_connection(20.into(), connect_id, 10.into());
+        actor.handle_dispatch_result(connect_id, Ok(()));
+        actor.handle_ingress_event(BleEvent::ConnectionStateChanged {
+            command_id: Some(connect_id),
+            connection_id: 10.into(),
+            result: bleng_core::ConnectionStateResult::Ok {
+                state: bleng_core::ConnectionState::Connected,
+            },
+        });
+        actor.handle_ingress_event(BleEvent::CommandCompleted {
+            command_id: connect_id,
+            error: None,
+        });
+        assert_eq!(
+            connect_rx.try_recv(),
+            Ok(Ok(crate::waiter::WaiterSuccess::Connected(10.into())))
+        );
+        assert!(conn_lane.is_connected());
+        assert_eq!(lifecycle.phase(), RuntimePhase::Open);
+    }
+}

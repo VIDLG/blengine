@@ -301,18 +301,30 @@ def flutter_methods(facade_dir: Path = FLUTTER_FACADE) -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
     extends_map: dict[str, str] = {}
     class_re = re.compile(
-        r"^class\s+(Bleng\w+)(?:<[^>]*>)?(?:\s+extends\s+(Bleng\w+)(?:<[^>]*>)?)?[^{]*\{(.*?)\n\}",
+        r"^(?:(?:final|sealed|abstract|interface|base)\s+)*class\s+(Bleng\w+)(?:<[^>]*>)?(?:\s+extends\s+(Bleng\w+)(?:<[^>]*>)?)?[^{]*\{(.*?)\n\}",
         re.MULTILINE | re.DOTALL,
     )
     method_re = re.compile(
-        r"^\s{2}(?:[A-Za-z_][\w<>,?.\s]*?)\s+([a-z][A-Za-z0-9_]*)\s*\(",
+        r"^\s{2}(?:[A-Za-z_][\w<>,?. ]*?)\s+([a-z][A-Za-z0-9_]*)(?:<[^>]*>)?\s*\(",
         re.MULTILINE,
     )
     getter_re = re.compile(
-        r"^\s{2}(?:[A-Za-z_][\w<>,?.\s]*?)\s+get\s+([a-z][A-Za-z0-9_]*)\b",
+        r"^\s{2}(?:[A-Za-z_][\w<>,?. ]*?)\s+get\s+([a-z][A-Za-z0-9_]*)\b",
         re.MULTILINE,
     )
-    skip = {"if", "for", "while", "switch", "return", "throw"}
+    skip = {
+        "if",
+        "for",
+        "while",
+        "switch",
+        "return",
+        "throw",
+        "await",
+        "yield",
+        "final",
+        "var",
+        "const",
+    }
     for path in sorted(facade_dir.glob("*.dart")):
         text = path.read_text(encoding="utf-8")
         for match in class_re.finditer(text):

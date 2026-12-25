@@ -4,7 +4,7 @@ import { createBlengCentral } from '@blengine/react-native-bleng'
 import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
 import App from './App'
 import { mockGattSession } from './mockGattSession'
-import { clearHarnessRegistry } from './sceneHarnessRegistry'
+import { clearHarnessRegistry, setHarnessResetHandler } from './sceneHarnessRegistry'
 import { executeHarnessPlan, receiptFileName, startSceneWatcher } from './sceneRunner'
 import type { HarnessPlan, SceneBridge } from './sceneRunner'
 
@@ -603,6 +603,30 @@ describe('durable scene claims', () => {
       verdict: 'plan-error', run_id: 'blocked', failure: expect.stringContaining('disk full'),
     })
   })
+
+  it('rejects unsafe run_id in watcher and fails closed when surface reset times out', async () => {
+    const bridge = new MemorySceneBridge()
+    bridge.files.set(file, plan('../escape'))
+    await poll(bridge)
+    expect(bridge.files.has(file)).toBe(false)
+    expect(JSON.parse(bridge.files.get(receiptFileName())!)).toMatchObject({
+      verdict: 'plan-error',
+      failure: expect.stringContaining('run_id must be a safe non-empty filename token'),
+    })
+
+    setHarnessResetHandler(() => {
+      // Simulate a broken/stuck remount that never calls notifyHarnessEpochMounted.
+    })
+    try {
+      const pending = executeHarnessPlan({ scene: 'stuck-reset', steps: [] }, new MemorySceneBridge())
+      await jest.advanceTimersByTimeAsync(5_500)
+      const stuck = await pending
+      expect(stuck.verdict).toBe('failed')
+      expect(stuck.failure).toContain('reset')
+    } finally {
+      setHarnessResetHandler(undefined)
+    }
+  })
 })
 
 it.each([false, true])('leaves gates readable without polling and cleans only the command (sequenced=%s)', async sequenced => {
@@ -737,4 +761,121 @@ it('skips host activate handoff while already foregrounded and deduplicates dupl
   } finally {
     stop()
   }
+})
+
+it.each(['.', 'run1.', '.run1'])('rejects leading or trailing dot run_id %j as plan-error without wedging the watcher', async badRunId => {
+  render(<App />)
+  const bridge = new MemorySceneBridge()
+  const origWrite = bridge.writeText.bind(bridge)
+  const origExists = bridge.exists.bind(bridge)
+  // Mirror FormalReactNativeDelegate.mm refusing any path containing `..`.
+  bridge.writeText = async (path: string, content: string): Promise<void> => {
+    if (path.includes('..')) throw new Error(`E_PATH: unsafe path ${path}`)
+    await origWrite(path, content)
+  }
+  bridge.exists = async (path: string): Promise<boolean> => {
+    if (path.includes('..')) throw new Error(`E_PATH: unsafe path ${path}`)
+    return origExists(path)
+  }
+  await bridge.writeText('bleng-scene.json', JSON.stringify({
+    scene: 'dot-run-id',
+    run_id: badRunId,
+    steps: [{ op: 'activate' }],
+  }))
+  const stop = startSceneWatcher(bridge)
+  try {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(await bridge.exists('bleng-scene.json')).toBe(false)
+    const receiptText = await bridge.readText(receiptFileName())
+    expect(receiptText).not.toBeNull()
+    const receipt = JSON.parse(receiptText!)
+    expect(receipt.verdict).toBe('plan-error')
+    expect(receipt.failure).toContain('run_id')
+  } finally {
+    stop()
+  }
+})
+
+it.each([
+  { label: 'null step element', payload: { scene: 'bad-steps', run_id: 'bad-step-1', steps: [null] } },
+  { label: 'string step element', payload: { scene: 'bad-steps', run_id: 'bad-step-2', steps: ['tap'] } },
+  { label: 'non-string scene', payload: { scene: 123, run_id: 'bad-scene-1', steps: [] } },
+])('rejects $label with plan-error before claiming or resetting', async ({ payload }) => {
+  render(<App />)
+  const bridge = new MemorySceneBridge()
+  await bridge.writeText('bleng-scene.json', JSON.stringify(payload))
+  const stop = startSceneWatcher(bridge)
+  try {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(await bridge.exists('bleng-scene-claim.txt')).toBe(false)
+    expect(await bridge.exists('bleng-scene.json')).toBe(false)
+    const receiptText = await bridge.readText(receiptFileName(payload.run_id))
+    expect(receiptText).not.toBeNull()
+    const receipt = JSON.parse(receiptText!)
+    expect(receipt.verdict).toBe('plan-error')
+    expect(typeof receipt.scene).toBe('string')
+  } finally {
+    stop()
+  }
+})
+
+it('preserves sealed receipts on duplicate malformed run_id and normalizes missing scene and invalid step_timeout_ms', async () => {
+  render(<App />)
+  const bridge = new MemorySceneBridge()
+
+  // 1. Missing/null scene normalizes to 'unknown' and invalid step_timeout_ms falls back cleanly.
+  const direct = await executeHarnessPlan(
+    {
+      scene: undefined as unknown as string,
+      run_id: 'norm-1',
+      step_timeout_ms: '5000' as unknown as number,
+      steps: [{ op: 'wait', id: 'formal-host-title', exists: true }],
+    },
+    bridge,
+    { platformOS: 'ios', resetBeforeRun: false },
+  )
+  expect(direct.verdict).toBe('passed')
+  expect(direct.scene).toBe('unknown')
+
+  // 2. Malformed plan reusing an already sealed run_id must NOT overwrite its receipt.
+  await bridge.writeText(receiptFileName('sealed-1'), JSON.stringify({ verdict: 'passed', scene: 'ok' }))
+  await bridge.writeText('bleng-scene.json', JSON.stringify({ scene: 123, run_id: 'sealed-1', steps: [null] }))
+  const stop = startSceneWatcher(bridge)
+  try {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    expect(await bridge.exists('bleng-scene.json')).toBe(false)
+    const preserved = JSON.parse((await bridge.readText(receiptFileName('sealed-1')))!)
+    expect(preserved.verdict).toBe('passed')
+  } finally {
+    stop()
+  }
+
+  // 3. Overflowing `timeout: 1e306`, `for: Infinity`, and coalesced `timeout_ms: Infinity` cap/fallback
+  //    to finite values instead of emitting `"seconds": null` or looping forever.
+  const bridge3 = new MemorySceneBridge()
+  let bgReq: string | undefined
+  const origWrite3 = bridge3.writeText.bind(bridge3)
+  bridge3.writeText = async (path: string, content: string): Promise<void> => {
+    await origWrite3(path, content)
+    if (path === 'handoff/001-background.req') {
+      bgReq = content
+      await origWrite3('handoff/001-background.ack', 'ok\n')
+    }
+  }
+  const edgeReceipt = await executeHarnessPlan(
+    {
+      scene: 'edge-numeric',
+      sequenced_handoffs: true,
+      steps: [
+        { op: 'wait', id: 'formal-host-title', exists: true, timeout: 1e306 },
+        { op: 'background', for: Number.POSITIVE_INFINITY },
+        { op: 'handoff', action: 'publish', timeout_ms: Number.POSITIVE_INFINITY },
+        { op: 'still', id: 'formal-host-title', exists: true, for: 0.0001 },
+      ],
+    },
+    bridge3,
+    { platformOS: 'ios', resetBeforeRun: false },
+  )
+  expect(edgeReceipt.verdict).toBe('passed')
+  expect(JSON.parse(bgReq!).seconds).toBe(3)
 })

@@ -98,21 +98,44 @@ export function pullEvents<T>(
   isTerminal: (event: T) => boolean,
   detach: () => void | Promise<void>,
   isFailure: (error: unknown) => error is { readonly code: string },
+  canDetachPending?: () => boolean,
 ): AsyncIterable<T> {
   return {
     [Symbol.asyncIterator](): AsyncIterableIterator<T> {
       let closing = false
+      let waiting = false
+      let detachPromise: Promise<void> | null = null
+      const detachOnce = (): Promise<void> => {
+        if (detachPromise === null) {
+          try {
+            detachPromise = Promise.resolve(detach())
+          } catch (error) {
+            detachPromise = Promise.reject(error)
+          }
+        }
+        return detachPromise
+      }
+      const triggerPendingDetach = (): void => {
+        if (waiting && (canDetachPending === undefined || canDetachPending())) {
+          void detachOnce().catch(() => undefined)
+        }
+      }
       const iterator = poll()
       return {
         [Symbol.asyncIterator]() { return this },
         next: () => iterator.next(),
         // Generator control requests queue behind next(), including all its idle retries.
+        // Detach immediately when parked on an owned nextEvent() pull so external return()/throw()
+        // wakes the blocked native/IPC pull instead of stalling until the idle timeout, while
+        // never detaching another consumer's pull when this iterator was refused with pull_busy.
         throw(error) {
           closing = true
+          triggerPendingDetach()
           return iterator.throw(error)
         },
         return(value) {
           closing = true
+          triggerPendingDetach()
           return iterator.return(value)
         },
       }
@@ -122,6 +145,7 @@ export function pullEvents<T>(
         try {
           while (!closing) {
             let event: T
+            waiting = true
             try {
               event = await nextEvent()
             } catch (error) {
@@ -135,6 +159,8 @@ export function pullEvents<T>(
                 if (error.code === 'delivery.pull_busy') detachOnExit = false
               }
               throw error
+            } finally {
+              waiting = false
             }
             const ended = isTerminal(event)
             if (ended) detachOnExit = false
@@ -144,8 +170,9 @@ export function pullEvents<T>(
           }
         } finally {
           if (detachOnExit) {
-            const pending = detach()
-            if (pending) await pending
+            await detachOnce()
+          } else if (detachPromise !== null) {
+            await detachPromise
           }
         }
       }

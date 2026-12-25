@@ -28,6 +28,7 @@ bundle verifier reads it by kind.
 
 from __future__ import annotations
 
+import builtins
 import json
 import math
 import re
@@ -38,12 +39,9 @@ from pathlib import Path
 from traceback import format_exception_only
 from typing import Any
 
-from tests.peripherals.nrf52840.nrfix_controller import (
-    FAULT_OUTCOME_CODE,
-    FaultRequest,
-    NrfixGattController,
-)
+from tests.peripherals.nrf52840.nrfix_controller import NrfixGattController
 from tools.io.capture import publish_new_json
+from tools.io.digest import sha256_file
 from tools.rf import action_ledger
 from tools.rf.evidence import (
     FAULT_KINDS,
@@ -52,6 +50,36 @@ from tools.rf.evidence import (
     att_status_token,
     device_digest,
     render_gatt_value,
+)
+from tools.rf.ledgers import (  # noqa: F401 - re-exported for existing callers/tests
+    _CANCELLATION_TAIL,
+    _CANCELLATION_TAIL_SWAPPED,
+    _RECOVERY_CYCLE_LEDGER,
+    _RECOVERY_LAST_CYCLE_LEDGER,
+    AUTO_CONNECT_LEDGER,
+    BACKGROUND_LEDGER,
+    CANCEL_CONNECT_LEDGERS,
+    CANCELLATION_LEDGER_PREFIX,
+    CANCELLATION_LEDGER_TAILS,
+    CANCELLATION_READ_ACTIONS,
+    CONNECT_FAILURE_LEDGER,
+    DESCRIPTOR_IO_LEDGER,
+    DISCONNECT_LEDGER,
+    INVENTORY_ADOPT_LEDGER,
+    IO_LEDGER,
+    LINK_FACTS_LEDGER,
+    SCAN_LEDGER,
+    SUBSCRIPTION_LEDGER,
+    UNSUPPORTED_CODE,
+    WRITE_REJECT_LEDGER,
+    is_not_supported,
+)
+from tools.rf.peer_hold import (  # noqa: F401 - re-exported for existing callers/tests
+    _ccc_request,
+    _NativePeerHold,
+    _peer_hold_spec,
+    _remaining,
+    fault_decision,
 )
 from tools.rf.plans import (
     CCC_BITS,
@@ -63,7 +91,6 @@ from tools.rf.plans import (
 )
 from tools.rf.receipt import decode_projection, require_plan_receipt
 from tools.rf.spec import (
-    FAULT_SPECS,
     GATT_TARGET_KEYS,
     PHASES,
     PLANNED_SCENES,
@@ -74,486 +101,6 @@ from tools.rf.spec import (
     phases_for,
 )
 from tools.scenes import receipts
-
-
-def _remaining(deadline: float) -> float:
-    if type(deadline) not in (int, float) or not math.isfinite(deadline):
-        raise ValueError("finite absolute deadline required")
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("prepared scan deadline exceeded")
-    return remaining
-
-
-def _ccc_request(mode: str, *, enabled: bool) -> bytes:
-    if mode not in CCC_BITS:
-        raise ValueError(f"unsupported notification mode {mode!r}")
-    return CCC_BITS[mode] if enabled else bytes(2)
-
-
-def fault_decision(kind: str) -> str:
-    if kind not in FAULT_SPECS:
-        raise ValueError(f"no fault decision for {kind!r}")
-    return FAULT_SPECS[kind][2]
-
-
-def _peer_hold_spec(
-    kind: str,
-    gatt: dict[str, str] | None,
-    subscription: dict[str, str] | None,
-) -> tuple[str, bytes, bytes | None]:
-    """Which single-protocol ``nrfix gatt`` operation one fault scene parks."""
-    if kind == "cancellation":
-        return ("read", b"", None)
-    if kind == "write-reject":
-        if gatt is None:
-            raise ValueError("a refused write needs the declared payload")
-        return ("write", gatt["write"].encode("ascii"), None)
-    if kind in {"ccc-enable-reject", "ccc-disable-reject"}:
-        if subscription is None:
-            raise ValueError(f"{kind} needs the profile-derived subscription target")
-        mode = subscription["mode"]
-        if kind == "ccc-enable-reject":
-            return ("ccc", _ccc_request(mode, enabled=True), None)
-        return (
-            "ccc",
-            bytes(2),
-            _ccc_request(mode, enabled=True),
-        )
-    raise ValueError(f"no peer hold is declared for a {kind!r} scene")
-
-
-class _NativePeerHold:
-    """One guarded deferred fault hold over canonical ``NrfixGattController``."""
-
-    def __init__(
-        self,
-        *,
-        controller: NrfixGattController,
-        role: str,
-        target_uuid: str,
-        operation: str,
-        requested: bytes,
-        decision: str,
-        guard: Callable[[], None],
-        deadline: float,
-    ) -> None:
-        self._controller = controller
-        self.role = role
-        self.target_uuid = target_uuid
-        self.operation = operation
-        self.requested = requested
-        self.decision = decision
-        self._guard = guard
-        self._deadline = deadline
-        self.seq: int | None = None
-        self.arm_ack: dict[str, Any] | None = None
-        self.held_event: dict[str, Any] | None = None
-        self.terminal_event: dict[str, Any] | None = None
-
-    def _timeout(self) -> float:
-        return _remaining(self._deadline)
-
-    def arm(self) -> None:
-        self._guard()
-        req = FaultRequest(
-            operation=self.operation,
-            role=self.role,
-            decision=self.decision,
-            att_error_code=REJECT_ATT_RESULT if self.decision == "reject" else 0x0E,
-            hold_ms=30_000,
-            defer=True,
-        )
-        self.seq, self.arm_ack = self._controller.arm_fault(
-            req, timeout=self._timeout()
-        )
-        self._guard()
-
-    def require_held(self) -> None:
-        if self.seq is None:
-            raise RuntimeError("cannot verify fault hold before arming")
-        if self.held_event is not None:
-            return
-        self._guard()
-        self.held_event = self._controller.wait_fault_held(
-            self.seq, timeout=self._timeout()
-        )
-        self._guard()
-
-    def resolve(self, decision: str) -> None:
-        if self.seq is None:
-            raise RuntimeError("cannot resolve fault hold before arming")
-        self._guard()
-        self.terminal_event = self._controller.resolve_fault(
-            self.seq,
-            decision=decision,
-            att_error_code=REJECT_ATT_RESULT if decision == "reject" else 0,
-            timeout=self._timeout(),
-        )
-        self._guard()
-
-    def require_receipt(self, expected_op: str, expected_decision: str) -> None:
-        if self.operation != expected_op:
-            raise RuntimeError(
-                f"peer hold operation mismatch: {self.operation!r} != {expected_op!r}"
-            )
-        if (
-            self.arm_ack is None
-            or self.held_event is None
-            or self.terminal_event is None
-        ):
-            raise RuntimeError("incomplete single-protocol peer hold evidence")
-        expected_code = FAULT_OUTCOME_CODE[expected_decision]
-        outcome = self.terminal_event.get("outcome")
-        if outcome != expected_code:
-            raise RuntimeError(
-                f"peer hold outcome mismatch: {outcome!r} != {expected_code!r} ({expected_decision})"
-            )
-        if expected_decision == "reject":
-            code = self.terminal_event.get("att_code")
-            if code != REJECT_ATT_RESULT:
-                raise RuntimeError(
-                    f"peer hold ATT code mismatch: {code!r} != {REJECT_ATT_RESULT}"
-                )
-
-    def evidence(self) -> dict[str, Any]:
-        return {
-            "role": self.role,
-            "target_uuid": self.target_uuid,
-            "operation": self.operation,
-            "decision": self.decision,
-            "requested_hex": self.requested.hex(),
-            "seq": self.seq,
-            "arm_ack": self.arm_ack,
-            "held": self.held_event,
-            "terminal": self.terminal_event,
-        }
-
-
-# A subscription scene's ledger is the App's own ordered record. Repeats (pulls) are
-# collapsed before comparison, because how many pulls a scan needs is a property of the RF
-# environment, not of the scene.
-SCAN_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "close",
-)
-SUBSCRIPTION_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "notify-enable",
-    "notify-enable-wait",
-    "notify-pull",
-    "notify-disable",
-    "notify-disable-wait",
-    "close",
-)
-# The read/write scene is the same prefix, then three reads separated by a with-response
-# write and a without-response write that must each mutate what the subsequent read observes.
-IO_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-write",
-    "gatt-write-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-write-no-response",
-    "gatt-write-no-response-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "rssi",
-    "close",
-)
-# The cancellation scene's ledger has one *failed* wait by design (the cancelled read), so it
-# cannot use a fixed all-succeeded template. It states the prefix every read/write scene
-# shares, then whatever the two settled reads and the recovery read appended.
-CANCELLATION_LEDGER_PREFIX = IO_LEDGER[:9]
-# The read side of that record: the held read, the queued read (cancelled) and the recovery
-# read, then the close. The cancel receipt and the cancelled wait settle independently, so
-# both orders are this scene.
-_CANCELLATION_TAIL = (
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-read-cancel",
-    "gatt-read",
-    "gatt-read-wait",
-    "close",
-)
-_CANCELLATION_TAIL_SWAPPED = (
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-read",
-    "gatt-read-cancel",
-    "gatt-read-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "close",
-)
-CANCELLATION_LEDGER_TAILS = frozenset({_CANCELLATION_TAIL, _CANCELLATION_TAIL_SWAPPED})
-CANCELLATION_READ_ACTIONS = frozenset(
-    {"gatt-read", "gatt-read-wait", "gatt-read-cancel"}
-)
-# One cycle's record: the scan, the link, one read and the end. A repeating scene asserts
-# this for every cycle's own ledger snapshot.
-_RECOVERY_CYCLE_LEDGER = (
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "gatt-read",
-    "gatt-read-wait",
-)
-_RECOVERY_LAST_CYCLE_LEDGER = _RECOVERY_CYCLE_LEDGER + ("close",)
-# The background scene's record: one session, one scan, one link, one subscription, two pulls
-# (collapsed to one `notify-pull` entry by `_collapse`), and one close — proving no silent
-# reconnect or re-subscribe occurred across the background/foreground cycle.
-BACKGROUND_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "notify-enable",
-    "notify-enable-wait",
-    "notify-pull",
-    "close",
-)
-# The write-reject scene's record: the same prefix, then a read, a refused write whose wait
-# is the one failed action, a read that proves nothing moved, and a write that succeeds.
-WRITE_REJECT_LEDGER = CANCELLATION_LEDGER_PREFIX + (
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-write",
-    "gatt-write-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "gatt-write",
-    "gatt-write-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "close",
-)
-# The operator's own end: the read proving the link worked, the subscription that made the
-# lane a fact, the one emitted value, and then the command this scene itself submitted. The
-# ledger is the second witness that the end was a command, not an observation — a peer-initiated
-# end has no `disconnect` entry at all (see `_RECOVERY_CYCLE_LEDGER`).
-DISCONNECT_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "notify-enable",
-    "notify-enable-wait",
-    "notify-pull",
-    "disconnect",
-    "disconnect-wait",
-    "close",
-)
-# The connect the peer cannot answer: the App's own record is the preamble, a scan that
-# reached the peer, one accepted submission, one failed wait — and nothing else. The attempt
-# is only a submission: no discovery, read, write or subscription may follow it.
-CONNECT_FAILURE_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "close",
-)
-# Cancelling an in-flight standing connect (`auto-connect`): the wait fails as cancelled while
-# cancel-connect succeeds. Both relative orderings between auto-connect-wait and cancel-connect
-# are accepted.
-CANCEL_CONNECT_LEDGERS = frozenset(
-    {
-        (
-            "start",
-            "begin-scan",
-            "scan-start-wait",
-            "scan-pull",
-            "scan-stop",
-            "auto-connect",
-            "auto-connect-wait",
-            "cancel-connect",
-            "close",
-        ),
-        (
-            "start",
-            "begin-scan",
-            "scan-start-wait",
-            "scan-pull",
-            "scan-stop",
-            "auto-connect",
-            "cancel-connect",
-            "auto-connect-wait",
-            "close",
-        ),
-    }
-)
-# Facts about the link, in the order the scene asks for them: query before request (the
-# baseline a request must move), and the cache refresh last, because invalidating the topology
-# is the one fact that can retire the platform's own GATT handles.
-LINK_FACTS_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "mtu-query",
-    "mtu-query-wait",
-    "mtu-request",
-    "mtu-request-wait",
-    # The same query again: the second read is the request's *effect*, not its receipt.
-    "mtu-query",
-    "mtu-query-wait",
-    "phy-query",
-    "phy-query-wait",
-    "phy-request",
-    "phy-request-wait",
-    "phy-query",
-    "phy-query-wait",
-    "priority",
-    "priority-wait",
-    "refresh",
-    "refresh-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "gatt-write",
-    "gatt-write-wait",
-    "gatt-read",
-    "gatt-read-wait",
-    "close",
-)
-# The CCCD scene's record: four descriptor reads, each placed where it proves something.
-# The order is the plan's order, not a convenient one: read the cleared CCCD *before* the
-# direct write (so a cleared value cannot be our own write's doing), and read it again after
-# the write (so "unchanged" is a fresh read, not a carried-over value).
-DESCRIPTOR_IO_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "gatt-discover",
-    "gatt-discover-wait",
-    "descriptor-read",
-    "descriptor-read-wait",
-    "notify-enable",
-    "notify-enable-wait",
-    "descriptor-read",
-    "descriptor-read-wait",
-    "notify-disable",
-    "notify-disable-wait",
-    "descriptor-read",
-    "descriptor-read-wait",
-    "descriptor-write",
-    "descriptor-write-wait",
-    # `cccd-unchanged` and `cud-initial` are adjacent descriptor reads, so `_collapse_retries`
-    # collapses them into one pair; `descriptorReadTotal` monotonicity proves all 6 reads ran.
-    "descriptor-read",
-    "descriptor-read-wait",
-    "descriptor-write",
-    "descriptor-write-wait",
-    "descriptor-read",
-    "descriptor-read-wait",
-    "close",
-)
-# Unified inventory + adopt + no-scan reconnect record: one scan, one link, connected
-# inventory query, key adopt (synchronous), platform adopt (operation), bonded & companion
-# queries, disconnect, and a second connect with zero scan commands in between.
-INVENTORY_ADOPT_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "connect",
-    "connect-wait",
-    "devices-query",
-    "devices-query-wait",
-    "adopt",
-    "adopt-platform",
-    "adopt-platform-wait",
-    "devices-query",
-    "devices-query-wait",
-    "devices-query",
-    "devices-query-wait",
-    "disconnect",
-    "disconnect-wait",
-    "connect",
-    "connect-wait",
-    "close",
-)
-# The standing-request scene: both Android and iOS natively support standing auto-connect,
-# so both platforms must record a succeeded auto-connect submission and wait.
-AUTO_CONNECT_LEDGER = (
-    "start",
-    "begin-scan",
-    "scan-start-wait",
-    "scan-pull",
-    "scan-stop",
-    "auto-connect",
-    "auto-connect-wait",
-    "close",
-)
-# A platform's own "this capability does not exist here", as the Rust engine composes it.
-UNSUPPORTED_CODE = "bleng.dispatch_rejected.not_supported"
-
-
-def is_not_supported(value: str) -> bool:
-    """Whether a failure identity or ledger detail names the platform's own `not_supported`.
-
-    The Rust engine composes the code as `<path>.not_supported`: `bleng.dispatch_rejected.…` when
-    the engine refuses a submission, and `bleng.operation.…` when the backend reports the refusal
-    as the operation's own terminal (Android's adapter power request takes that path). One answer,
-    two shapes — so this checks the terminal segment of the *code*, never the message, and never
-    one full string: matching that single string judged a correct platform refusal as a failure
-    (measured on `adapter-control`, 2026-11-26).
-    """
-    code = value.split(":", 1)[0].strip()
-    return code == "not_supported" or code.endswith(".not_supported")
-
 
 _MTU_LIMITS = re.compile(r"(?:[0-9]+|none)/(?:[0-9]+|none)")
 _PHY_PAIR = re.compile(r"(?:le1m|le2m|leCoded)/(?:le1m|le2m|leCoded)")
@@ -1053,10 +600,10 @@ class NativeSceneDriver:
                             retained = self._retained(
                                 raw / self._scene.name / str(self._run_id)
                             )
-                        except RuntimeError:
+                        except (OSError, ValueError, RuntimeError):
                             retained = None
-                        if retained is not None:
-                            keep = self._run_document or retained
+                        keep = self._run_document or retained
+                        if keep is not None:
                             self._run_document = keep
                             per_phase.setdefault(self._phases[0].name, keep)
                         raise
@@ -1081,7 +628,7 @@ class NativeSceneDriver:
                                 per_phase[phase.name] = self._retained(
                                     raw / phase.name / str(self._run_id)
                                 )
-                            except RuntimeError:
+                            except (OSError, ValueError, RuntimeError):
                                 pass
                             raise
                 _remaining(deadline)
@@ -1101,7 +648,20 @@ class NativeSceneDriver:
                     self._require_fault_target(per_phase, operation)
             except BaseException as error:  # noqa: BLE001 -- publish, then re-raise
                 failure = error
-            self._publish(raw, scene, per_phase, failure)
+            if failure is None:
+                self._publish(raw, scene, per_phase, None)
+            else:
+                try:
+                    self._publish(raw, scene, per_phase, failure)
+                except Exception as publish_error:  # noqa: BLE001 -- retain primary failure
+                    failure.add_note(
+                        f"driver witness publication failed: {publish_error}"
+                    )
+                except BaseException as publish_abort:  # noqa: BLE001 -- preserve both interrupts
+                    raise builtins.BaseExceptionGroup(
+                        "driver witness publication interrupted while handling primary failure",
+                        [failure, publish_abort],
+                    ) from failure
         if failure is not None:
             raise failure
         for observation in observations:
@@ -1256,7 +816,12 @@ class NativeSceneDriver:
         path = run_dir / "result.json"
         if not path.is_file():
             raise RuntimeError("the scene driver published no result at all")
-        return json.loads(path.read_text(encoding="utf-8"))
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError(  # noqa: TRY004
+                "retained scene driver result must be a JSON object"
+            )
+        return parsed
 
     def _host_action(self, action: str, options: dict[str, Any]) -> None:
         """Perform the host's own single-protocol ``nrfix gatt`` step between App phases."""
@@ -1350,10 +915,28 @@ class NativeSceneDriver:
                 self._advertising_withdrawn = False
             else:
                 # Advertising was never withdrawn (e.g. persistent advertising resumed automatically
-                # after `drop` / `inventory-adopt` disconnect). Query board state to confirm
-                # Advertising mode without overwriting or restarting the frozen profile ADV_IND.
+                # after `drop` / `inventory-adopt` disconnect). Poll board state briefly so a
+                # millisecond-scale Connected -> Advertising transition never fails spuriously.
+                resume_deadline = min(_remaining(deadline), 5.0) + time.monotonic()
                 event = controller.query_state(timeout=_remaining(deadline))
-                if event.get("mode") != 1 or event.get("active_connections") != 0:
+
+                def _is_idle_advertising(state: Any) -> bool:
+                    return (
+                        isinstance(state, dict)
+                        and type(state.get("mode")) is int
+                        and state["mode"] == 1
+                        and type(state.get("active_connections")) is int
+                        and state["active_connections"] == 0
+                    )
+
+                while (
+                    not _is_idle_advertising(event)
+                    and time.monotonic() < resume_deadline
+                ):
+                    time.sleep(0.1)
+                    require_authority()
+                    event = controller.query_state(timeout=_remaining(deadline))
+                if not _is_idle_advertising(event):
                     raise RuntimeError(
                         "fixture did not resume idle advertising after disconnect: "
                         f"mode={event.get('mode')!r} "
@@ -2927,7 +2510,7 @@ class NativeSceneDriver:
         expected_write = (
             f"{characteristic}: wrote {len(write_payload)} bytes (withResponse)"
         )
-        if post_write != expected_write:
+        if post_write.casefold() != expected_write.casefold():
             raise RuntimeError(
                 "post-refresh large-MTU GATT write returned unexpected receipt: "
                 f"{post_write!r} != {expected_write!r}"
@@ -3511,21 +3094,19 @@ class NativeSceneDriver:
                         "the advertisement this scene matched does not name the fixture: "
                         + seen[:200]
                     )
-                if "rssi=" in seen:
-                    rssi_match = re.search(r"rssi=(-?[0-9]{1,4})\b", seen)
-                    if rssi_match is None or not (-127 <= int(rssi_match.group(1)) < 0):
-                        raise RuntimeError(
-                            "the matched advertisement carries an unusable RSSI: "
-                            + seen[:200]
-                        )
-                if "connectable=" in seen and "connectable=true" not in seen:
+                rssi_match = re.search(r"rssi=(-?[0-9]{1,4})\b", seen)
+                if rssi_match is None or not (-127 <= int(rssi_match.group(1)) < 0):
+                    raise RuntimeError(
+                        "the matched advertisement carries an unusable RSSI: "
+                        + seen[:200]
+                    )
+                if "connectable=true" not in seen:
                     raise RuntimeError(
                         "the matched advertisement is not connectable: " + seen[:200]
                     )
-                if (
-                    self._service_filter is not None
-                    and "services=" in seen
-                    and self._service_filter.lower() not in seen.lower()
+                if self._service_filter is not None and (
+                    "services=" not in seen
+                    or self._service_filter.lower() not in seen.lower()
                 ):
                     raise RuntimeError(
                         f"the matched advertisement does not advertise service "
@@ -3660,6 +3241,7 @@ class NativeSceneDriver:
         """Write the driver's witnesses; a failed scene still explains itself."""
         phases: list[dict[str, Any]] = []
         published_once: set[str] = set()
+        scene_artifact: dict[str, str] | None = None
         for phase in self._phases:
             result = per_phase.get(phase.name)
             entry: dict[str, Any] = {
@@ -3678,23 +3260,34 @@ class NativeSceneDriver:
                     # derivation consumed.
                     run_name = f"scene-{_slug(self._scene.name)}.json"
                     if run_name not in published_once:
-                        publish_new_json(self._output / run_name, self._run_document)
+                        run_path = self._output / run_name
+                        publish_new_json(run_path, self._run_document)
+                        scene_artifact = {
+                            "path": run_name,
+                            "sha256": sha256_file(run_path),
+                        }
                         published_once.add(run_name)
                 published = f"phase-{_slug(phase.name)}.json"
                 receipt_name = f"receipt-{_slug(phase.name)}.json"
+                published_path = self._output / published
+                receipt_path = self._output / receipt_name
                 if published not in published_once:
-                    publish_new_json(self._output / published, result)
+                    publish_new_json(published_path, result)
                     if isinstance(result.get("receipt"), dict):
-                        publish_new_json(self._output / receipt_name, result["receipt"])
+                        publish_new_json(receipt_path, result["receipt"])
                     published_once.add(published)
                 entry.update(
                     result=published,
+                    result_sha256=sha256_file(published_path),
                     status=result.get("status", "failed"),
                     step_seconds_total=result.get("step_seconds_total"),
                 )
+                if receipt_path.is_file():
+                    entry["receipt"] = receipt_name
+                    entry["receipt_sha256"] = sha256_file(receipt_path)
                 self._publish_diagnostics(raw, phase, result)
             phases.append(entry)
-        record = {
+        record: dict[str, Any] = {
             "schema_version": 1,
             "scope": self.record_scope,
             "run_id": self._run_id,
@@ -3711,6 +3304,8 @@ class NativeSceneDriver:
             if failure is None
             else "".join(format_exception_only(failure)).strip(),
         }
+        if scene_artifact is not None:
+            record["scene_artifact"] = scene_artifact
         if isinstance(self._run_document, dict) and "resources" in self._run_document:
             record["resources"] = self._run_document["resources"]
         if scene.kind in FAULT_KINDS:

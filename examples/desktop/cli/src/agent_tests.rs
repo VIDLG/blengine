@@ -123,3 +123,66 @@ fn writing_creates_the_declaration_and_tightens_the_socket_directory() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn validate_rejects_relative_and_bare_socket_paths() {
+    for relative in [
+        PathBuf::from("./desktop.sock"),
+        PathBuf::from("desktop.sock"),
+    ] {
+        let mut plan = AgentPlan::for_home(
+            Path::new("/tmp/bleng-agent-home"),
+            PathBuf::from("/usr/local/bin/bleng-desktop"),
+            "fake".to_owned(),
+        );
+        plan.socket = relative;
+        let err = plan
+            .validate()
+            .expect_err("relative socket path must be rejected before launchd plist generation");
+        assert!(err.contains("absolute"), "unexpected error: {err}");
+    }
+}
+
+#[test]
+fn validate_rejects_control_characters_in_socket_path() {
+    for bad in [
+        "/tmp/bleng\n.sock",
+        "/tmp/bleng\r.sock",
+        "/tmp/bleng\x7f.sock",
+    ] {
+        let mut plan = AgentPlan::for_home(
+            Path::new("/tmp/bleng-agent-home"),
+            PathBuf::from("/usr/local/bin/bleng-desktop"),
+            "fake".to_owned(),
+        );
+        plan.socket = PathBuf::from(bad);
+        let err = plan
+            .validate()
+            .expect_err("control characters in socket path must be rejected");
+        assert!(
+            err.contains("control characters"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn write_handles_bare_plist_path_without_failing_on_empty_parent() {
+    let root = PathBuf::from("/tmp").join(format!("bleng-agent-bare-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut plan = AgentPlan::for_home(
+        &root,
+        PathBuf::from("/opt/bleng-desktop"),
+        "fake".to_owned(),
+    );
+    // Use an empty-parent bare filename relative to a temp working directory? Even simpler:
+    // test with an absolute path under root and verify validate()+write() handle bare parents
+    // cleanly by temporarily pointing plist_path to a bare name inside a unique file cleaned up.
+    let bare_name = format!(".bleng-bare-agent-test-{}.plist", std::process::id());
+    plan.plist_path = PathBuf::from(&bare_name);
+    let result = plan.write();
+    let _ = std::fs::remove_file(&bare_name);
+    let _ = std::fs::remove_dir_all(&root);
+    result.expect("bare plist_path with empty parent must not fail in create_dir_all(\"\")");
+}

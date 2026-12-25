@@ -22,6 +22,7 @@ mod bond;
 mod companion;
 mod io;
 mod jni_bridge;
+mod lifetime;
 mod link;
 mod mapper;
 mod model;

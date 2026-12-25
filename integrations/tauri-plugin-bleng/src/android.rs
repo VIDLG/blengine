@@ -23,6 +23,9 @@ use tauri::{AppHandle, Manager, Runtime};
 const PERMISSION_DIALOG_TIMEOUT: Duration = Duration::from_secs(60);
 /// Avoid per-GATT-call JNI round trips while still re-checking shortly after a revocation.
 const PERMISSION_GRANT_CACHE_TTL: Duration = Duration::from_secs(5);
+/// Back off implicit background permission dialogs after an explicit denial so subsequent BLE
+/// commands do not storm the Activity; explicit `request_permissions` still prompts immediately.
+const PERMISSION_DENIED_BACKOFF: Duration = Duration::from_secs(30);
 
 pub(crate) struct PermissionRequest<R: Runtime> {
     handle: PluginHandle<R>,
@@ -30,6 +33,8 @@ pub(crate) struct PermissionRequest<R: Runtime> {
     asking: tokio::sync::Mutex<()>,
     /// Timestamp when `checkPermissions`/`requestPermissions` last observed `"granted"`.
     granted_at: std::sync::Mutex<Option<std::time::Instant>>,
+    /// Timestamp when `checkPermissions`/`requestPermissions` last observed `"denied"`.
+    denied_at: std::sync::Mutex<Option<std::time::Instant>>,
     /// Coalesces concurrent fire-and-forget asks while one dialog is already in flight.
     in_flight: AtomicBool,
 }
@@ -40,43 +45,84 @@ impl<R: Runtime> PermissionRequest<R> {
             handle,
             asking: tokio::sync::Mutex::new(()),
             granted_at: std::sync::Mutex::new(None),
+            denied_at: std::sync::Mutex::new(None),
             in_flight: AtomicBool::new(false),
         }
     }
 
-    fn set_granted(&self, is_granted: bool) {
-        let mut slot = self
+    fn record_answer(&self, answer: Option<&str>, from_request: bool) {
+        let now = std::time::Instant::now();
+        let mut granted = self
             .granted_at
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *slot = is_granted.then(std::time::Instant::now);
+        let mut denied = self
+            .denied_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match answer {
+            Some("granted") => {
+                *granted = Some(now);
+                *denied = None;
+            }
+            Some("denied") | Some("prompt-with-rationale") => {
+                // Android 12+ returns "prompt-with-rationale" on the first denial; back off
+                // immediately so background BLE commands do not pop up a second dialog and
+                // permanently lock the app into "Never ask again".
+                *granted = None;
+                *denied = Some(now);
+            }
+            Some("prompt") if from_request => {
+                *granted = None;
+                *denied = Some(now);
+            }
+            _ => {
+                // Keep any active denial/dismissal backoff intact across read-only
+                // `check_permissions` probes or transient bridge errors; only an explicit
+                // `"granted"` answer or natural 30-second expiry clears `denied_at`.
+                *granted = None;
+            }
+        }
     }
 
-    fn is_recently_granted(&self) -> bool {
-        let slot = self
+    fn should_skip_background_ask(&self) -> bool {
+        let recently_granted = self
             .granted_at
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        slot.is_some_and(|at| at.elapsed() < PERMISSION_GRANT_CACHE_TTL)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some_and(|at| at.elapsed() < PERMISSION_GRANT_CACHE_TTL);
+        if recently_granted {
+            return true;
+        }
+        self.denied_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some_and(|at| at.elapsed() < PERMISSION_DENIED_BACKOFF)
     }
 
     /// The state now, without asking.
     async fn state(&self) -> Option<String> {
         let state = self.call("checkPermissions").await;
-        self.set_granted(state.as_deref() == Some("granted"));
+        self.record_answer(state.as_deref(), false);
         state
     }
 
     /// Asks for the radio permission, raising the dialog when it is not already granted.
-    async fn request(&self) -> Option<String> {
+    async fn request(&self, respect_backoff: bool) -> Option<String> {
         let _one_dialog = self.asking.lock().await;
+        if respect_backoff && self.should_skip_background_ask() {
+            return None;
+        }
         if let Some(state) = self.state().await
             && state == "granted"
         {
             return Some(state);
         }
+        if respect_backoff && self.should_skip_background_ask() {
+            return None;
+        }
         let result = self.call("requestPermissions").await;
-        self.set_granted(result.as_deref() == Some("granted"));
+        self.record_answer(result.as_deref(), true);
         result
     }
 
@@ -185,7 +231,7 @@ pub(crate) async fn permissions<R: Runtime>(
 ) -> Option<AuthorizationState> {
     let bridge = app.try_state::<Arc<PermissionRequest<R>>>()?;
     let answer = if ask {
-        bridge.request().await
+        bridge.request(false).await
     } else {
         bridge.state().await
     };
@@ -196,7 +242,7 @@ fn spawn_permission_request<R: Runtime>(app: &AppHandle<R>) {
     let Some(bridge) = app.try_state::<Arc<PermissionRequest<R>>>() else {
         return;
     };
-    if bridge.is_recently_granted() {
+    if bridge.should_skip_background_ask() {
         return;
     }
     if bridge
@@ -216,6 +262,6 @@ fn spawn_permission_request<R: Runtime>(app: &AppHandle<R>) {
             }
         }
         let _guard = Guard(&bridge);
-        let _ = bridge.request().await;
+        let _ = bridge.request(true).await;
     });
 }

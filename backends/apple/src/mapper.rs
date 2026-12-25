@@ -28,8 +28,15 @@ pub(crate) fn ns_uuid_string(uuid: &NSUUID) -> String {
     uuid.UUIDString().to_string().to_lowercase()
 }
 
-pub(crate) fn cb_uuid(value: &BluetoothUuid) -> Retained<CBUUID> {
-    unsafe { CBUUID::UUIDWithString(&ns_string(&value.value)) }
+pub(crate) fn cb_uuid(
+    value: &BluetoothUuid,
+) -> Result<Retained<CBUUID>, bleng_core::CommandDispatchError> {
+    let canonical = BluetoothUuid::canonicalize(&value.value).ok_or_else(|| {
+        bleng_core::CommandDispatchError::InvalidRequest {
+            detail: format!("`{}` is not a valid Bluetooth UUID", value.value),
+        }
+    })?;
+    Ok(unsafe { CBUUID::UUIDWithString(&ns_string(&canonical.value)) })
 }
 
 /// The canonical 128-bit spelling of a native UUID.
@@ -290,7 +297,7 @@ pub(crate) fn advertisement(
         manufacturer_data,
         service_data,
         // CoreBluetooth reports 127 (0x7F) when RSSI is unavailable; map to None so min_rssi is never bypassed.
-        rssi: (raw_rssi != 127).then_some(raw_rssi),
+        rssi: bleng_backend_kit::scan::normalize_rssi(raw_rssi),
         connectable,
     }
 }

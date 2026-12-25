@@ -98,6 +98,8 @@ export default function App() {
   const [permission, setPermission] = useState<PermissionsView | null>(null);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [connection, setConnection] = useState<string | null>(null);
+  const connectionRef = useRef<string | null>(null);
+  connectionRef.current = connection;
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("starting…");
   const [error, setError] = useState<string | null>(null);
@@ -265,16 +267,27 @@ export default function App() {
       }
       stopEndWatchRef.current?.();
       stopEndWatchRef.current = null;
-      setConnection(view.connection);
-      setMessage(`connected ${view.connection}`);
       // The link's end is a retained fact, so watching resolves even if the peer drops before we ask.
-      const stop = await watchEnd(view.connection, (end) => {
-        if (!mountedRef.current) return;
-        setConnection((current) => (current === view.connection ? null : current));
-        setMessage(
-          `link ended by ${end.reason}` + (end.message === null ? "" : `: ${end.message}`),
-        );
-      });
+      let stop: StopListening;
+      let endedDuringWatch = false;
+      try {
+        stop = await watchEnd(view.connection, (end) => {
+          endedDuringWatch = true;
+          if (!mountedRef.current) return;
+          if (connectionRef.current === view.connection) {
+            connectionRef.current = null;
+          }
+          setConnection((current) => (current === view.connection ? null : current));
+          setMessage(
+            `link ended by ${end.reason}` + (end.message === null ? "" : `: ${end.message}`),
+          );
+        });
+      } catch (watchError) {
+        await beginDisconnect(view.connection)
+          .then((op) => op.wait(PULL_TIMEOUT_MS))
+          .catch(() => {});
+        throw watchError;
+      }
       if (!mountedRef.current) {
         stop();
         await beginDisconnect(view.connection)
@@ -282,7 +295,14 @@ export default function App() {
           .catch(() => {});
         return;
       }
+      if (endedDuringWatch) {
+        stop();
+        return;
+      }
       stopEndWatchRef.current = stop;
+      connectionRef.current = view.connection;
+      setConnection(view.connection);
+      setMessage(`connected ${view.connection}`);
     } catch (rejection) {
       if (link !== null && isIdle(rejection)) {
         await retireConnect(link);
@@ -301,15 +321,22 @@ export default function App() {
     setBusy(true);
     try {
       const capability = await beginDisconnect(id);
-      await capability.wait();
+      await capability.wait(10_000);
       stopEndWatchRef.current?.();
       stopEndWatchRef.current = null;
       if (mountedRef.current) {
+        if (connectionRef.current === id) {
+          connectionRef.current = null;
+        }
         setConnection((current) => (current === id ? null : current));
         setMessage(`disconnected ${id}`);
       }
     } catch (rejection) {
-      if (mountedRef.current) setError(failureText(rejection));
+      if (mountedRef.current && connectionRef.current === id) {
+        // Only surface the error if watchEnd did not already observe the link end concurrently;
+        // when watchEnd already cleared connectionRef, keep its passive link-end message intact.
+        setError(failureText(rejection));
+      }
     } finally {
       busyRef.current = false;
       if (mountedRef.current) setBusy(false);
@@ -373,7 +400,7 @@ export default function App() {
             <Button
               size="sm"
               label="Scan 10 s"
-              isDisabled={busy}
+              isDisabled={busy || status === null}
               onClick={() => void scan()}
             />
             <Button

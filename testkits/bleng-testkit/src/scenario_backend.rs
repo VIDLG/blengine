@@ -113,6 +113,11 @@ impl BleBackend for ScenarioBackend {
         ingress: Arc<BackendEventIngressHandle>,
     ) -> Result<(), BackendError> {
         let mut current = self.state.ingress.lock().unwrap();
+        if self.state.disposed.load(Ordering::Acquire) {
+            return Err(BackendError::BackendAssembly {
+                detail: "event ingress cannot be bound after disposal".to_owned(),
+            });
+        }
         if current.is_some() {
             return Err(BackendError::BackendAssembly {
                 detail: "event ingress is already bound".to_owned(),
@@ -130,6 +135,9 @@ impl BleBackend for ScenarioBackend {
         &self,
         _request: CancelOperationRequest,
     ) -> Result<CancelOutcome, CommandDispatchError> {
+        if self.state.disposed.load(Ordering::Acquire) {
+            return Err(CommandDispatchError::Closed);
+        }
         match self.state.cancellation_policy {
             CancellationPolicy::Accept => Ok(CancelOutcome::Requested),
             CancellationPolicy::Reject => Ok(CancelOutcome::NotCancellable),

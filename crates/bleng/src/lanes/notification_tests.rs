@@ -582,3 +582,27 @@ fn poisoned_lane_reports_unavailable_fail_closed() {
         Err(NotificationDeliveryError::Unavailable)
     );
 }
+
+#[test]
+fn late_start_failed_never_flips_already_observed_unbound_ended_terminal() {
+    let delivery = NotificationDelivery::new(ENABLE_CMD.into(), source());
+    delivery.offer(&BleEvent::GattInvalidated {
+        connection_id: CONN_ID.into(),
+        gatt_session_id: SESSION_ID.into(),
+    });
+    assert_eq!(
+        next_ready(&delivery),
+        Ok(NotificationEvent::Ended(NotificationEnd {
+            reason: NotificationEndReason::GattInvalidated,
+        }))
+    );
+
+    // A late start-failed signal must not contradict the already-observed Ended terminal.
+    crate::runtime::StartFailureTarget::mark_start_failed(&delivery);
+    assert_eq!(
+        next_ready(&delivery),
+        Ok(NotificationEvent::Ended(NotificationEnd {
+            reason: NotificationEndReason::GattInvalidated,
+        }))
+    );
+}

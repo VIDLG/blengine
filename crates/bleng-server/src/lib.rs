@@ -10,6 +10,8 @@
 //! The crate embeds no UI and ships no binary: a dashboard is passed to
 //! [`serve::serve_config_with_dashboard`] by whoever built one.
 
+#![deny(unsafe_code)]
+
 pub mod frame;
 mod http;
 pub use bleng_wire as protocol;

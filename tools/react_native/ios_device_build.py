@@ -17,14 +17,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+from tools.io import host_command
 from tools.platform.ios import preflight as ios_preflight
 from tools.platform.ios.app_artifact import fingerprint as tree_sha256
 from tools.react_native.ios_consumer import (
+    DEVICE_BUILD_SECONDS,
     DEVICE_DERIVED_DATA,
     HOST_SCHEME,
     HOST_XCODEPROJ,
     IOS_ROOT,
     NATIVE_TEST_TARGET,
+    _build_lock,
     build,
     signed_bundle_id,
 )
@@ -125,10 +128,25 @@ def main(argv: list[str] | None = None) -> int:
         "ENABLE_TESTABILITY=YES",
         "build-for-testing",
     ]
-    completed = subprocess.run(
-        command, cwd=IOS_ROOT, text=True, encoding="utf-8", check=False
-    )
+    try:
+        with _build_lock():
+            completed = host_command.run(
+                command,
+                cwd=IOS_ROOT,
+                timeout=DEVICE_BUILD_SECONDS,
+                check=False,
+            )
+    except (
+        host_command.HostCommandError,
+        subprocess.TimeoutExpired,
+        RuntimeError,
+    ) as error:
+        print(f"formal_ios_device_test_build=failed error={error}", file=sys.stderr)
+        return 2
     if completed.returncode:
+        tail = "\n".join((completed.stdout or "").splitlines()[-80:])
+        if tail:
+            print(tail, file=sys.stderr)
         print(
             f"formal_ios_device_test_build=failed exit={completed.returncode}",
             file=sys.stderr,

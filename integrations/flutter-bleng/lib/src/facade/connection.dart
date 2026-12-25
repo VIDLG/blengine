@@ -56,7 +56,11 @@ class BlengConnection {
     final otherNative = other._connection;
     if (selfNative is ffi.CentralConnection &&
         otherNative is ffi.CentralConnection) {
-      return selfNative.sameConnection(other: otherNative);
+      try {
+        return selfNative.sameConnection(other: otherNative);
+      } catch (_) {
+        return false;
+      }
     }
     return identical(selfNative, otherNative);
   }

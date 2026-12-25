@@ -307,7 +307,11 @@ fn bounded_scan_keeps_unclaimed_control_and_single_waiter() {
     let busy = block(commands::begin_scan(state(&app), Some(30), None)).unwrap_err();
     assert_eq!(busy.code, "scan_active");
 
-    let primary = host.begin_wait(start.operation).unwrap();
+    let (primary, _) = host
+        .begin_wait_matching(start.operation, "wait_scan_started", |submitted| {
+            submitted.into_scan_start()
+        })
+        .unwrap();
     let second = block(commands::wait_scan_started(
         state(&app),
         start.operation,
@@ -2116,7 +2120,11 @@ fn lifecycle_pruning_requires_a_retained_connection_end() {
         .unwrap();
     block(async { tokio::time::timeout(WAIT, lane.next_end()).await.unwrap() }).unwrap();
     assert_eq!(host.prune_submissions_older_than(WAIT), 0);
-    let guard = host.begin_wait(ended.operation).unwrap();
+    let (guard, _) = host
+        .begin_wait_matching(ended.operation, "wait_connect", |submitted| {
+            submitted.into_connect()
+        })
+        .unwrap();
     assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 0);
     drop(guard);
     assert_eq!(host.prune_submissions_older_than(Duration::ZERO), 1);
@@ -2333,8 +2341,11 @@ fn lifecycle_reopen_rejects_old_wait_publication() {
     let operation = block(commands::begin_connect(state(&app), PEER.to_owned()))
         .unwrap()
         .operation;
-    let guard = host.begin_wait(operation).unwrap();
-    let (command, lane) = guard.clone_submitted().into_connect().unwrap();
+    let (guard, (command, lane)) = host
+        .begin_wait_matching(operation, "wait_connect", |submitted| {
+            submitted.into_connect()
+        })
+        .unwrap();
     // Prove the old link actually succeeded before retiring it with its result unclaimed.
     let query = block(commands::begin_device_query(
         state(&app),
@@ -2523,9 +2534,15 @@ fn submission_cap_rejects_before_native_submit_and_prunes_abandoned() {
     // times out and restores the ticket before the secondary wait calls `finish_submission`.
     {
         let app_state = state(&app);
-        let primary = app_state.begin_wait(op).expect("primary wait claims guard");
-        let secondary_guard = app_state
-            .begin_wait(op)
+        let (primary, _) = app_state
+            .begin_wait_matching(op, "wait_operation", |submitted| {
+                submitted.into_generic_wait()
+            })
+            .expect("primary wait claims guard");
+        let (secondary_guard, _) = app_state
+            .begin_wait_matching(op, "wait_operation", |submitted| {
+                submitted.into_generic_wait()
+            })
             .expect("secondary wait claims concurrent guard");
         // Primary times out first (restoring the ticket in `bleng`).
         let timeout: Result<(), Failure> = Err(Failure::terminal(
@@ -2548,7 +2565,11 @@ fn submission_cap_rejects_before_native_submit_and_prunes_abandoned() {
     // Once a solo wait observes `bleng.operation_result_consumed` with no overlapping wait,
     // `finish_submission` MUST retire the slot so it never leaks forever.
     let app_state = state(&app);
-    let solo = app_state.begin_wait(op).expect("solo wait claims guard");
+    let (solo, _) = app_state
+        .begin_wait_matching(op, "wait_operation", |submitted| {
+            submitted.into_generic_wait()
+        })
+        .expect("solo wait claims guard");
     let consumed: Result<(), Failure> = Err(Failure::operation(
         "bleng.operation_result_consumed",
         "already consumed",
@@ -3059,4 +3080,173 @@ fn adapter_next_without_installed_state_returns_shutting_down() {
     let failure = block(super::adapter_next(app.handle(), 0, Some(100)))
         .expect_err("adapter_next before plugin install must fail closed, not panic");
     assert_eq!(failure.code, Failure::shutting_down().code);
+}
+
+#[test]
+fn invalid_timeout_or_wrong_wait_verb_does_not_disturb_submission_slot() {
+    let app = assembled();
+    let start = block(commands::begin_scan(state(&app), None, None)).expect("scan begins");
+    // Wrong verb (`wait_connect`) and invalid timeout (0 ms) must reject before mutating wait_epoch.
+    let bad_timeout = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        Some(0),
+    ))
+    .expect_err("zero timeout rejected");
+    assert_eq!(bad_timeout.code, "invalid_timeout");
+    let wrong_verb = block(commands::wait_connect(
+        state(&app),
+        start.operation,
+        Some(5_000),
+    ))
+    .expect_err("wrong wait verb rejected");
+    assert_eq!(wrong_verb.code, "wrong_operation");
+
+    // The submission remains intact for the matching wait verb.
+    let started = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        Some(5_000),
+    ))
+    .expect("matching wait_scan_started still succeeds");
+    assert!(!started.session.is_empty());
+}
+
+#[test]
+fn dropped_wait_operation_for_stop_scan_is_cancel_safe_and_retires_scan() {
+    let app = assembled();
+    let start = block(commands::begin_scan(state(&app), None, None)).expect("scan begins");
+    let started = block(commands::wait_scan_started(
+        state(&app),
+        start.operation,
+        Some(5_000),
+    ))
+    .expect("scan starts");
+    let stop = block(commands::begin_scan_stop(
+        state(&app),
+        Some(started.session.clone()),
+    ))
+    .expect("scan stop submits");
+
+    // Poll the IPC wait future once so it spawns the detached wait task, then drop it to simulate
+    // a webview reload mid-wait; the spawned task must still settle the host scan state.
+    block(async {
+        {
+            let mut wait = std::pin::pin!(commands::wait_operation(
+                state(&app),
+                stop.operation,
+                Some(5_000),
+            ));
+            let waker = std::task::Waker::noop();
+            let mut cx = std::task::Context::from_waker(waker);
+            let _ = std::future::Future::poll(wait.as_mut(), &mut cx);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    });
+
+    // A follow-up `begin_scan` succeeds because `StopScan` marked the prior scan natively ended.
+    let next = block(commands::begin_scan(state(&app), None, None))
+        .expect("scan slot retired cleanly even after IPC wait future drop");
+    let _ = block(commands::wait_scan_started(
+        state(&app),
+        next.operation,
+        Some(5_000),
+    ))
+    .expect("second scan starts");
+}
+
+#[test]
+fn multi_webview_isolation_prevents_observer_from_waiting_or_cancelling_privileged_operations() {
+    let app = assembled();
+    block(commands::initialize(state(&app))).unwrap();
+    let host = state(&app);
+
+    // Privileged webview submits a device query operation.
+    let privileged_op = block(commands::begin_device_query_for_webview(
+        &host,
+        Some("admin"),
+        bleng_core::DeviceQueryKind::Connected,
+        None,
+    ))
+    .expect("privileged submission succeeds");
+
+    // Unprivileged observer webview cannot wait on or cancel admin's operation ID.
+    let stolen = block(commands::wait_operation_for_webview(
+        &host,
+        Some("observer"),
+        privileged_op.operation,
+        Some(5_000),
+    ))
+    .expect_err("observer must not steal privileged operation result");
+    assert_eq!(stolen.code, "unknown_operation");
+
+    let cancelled = block(commands::cancel_operation_for_webview(
+        &host,
+        Some("observer"),
+        privileged_op.operation,
+    ))
+    .expect_err("observer must not cancel privileged operation");
+    assert_eq!(cancelled.code, "unknown_operation");
+
+    // Privileged webview still consumes its own operation cleanly.
+    let value = block(commands::wait_operation_for_webview(
+        &host,
+        Some("admin"),
+        privileged_op.operation,
+        Some(5_000),
+    ))
+    .expect("admin can wait on its own operation");
+    assert!(value.is_array());
+}
+
+#[test]
+fn begin_adopt_platform_rejects_oversized_identity_with_input_error() {
+    let app = assembled();
+    block(commands::initialize(state(&app))).unwrap();
+    let oversized = "x".repeat(bleng_core::MAX_PLATFORM_ID_BYTES + 1);
+    let err = block(commands::begin_adopt_platform(state(&app), oversized))
+        .expect_err("oversized platform id must fail input validation");
+    assert_eq!(err.domain, FailureDomain::Input);
+    assert_eq!(err.code, "invalid_platform_id");
+}
+
+#[test]
+fn failed_begin_scan_preserves_unread_ended_scan_lane_and_fresh_ended_start_not_pruned() {
+    let app = assembled();
+    block(commands::initialize(state(&app))).unwrap();
+    let started = scan(&app, None);
+    let stop = block(commands::begin_scan_stop(state(&app), Some(started))).unwrap();
+    block(commands::wait_operation(
+        state(&app),
+        stop.operation,
+        Some(5_000),
+    ))
+    .unwrap();
+
+    // A rejected replacement begin_scan (invalid filter) must leave the ended scan lane intact so
+    // the caller can still drain its final Ended event.
+    let bad = bleng_core::ScanFilters {
+        service_uuids: vec!["not-a-uuid".to_owned()],
+        ..bleng_core::ScanFilters::default()
+    };
+    let err = block(commands::begin_scan(state(&app), None, Some(bad))).unwrap_err();
+    assert_eq!(err.code, "invalid_filter");
+    assert!(
+        state(&app).scan_lane().is_some(),
+        "failed begin_scan must not destroy unread ended scan lane"
+    );
+
+    // A fresh (< TTL) ended ScanStart slot must not be pruned prematurely by prune_locked.
+    let unwaited = block(commands::begin_scan(state(&app), Some(1), None)).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        state(&app).prune_submissions_older_than(Duration::from_secs(300)),
+        0,
+        "fresh ScanStart below TTL must not be pruned"
+    );
+    assert!(
+        state(&app)
+            .submission_or_unknown(unwaited.operation)
+            .is_ok()
+    );
 }

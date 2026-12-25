@@ -10,7 +10,7 @@ import {
   TextInput,
   VStack,
 } from "@astryxdesign/core";
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   bytesToBase64,
   buildScanFilters,
@@ -22,8 +22,11 @@ import {
 } from "@/protocol";
 import { ownGet, useDaemon, type ConnectionView, type Daemon, type DaemonState } from "@/useDaemon";
 import { isTauri } from "@/transport";
-import { SceneHarness } from "@/sceneHarness/SceneHarness";
 import { PRODUCT_NAME } from "./brand";
+
+const LazySceneHarness = lazy(() =>
+  import("@/sceneHarness/SceneHarness").then((module) => ({ default: module.SceneHarness })),
+);
 
 const PHASE_LABEL: Record<
   DaemonState["phase"],
@@ -69,6 +72,7 @@ function DaemonApp() {
 export default function App() {
   const [harnessMode, setHarnessMode] = useState<boolean>(isSceneHarnessRequested);
   const [harnessEpoch, setHarnessEpoch] = useState<number>(0);
+  const harnessEpochRef = useRef<number>(0);
 
   useEffect(() => {
     const win = window as {
@@ -93,9 +97,10 @@ export default function App() {
     };
     win.__BLENG_SET_MODE__ = apply;
     win.__BLENG_RESET_HARNESS__ = () => {
-      const next = (win.__BLENG_HARNESS_EPOCH__ ?? 0) + 1;
+      const next = Math.max(harnessEpochRef.current, win.__BLENG_HARNESS_EPOCH__ ?? 0) + 1;
+      harnessEpochRef.current = next;
       setHarnessMode(true);
-      setHarnessEpoch((epoch) => Math.max(epoch + 1, next));
+      setHarnessEpoch(next);
       return next;
     };
     if (win.__BLENG_SCENE_HARNESS__ === true) {
@@ -114,7 +119,11 @@ export default function App() {
   }, []);
 
   if (harnessMode) {
-    return <SceneHarness key={harnessEpoch} />;
+    return (
+      <Suspense fallback={null}>
+        <LazySceneHarness key={harnessEpoch} />
+      </Suspense>
+    );
   }
   return <DaemonApp />;
 }
@@ -548,13 +557,32 @@ function ConnectionSection(props: {
           ))}
         </HStack>
       )}
+      {!view.unverifiedSession && !view.discovered && view.gattSession !== null && Object.keys(view.subscriptions).length > 0 && (
+        <HStack gap={2} wrap="wrap">
+          <Text color="secondary">Reattached with active subscriptions. Discover GATT to list services or unsubscribe directly.</Text>
+          {Object.values(view.subscriptions).map((subscription) => (
+            <Button
+              key={subscription}
+              size="sm"
+              variant="secondary"
+              label={`Unsubscribe ${subscription}`}
+              onClick={() => send({ type: "unsubscribe", connection, session: view.gattSession!, subscription })}
+            />
+          ))}
+        </HStack>
+      )}
       {view.services.length === 0 ? (
         <Text color="secondary">
-          {view.gattSession === null ? "Discover GATT to list services." : "No services."}
+          {!view.discovered ? "Discover GATT to list services." : "No services."}
         </Text>
       ) : (
         view.services.map((service) => (
-          <ServiceView key={service.id} service={service} view={view} send={send} />
+          <ServiceView
+            key={`${view.connection}:${view.gattSession ?? "none"}:${service.id}`}
+            service={service}
+            view={view}
+            send={send}
+          />
         ))
       )}
     </Section>
@@ -575,7 +603,7 @@ function ServiceView(props: {
       </Text>
       {service.characteristics.map((characteristic) => (
         <CharacteristicView
-          key={characteristic.id}
+          key={`${view.connection}:${view.gattSession ?? "none"}:${characteristic.id}`}
           characteristic={characteristic}
           view={view}
           send={send}
@@ -734,7 +762,7 @@ function CharacteristicView(props: {
       </HStack>
       {characteristic.descriptors.map((descriptor) => (
         <DescriptorView
-          key={descriptor.id}
+          key={`${view.connection}:${session}:${descriptor.id}`}
           descriptorId={descriptor.id}
           uuid={descriptor.uuid}
           characteristicId={characteristic.id}

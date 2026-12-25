@@ -77,7 +77,7 @@ pub(crate) fn handle_discovery_reply(
     let Some(link) = state.connected_connection_mut(connection_id) else {
         return;
     };
-    if let Some(orphan) = &link.orphan_discovery {
+    if let Some(orphan) = link.orphans.discovery() {
         let matches = match (orphan, reply) {
             (OrphanDiscovery::Services, DiscoveryReply::Services) => true,
             (

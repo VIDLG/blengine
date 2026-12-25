@@ -35,11 +35,27 @@ function remaining(deadline: number): number {
   return ms
 }
 
+async function lifecycle(deadline: number, start: () => Promise<unknown>): Promise<void> {
+  const ms = remaining(deadline)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      start(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('dual probe lifecycle timed out')), ms)
+      }),
+    ])
+    remaining(deadline)
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 /** One scene owns one Central, including partial opens and the outstanding B reservation. */
 export class DualProbe {
   private readonly central = createBlengCentral()
   private scan?: BlengScan
+  private scanStarted = false
   private a?: Link
   private b?: Link
   private targetB?: BlengGattCharacteristic
@@ -63,9 +79,11 @@ export class DualProbe {
   }
 
   private async open(deadline: number) {
-    await this.central.initialize()
+    await lifecycle(deadline, () => this.central.initialize())
+    this.scanStarted = false
     this.scan = this.central.beginScan()
     await this.scan.waitUntilStarted(remaining(deadline))
+    this.scanStarted = true
     let a: BlengPeripheral | undefined
     let b: BlengPeripheral | undefined
     while (!a || !b) {
@@ -75,8 +93,14 @@ export class DualProbe {
       if (localName === this.target.nameA) a = peripheral
       if (localName === this.target.nameB) b = peripheral
     }
-    await this.scan.beginStop().wait(remaining(deadline))
+    const activeScan = this.scan
     this.scan = undefined
+    this.scanStarted = false
+    try {
+      await activeScan.beginStop().wait(remaining(deadline))
+    } finally {
+      try { activeScan.detach() } catch {}
+    }
 
     // The public string identity is the native peer key. Each peer connects exactly once.
     const keyA = a.key
@@ -126,7 +150,7 @@ export class DualProbe {
         await this.b.connection.beginDisconnect().wait(remaining(deadline))
         this.b = undefined
         // close() rejects on residual native resources even when isClosed is true.
-        await this.central.close()
+        await lifecycle(deadline, () => this.central.close())
         return { zero: true }
       default:
         throw new Error(`unknown dual probe phase: ${phase}`)
@@ -136,10 +160,23 @@ export class DualProbe {
   async cleanup(): Promise<void> {
     // Any submission can throw synchronously. Keep trying the remaining cleanup on failure.
     try { await this.held?.cancel() } catch {}
-    try { await this.scan?.beginStop().wait(5_000) } catch {}
+    const scan = this.scan
+    const started = this.scanStarted
+    this.scan = undefined
+    this.scanStarted = false
+    if (scan) {
+      if (started) {
+        try { await scan.beginStop().wait(5_000) } catch {}
+      } else {
+        try { await scan.cancelStart() } catch {}
+      }
+      try { scan.detach() } catch {}
+    }
     for (const link of [this.a, this.b]) {
       try { await link?.connection.beginDisconnect().wait(5_000) } catch {}
     }
-    if (!this.central.isClosed) await this.central.close()
+    if (!this.central.isClosed) {
+      await lifecycle(Date.now() + 10_000, () => this.central.close())
+    }
   }
 }

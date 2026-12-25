@@ -22,6 +22,7 @@ mod cancellation;
 mod command_progress;
 mod connection;
 mod connections;
+mod disconnect;
 mod event_buffer;
 mod gatt;
 mod initialization;
@@ -41,7 +42,7 @@ pub(super) use command_progress::{DispatchAction, DispatchResolution, Reconcilia
 pub(super) use connections::ConnectionReservations;
 pub(super) use initialization::InitializationState;
 pub(super) use io::IoKind;
-pub(super) use publication::PublicationDecision;
+pub(super) use publication::{DeferredStartAction, PublicationDecision};
 use publication::{PublicationGate, PublicationRelease, ScopedPublication};
 pub(super) use scan::ScanState;
 pub(super) use top_level::TopLevelReservations;
@@ -191,11 +192,18 @@ impl ReservationCoordinator {
         }
     }
 
-    pub(super) fn disconnect_connection(&self, command_id: CommandId) -> Option<ConnectionId> {
+    pub(super) fn disconnect_connection(
+        &self,
+        command_id: CommandId,
+    ) -> Option<(ConnectionId, CommandId)> {
         let CommandRoute::Connection { connection_id } = self.commands.route(command_id)? else {
             return None;
         };
-        (self.disconnect_command(connection_id) == Some(command_id)).then_some(connection_id)
+        if self.disconnect_command(connection_id) != Some(command_id) {
+            return None;
+        }
+        let connect_cmd = self.connections.connect_command_for_conn(connection_id)?;
+        Some((connection_id, connect_cmd))
     }
 
     fn progress(&self, command_id: CommandId) -> Option<&CommandProgress> {
@@ -275,9 +283,28 @@ impl ReservationCoordinator {
             .is_some_and(CommandProgress::is_cancellation_requested)
     }
 
-    fn take_cancellation_public_events(&mut self, command_id: CommandId) -> Vec<BleEvent> {
+    pub(super) fn defer_start_action_if_needed(
+        &mut self,
+        command_id: CommandId,
+        action: DeferredStartAction,
+    ) -> Result<(), DeferredStartAction> {
+        match self.commands.route(command_id) {
+            Some(CommandRoute::ScanStart | CommandRoute::ScanStop) => {
+                self.scan.defer_start_action_if_deferred(action)
+            }
+            Some(CommandRoute::Connection { connection_id }) => self
+                .connections
+                .defer_start_action_if_deferred_for_conn(connection_id, action),
+            _ => Err(action),
+        }
+    }
+
+    fn take_cancellation_public_events(
+        &mut self,
+        command_id: CommandId,
+    ) -> (Vec<BleEvent>, Vec<DeferredStartAction>) {
         let Some(route) = self.commands.route(command_id) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         match route {
             CommandRoute::ScanStart | CommandRoute::ScanStop => {
@@ -286,7 +313,7 @@ impl ReservationCoordinator {
             CommandRoute::Connection { connection_id } => self
                 .connections
                 .take_cancellation_public_events_for_conn(connection_id, command_id),
-            CommandRoute::Initialization | CommandRoute::TopLevel(_) => Vec::new(),
+            CommandRoute::Initialization | CommandRoute::TopLevel(_) => (Vec::new(), Vec::new()),
         }
     }
 
@@ -294,7 +321,7 @@ impl ReservationCoordinator {
         &mut self,
         command_id: CommandId,
         result: Result<bleng_core::CancelOutcome, WaiterError>,
-    ) -> Vec<BleEvent> {
+    ) -> (Vec<BleEvent>, Vec<DeferredStartAction>) {
         if let Some(progress) = self.progress_mut(command_id) {
             progress.resolve_cancellation(result);
         }
@@ -308,6 +335,21 @@ impl ReservationCoordinator {
     }
 
     fn publication_target(&self, event: &BleEvent) -> PublicationTarget {
+        match event {
+            BleEvent::AdapterSnapshotChanged { .. } => return PublicationTarget::Publish,
+            BleEvent::ScanStarted { .. }
+            | BleEvent::AdvertisementObserved { .. }
+            | BleEvent::ScanStopped { .. } => return PublicationTarget::Scan,
+            BleEvent::ConnectionStateChanged { connection_id, .. }
+            | BleEvent::NotificationStateChanged {
+                connection_id,
+                state: bleng_core::NotificationState::Disabled,
+                ..
+            } => {
+                return PublicationTarget::Connection(*connection_id);
+            }
+            _ => {}
+        }
         match self.route_for_event(event) {
             Some(CommandRoute::Connection { connection_id }) => {
                 PublicationTarget::Connection(connection_id)
@@ -374,9 +416,16 @@ impl ReservationCoordinator {
         };
         let route = self.route_for_event(&event);
         match (event, route) {
+            (event @ BleEvent::AdapterSnapshotChanged { .. }, _) => Ok(Some(event)),
             (event @ BleEvent::ConnectionStateChanged { .. }, _) => {
                 self.connections.gate_event(event)
             }
+            (
+                event @ (BleEvent::ScanStarted { .. }
+                | BleEvent::AdvertisementObserved { .. }
+                | BleEvent::ScanStopped { .. }),
+                _,
+            ) => self.scan.gate_event(event),
             (event, Some(CommandRoute::Connection { connection_id })) => {
                 self.connections.gate_event_for_conn(connection_id, event)
             }
@@ -452,10 +501,56 @@ impl ReservationCoordinator {
     }
 
     pub(super) fn record_terminal(&mut self, command_id: CommandId, error: Option<BleEventError>) {
+        let is_err = error.is_some();
         let result = error.map_or(Ok(()), Err);
         if let Some(progress) = self.progress_mut(command_id) {
             progress.record_terminal(&result);
         }
+        if is_err {
+            self.connections.on_failed_connect_terminal(command_id);
+        }
+    }
+
+    pub(super) fn is_connect_command(
+        &self,
+        connection_id: ConnectionId,
+        command_id: CommandId,
+    ) -> bool {
+        self.connections
+            .is_connect_command(connection_id, command_id)
+    }
+
+    pub(super) fn connect_command_for_conn(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Option<CommandId> {
+        self.connections.connect_command_for_conn(connection_id)
+    }
+
+    pub(super) fn connection_for_command(&self, command_id: CommandId) -> Option<ConnectionId> {
+        match self.commands.route(command_id) {
+            Some(CommandRoute::Connection { connection_id }) => Some(connection_id),
+            _ => None,
+        }
+    }
+
+    pub(super) fn connection_for_failed_connect_terminal(
+        &self,
+        command_id: CommandId,
+    ) -> Option<ConnectionId> {
+        let connection_id = self.connection_for_command(command_id)?;
+        self.connections
+            .is_failed_connect_terminal(connection_id, command_id)
+            .then_some(connection_id)
+    }
+
+    pub(super) fn is_connection_ended(&self, connection_id: ConnectionId) -> bool {
+        self.connections.is_connection_ended(connection_id)
+    }
+
+    pub(super) fn is_connection_publication_deferred(&self, connection_id: ConnectionId) -> bool {
+        self.connections
+            .is_connection_publication_deferred(connection_id)
     }
 
     pub(super) fn waiter_result(&self, command_id: CommandId) -> Option<WaiterOutcome> {
@@ -469,22 +564,30 @@ impl ReservationCoordinator {
                 .waiter_result_for_conn(connection_id, command_id),
         }
     }
+}
 
-    pub(super) fn advance_and_retire(
-        &mut self,
-    ) -> Result<Vec<(ConnectionId, CommandId)>, WaiterError> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct AdvanceRetirement {
+    pub(super) retired_connections: Vec<(ConnectionId, Vec<CommandId>)>,
+    pub(super) failed_disconnects: Vec<connections::FailedDisconnect>,
+}
+
+impl ReservationCoordinator {
+    pub(super) fn advance_and_retire(&mut self) -> Result<AdvanceRetirement, WaiterError> {
         let initialization = self.initialization.advance_after_settlement();
         let mut retired = Vec::new();
         if let Ok(Some(command_id)) = &initialization {
             retired.push(*command_id);
         }
         retired.extend(self.top_level.retire_completed());
-        let (retired_connections, failed_disconnects) =
-            self.connections.retire_completed_with_failed_disconnects();
-        retired.extend(retired_connections);
+        let connection_retirement = self.connections.retire_completed_with_failed_disconnects();
+        retired.extend(connection_retirement.retired_commands);
         retired.extend(self.scan.retire_completed());
         self.remove_commands(retired);
-        initialization.map(|_| failed_disconnects)
+        initialization.map(|_| AdvanceRetirement {
+            retired_connections: connection_retirement.retired_connections,
+            failed_disconnects: connection_retirement.failed_disconnects,
+        })
     }
 }
 
@@ -504,6 +607,58 @@ pub(super) fn is_connection_lost(event: &BleEvent, expected: ConnectionId) -> bo
             result: ConnectionStateResult::Err { .. },
         } if *connection_id == expected
     )
+}
+
+/// Delayed terminal loss correlated with the immediately preceding failed disconnect command.
+/// Both `Ok(Disconnected)` and `Err { .. }` are valid late disconnect outcomes from that attempt.
+pub(super) fn is_failed_disconnect_loss(
+    event: &BleEvent,
+    expected: ConnectionId,
+    last_failed_disconnect: Option<CommandId>,
+) -> bool {
+    matches!(
+        event,
+        BleEvent::ConnectionStateChanged {
+            command_id: Some(id),
+            connection_id,
+            result: ConnectionStateResult::Err { .. }
+                | ConnectionStateResult::Ok {
+                    state: ConnectionState::Disconnected,
+                },
+        } if *connection_id == expected && last_failed_disconnect == Some(*id)
+    )
+}
+
+pub(super) fn is_connect_terminal(event: &BleEvent, connect_cmd: CommandId) -> bool {
+    matches!(
+        event,
+        BleEvent::CommandCompleted { command_id, .. } if *command_id == connect_cmd
+    )
+}
+
+pub(super) fn is_connect_terminal_failure(event: &BleEvent, connect_cmd: CommandId) -> bool {
+    matches!(
+        event,
+        BleEvent::CommandCompleted {
+            command_id,
+            error: Some(_),
+        } if *command_id == connect_cmd
+    )
+}
+
+pub(super) fn is_connect_loss(
+    event: &BleEvent,
+    expected: ConnectionId,
+    connect_cmd: CommandId,
+) -> bool {
+    matches!(
+        event,
+        BleEvent::ConnectionStateChanged {
+            command_id: Some(id),
+            connection_id,
+            result: ConnectionStateResult::Err { .. },
+        } if *connection_id == expected && *id == connect_cmd
+    ) || is_connect_terminal_failure(event, connect_cmd)
 }
 
 pub(super) fn has_earlier_subscription_terminal(

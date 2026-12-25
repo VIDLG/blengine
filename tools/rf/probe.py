@@ -8,6 +8,7 @@ against RN, Flutter, and Tauri mobile test hosts using canonical `NrfixGattContr
 from __future__ import annotations
 
 import argparse
+import math
 import time
 import uuid
 from builtins import BaseExceptionGroup
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.peripherals.nrf52840 import slot_config
-from tests.peripherals.nrf52840.fixture_profile import load_slot_profile
+from tests.peripherals.nrf52840.fixture_profile import ProfileView, load_profile_view
 from tests.peripherals.nrf52840.nrfix_controller import (
     FaultRequest,
     GattOwnerSpec,
@@ -53,28 +54,37 @@ def _driver_name(surface: Surface, platform: str) -> str:
     return receipts.REACT_NATIVE.driver_for(platform)
 
 
-def build_probe_plan(surface: Surface, probe: str, run_id: str) -> dict[str, Any]:
+def build_probe_plan(
+    surface: Surface,
+    probe: str,
+    run_id: str,
+    profiles: dict[str, ProfileView] | None = None,
+) -> dict[str, Any]:
     """Build the Central-side probe plan derived from frozen profiles A (and B)."""
     if probe not in PROBES:
         raise ValueError(f"unsupported probe {probe!r}; expected one of {PROBES}")
     if surface == "tauri":
-        return probe_tauri.build_plan(probe, run_id)
+        return probe_tauri.build_plan(probe, run_id, profiles)
     if probe == "permission":
         raise ValueError("permission probe is supported on Tauri Android only")
-    return probe_native.build_plan(probe, run_id)
+    return probe_native.build_plan(probe, run_id, profiles)
 
 
 def verify_probe_receipt(
-    surface: Surface, platform: str, plan: dict[str, Any], receipt: dict[str, Any]
+    surface: Surface,
+    platform: str,
+    plan: dict[str, Any],
+    receipt: dict[str, Any],
+    profiles: dict[str, ProfileView] | None = None,
 ) -> None:
     driver = _driver_name(surface, platform)
     if surface == "tauri":
-        probe_tauri.verify_pair(plan, receipt, driver)
+        probe_tauri.verify_pair(plan, receipt, driver, profiles)
     else:
-        probe_native.verify_pair(plan, receipt, driver)
+        probe_native.verify_pair(plan, receipt, driver, profiles)
 
 
-def _owner_spec(
+def _resolve_slot(
     *,
     cli: Path,
     cli_pin: str,
@@ -82,17 +92,19 @@ def _owner_spec(
     manifest_pin: str,
     config: Path,
     slot: str,
-) -> GattOwnerSpec:
+    seconds: int,
+) -> tuple[GattOwnerSpec, ProfileView]:
     inputs = slot_config.resolve_inputs(config, slot)
-    return GattOwnerSpec(
+    spec = GattOwnerSpec(
         cli=cli,
         cli_sha256=cli_pin,
         manifest=manifest,
         manifest_sha256=manifest_pin,
         port=inputs.port,
         probe_serial=inputs.probe_serial,
-        seconds=180,
+        seconds=seconds,
     )
+    return spec, load_profile_view(inputs.profile)
 
 
 def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
@@ -132,52 +144,79 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
         parser.error(f"--probe {args.probe} requires --manifest-b")
     if args.probe == "permission" and platform != "android":
         parser.error("--probe permission is Android-only")
+    max_seconds = (
+        ios_runner.MAX_TOTAL_SECONDS
+        if platform == "ios"
+        else android_session.MAX_TOTAL_SECONDS
+    )
+    if not (math.isfinite(args.timeout) and 0 < args.timeout <= max_seconds):
+        parser.error(f"invalid --timeout (must be in (0, {max_seconds}])")
 
     cli_path = Path(args.native_cli[0]).absolute()
     cli_pin = hex_digest(args.native_cli[1], "native-cli sha256")
-    spec_a = _owner_spec(
+    lease_seconds = min(600, max(180, math.ceil(args.timeout) + 60))
+    spec_a, profile_a = _resolve_slot(
         cli=cli_path,
         cli_pin=cli_pin,
         manifest=Path(args.manifest_a[0]).absolute(),
         manifest_pin=hex_digest(args.manifest_a[1], "manifest-a sha256"),
         config=args.config,
         slot="a",
+        seconds=lease_seconds,
     )
-    spec_b = (
-        _owner_spec(
+    spec_a.validate()
+    profiles: dict[str, ProfileView] = {"a": profile_a}
+    spec_b: GattOwnerSpec | None = None
+    if args.probe in ("pair", "overlap"):
+        spec_b, profile_b = _resolve_slot(
             cli=cli_path,
             cli_pin=cli_pin,
             manifest=Path(args.manifest_b[0]).absolute(),
             manifest_pin=hex_digest(args.manifest_b[1], "manifest-b sha256"),
             config=args.config,
             slot="b",
+            seconds=lease_seconds,
         )
-        if args.probe in ("pair", "overlap")
-        else None
-    )
+        spec_b.validate()
+        profiles["b"] = profile_b
 
-    output = args.output.absolute()
-    output.mkdir(parents=True, mode=0o700, exist_ok=False)
+    raw_output = args.output.absolute()
+    if raw_output.is_symlink():
+        raise ValueError(f"probe output must not be a symlink: {raw_output}")
+    device = canonical_physical_udid(args.device) if platform == "ios" else args.device
+    app_path: Path | None = None
+    app_id = ""
+    executable = ""
+    app_tree_pin = ""
+    apk_pin = ""
+    if platform == "ios":
+        app_path = args.app.absolute()
+        if app_path.is_symlink():
+            raise ValueError(f"iOS .app bundle must not be a symlink: {app_path}")
+        app_tree_pin = hex_digest(args.app_tree_sha256, "app_tree_sha256")
+        app_id, executable = ios_runner.app_identity(app_path)
+    else:
+        apk_pin = hex_digest(args.apk_sha256, "apk_sha256")
+
     run_id = str(uuid.uuid4())
-    plan = build_probe_plan(surface, args.probe, run_id)
+    plan = build_probe_plan(surface, args.probe, run_id, profiles=profiles)
+
+    output = raw_output.parent.resolve() / raw_output.name
+    output.mkdir(parents=True, mode=0o700, exist_ok=False)
     publish_new_json(output / "plan.json", plan)
 
-    device = canonical_physical_udid(args.device) if platform == "ios" else args.device
     owners: list[NrfixGattController] = []
     hold_seq: int | None = None
     perm: AndroidPermissionController | None = None
     pinned_cleanup: PinnedCleanup | None = None
     primary_error: BaseException | None = None
     if platform == "ios":
-        app_path = args.app.absolute()
-        if app_path.is_symlink():
-            raise ValueError(f"iOS .app bundle must not be a symlink: {app_path}")
-        app_id, executable = ios_runner.app_identity(app_path)
+        assert app_path is not None
         session: ios_runner.IosSceneSession | android_session.AndroidSceneSession = (
             ios_runner.open_ios_session(
                 device=device,
                 app=app_path,
-                app_tree_sha256=hex_digest(args.app_tree_sha256, "app_tree_sha256"),
+                app_tree_sha256=app_tree_pin,
                 app_id=app_id,
                 executable=executable,
                 team=args.team,
@@ -195,7 +234,7 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
             app_id=args.app_id,
             activity=args.activity,
             apk=args.apk.absolute(),
-            apk_sha256=hex_digest(args.apk_sha256, "apk_sha256"),
+            apk_sha256=apk_pin,
             output_root=output,
             timeout=args.timeout,
             authorize_install=args.authorize_install,
@@ -289,6 +328,7 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
                     activity=f"{session.app_id}/{session.activity}",
                     backend=android_ipc.REAL_BACKEND,
                     launch=False,
+                    use_root=args.use_root,
                 )
             publish_new_json(output / "receipt.json", receipt)
             if args.probe == "permission":
@@ -307,7 +347,7 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
             }
             publish_new_json(output / "receipt.json", receipt)
         if args.probe in ("pair", "overlap"):
-            verify_probe_receipt(surface, platform, plan, receipt)
+            verify_probe_receipt(surface, platform, plan, receipt, profiles=profiles)
         closes = [
             require_clean_close(
                 owner.finish(timeout=min(75.0, require_authority())),
@@ -322,14 +362,7 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
                 "surface": surface,
                 "platform": platform,
                 "run_id": run_id,
-                "profiles": [
-                    load_slot_profile("a").profile_id,
-                    *(
-                        [load_slot_profile("b").profile_id]
-                        if spec_b is not None
-                        else []
-                    ),
-                ],
+                "profiles": [profile.profile_id for profile in profiles.values()],
                 "closes": closes,
                 "verdict": "passed",
             },
@@ -345,7 +378,7 @@ def run_probe_cli(surface: Surface, platform: str, argv: Sequence[str]) -> int:
                 owner.close()
             except BaseException as owner_err:  # noqa: BLE001 -- finish all cleanups
                 cleanup_exceptions.append(owner_err)
-        if perm is not None:
+        if perm is not None and perm.started:
             try:
                 perm_errors = perm.finish(primary_error)
                 if perm_errors:

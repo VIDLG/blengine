@@ -13,12 +13,14 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
+from tools.io import host_command
 from tools.platform.ios import preflight as ios_preflight
 from tools.platform.ios import signing_identity
 from tools.platform.ios.preflight import rn_device_bundle_id as signed_bundle_id
@@ -88,7 +90,7 @@ def _require_executable(name: str) -> str:
 def _write_xcode_node_binary(node: str, *, path: Path | None = None) -> None:
     """Pin the resolved node binary for Xcode's React Native script build phases."""
     target = XCODE_ENV_LOCAL if path is None else path
-    desired = f"export NODE_BINARY={node}\n"
+    desired = f"export NODE_BINARY={shlex.quote(node)}\n"
     try:
         if target.is_file() and target.read_text(encoding="utf-8") == desired:
             return
@@ -107,24 +109,27 @@ def _run(
 ) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     failure = ""
-    with log.open("w", encoding="utf-8") as output:
+    with log.open("wb") as output:
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=os.name == "posix",
+            env=env,
+        )
         try:
-            result = subprocess.run(
-                command,
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                text=True,
-                check=False,
-                timeout=timeout,
-                env=env,
-            )
+            returncode = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            host_command.stop(process, grace=2.0)
             failure = f"command timed out after {timeout}s"
+        except BaseException:
+            host_command.stop(process, grace=2.0)
+            raise
         else:
-            if result.returncode:
-                failure = f"command failed with exit code {result.returncode}"
+            if returncode:
+                failure = f"command failed with exit code {returncode}"
     if failure:
         tail = "\n".join(
             log.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]
@@ -344,13 +349,14 @@ def build_device(*, device: str, refresh_spm: bool = False) -> Path:
         os.environ,
         BLENG_APPLE_STAGING_ROOT=str(RN_STAGED_ROOT),
     )
-    signing_identity.run_signed_build(
-        command,
-        DEVICE_LOG,
-        env=env,
-        cwd=IOS_ROOT,
-        timeout=DEVICE_BUILD_SECONDS,
-    )
+    with _build_lock():
+        signing_identity.run_signed_build(
+            command,
+            DEVICE_LOG,
+            env=env,
+            cwd=IOS_ROOT,
+            timeout=DEVICE_BUILD_SECONDS,
+        )
     products = DEVICE_DERIVED_DATA / "Build/Products/Release-iphoneos"
     app = products / f"{HOST_SCHEME}.app"
     executable = app / HOST_SCHEME

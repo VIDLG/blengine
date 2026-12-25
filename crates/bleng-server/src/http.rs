@@ -301,7 +301,9 @@ enum HttpReadState {
 
 struct BoundedHttpStream {
     inner: TcpStream,
-    _permit: OwnedSemaphorePermit,
+    /// Released immediately once `HTTP/1.1 101` upgrades the socket to a WebSocket,
+    /// since live WS sessions are bounded by `Daemon::session_permits`.
+    permit: Option<OwnedSemaphorePermit>,
     state: HttpReadState,
 }
 
@@ -309,7 +311,7 @@ impl BoundedHttpStream {
     fn new(inner: TcpStream, permit: OwnedSemaphorePermit, header_read_timeout: Duration) -> Self {
         Self {
             inner,
-            _permit: permit,
+            permit: Some(permit),
             state: HttpReadState::Http {
                 deadline: Box::pin(tokio::time::sleep(header_read_timeout)),
                 response_head: [0u8; 12],
@@ -374,6 +376,7 @@ impl AsyncWrite for BoundedHttpStream {
                     if *response_head_len == UPGRADE_PREFIX.len() {
                         if response_head == UPGRADE_PREFIX {
                             this.state = HttpReadState::Upgraded;
+                            this.permit = None;
                             break;
                         }
                         if response_head == CONTINUE_PREFIX {
@@ -493,10 +496,13 @@ async fn upgrade(
         .max_message_size(MAX_REQUEST_FRAME_BYTES)
         .max_frame_size(MAX_REQUEST_FRAME_BYTES)
         .on_upgrade(move |socket: WebSocket| async move {
-            let _permit = permit;
-            if let Err(error) = daemon.handle_ws(socket).await {
-                tracing::warn!(target: "bleng_server::ws", %error, "websocket session error");
-            }
+            let worker = Arc::clone(&daemon);
+            daemon.spawn_tracked(async move {
+                let _permit = permit;
+                if let Err(error) = worker.handle_ws(socket).await {
+                    tracing::warn!(target: "bleng_server::ws", %error, "websocket session error");
+                }
+            });
         })
 }
 

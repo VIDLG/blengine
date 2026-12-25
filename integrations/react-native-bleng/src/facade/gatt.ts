@@ -52,7 +52,7 @@ import type {
   ForeignNotificationBatch,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
-import { copyByteArray, copyUint8Array } from './bytes'
+import { copyUint8Array, requireWriteBytes } from './bytes'
 import {
   bridgeFailure,
   resolveTimeoutMs,
@@ -77,6 +77,12 @@ function writeTypeOf(value: BlengWriteType): WriteType {
       return WriteType.WithResponse
     case 'withoutResponse':
       return WriteType.WithoutResponse
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_write_type',
+        message: `invalid write type: ${String(value)}`,
+      })
   }
 }
 
@@ -88,6 +94,12 @@ function notificationModeRequestOf(value: BlengNotificationModeRequest): Notific
       return NotificationModeRequest.RequireNotification
     case 'requireIndication':
       return NotificationModeRequest.RequireIndication
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_notification_mode',
+        message: `invalid notification mode: ${String(value)}`,
+      })
   }
 }
 
@@ -138,6 +150,12 @@ function codedPhyOptionOf(value: BlengCodedPhyOption): CodedPhyOption {
       return CodedPhyOption.S2
     case 's8':
       return CodedPhyOption.S8
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_phy',
+        message: `invalid codedOption: ${String(value)}`,
+      })
   }
 }
 
@@ -179,16 +197,27 @@ export function wrapBond(bond: CentralBondLike): BlengBond {
 }
 
 class CentralGattSessionFacade implements BlengGattSession {
+  private cachedServices: BlengGattService[] | undefined
+
   constructor(
     private readonly session: CentralGattSessionLike,
     private readonly isOwnerAvailable: () => boolean = () => true,
   ) {}
 
   get services(): BlengGattService[] {
+    if (this.cachedServices !== undefined) {
+      return this.cachedServices
+    }
     try {
-      return this.session
-        .services()
-        .map((service) => new GattServiceFacade(this.session, service, this.isOwnerAvailable))
+      const list = Object.freeze(
+        this.session
+          .services()
+          .map<BlengGattService>(
+            (service) => new GattServiceFacade(this.session, service, this.isOwnerAvailable),
+          ),
+      ) as BlengGattService[]
+      this.cachedServices = list
+      return list
     } catch {
       return []
     }
@@ -272,13 +301,11 @@ class GattCharacteristicFacade implements BlengGattCharacteristic {
   }
 
   beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengOperation<void> {
+    const bytes = requireWriteBytes(value)
+    const mappedType = writeTypeOf(writeType)
     try {
       return wrapOperation(
-        this.session.beginWriteCharacteristic(
-          this.characteristic.id,
-          copyByteArray(value),
-          writeTypeOf(writeType),
-        ),
+        this.session.beginWriteCharacteristic(this.characteristic.id, bytes, mappedType),
         GATT_BRIDGE_MESSAGE,
         () => undefined,
       )
@@ -288,12 +315,10 @@ class GattCharacteristicFacade implements BlengGattCharacteristic {
   }
 
   beginSubscription(mode: BlengNotificationModeRequest = 'platformDefault'): BlengSubscription {
+    const mappedMode = notificationModeRequestOf(mode)
     try {
       return new CentralSubscriptionFacade(
-        this.session.beginEnableNotifications(
-          this.characteristic.id,
-          notificationModeRequestOf(mode),
-        ),
+        this.session.beginEnableNotifications(this.characteristic.id, mappedMode),
         this.isOwnerAvailable,
       )
     } catch (error) {
@@ -326,12 +351,13 @@ class GattDescriptorFacade implements BlengGattDescriptor {
   }
 
   beginWrite(value: Uint8Array): BlengOperation<void> {
+    const bytes = requireWriteBytes(value)
     try {
       return wrapOperation(
         this.session.beginWriteDescriptor(
           this.characteristicId,
           this.descriptor.id,
-          copyByteArray(value),
+          bytes,
         ),
         GATT_BRIDGE_MESSAGE,
         () => undefined,

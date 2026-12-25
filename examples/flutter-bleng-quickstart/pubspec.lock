@@ -92,7 +92,7 @@ packages:
       path: "../../integrations/flutter-bleng"
       relative: true
     source: path
-    version: "0.5.2"
+    version: "0.5.3"
   flutter_lints:
     dependency: "direct dev"
     description:

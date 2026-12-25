@@ -467,6 +467,137 @@ class AndroidObservationLeaseTests(unittest.TestCase):
         self.assertFalse(controller.lock.exists())
         self.assertIsNone(controller.owner)
 
+        # If _publish fails AND rollback hits rmdir failure, _release restores owner.json inside flock.
+        stuck_rmdir = self.controller(acquire=False)
+        with (
+            patch.object(stuck_rmdir, "_publish", side_effect=OSError("disk full")),
+            patch.object(Path, "rmdir", side_effect=OSError("EBUSY")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            stuck_rmdir.acquire()
+        self.assertTrue(stuck_rmdir.finished)
+        self.assertTrue((stuck_rmdir.lock / "owner.json").is_file())
+
+        # If _publish fails AND rollback also fails, mark controller finished and attach rollback note.
+        stuck = self.controller(acquire=False)
+        with (
+            patch.object(stuck, "_publish", side_effect=OSError("disk full")),
+            patch.object(stuck, "_release", side_effect=OSError("unlink failed")),
+            self.assertRaisesRegex(OSError, "disk full") as raised,
+        ):
+            stuck.acquire()
+        self.assertTrue(stuck.finished)
+        self.assertTrue(
+            any("unlink failed" in note for note in raised.exception.__notes__)
+        )
+
+    def test_app_observation_release_does_not_resurrect_externally_deleted_owner(
+        self,
+    ) -> None:
+        controller = self.controller()
+        owner_path = controller.lock / "owner.json"
+        # Simulate external deletion of owner.json before _release_app_observation runs.
+        owner_path.unlink()
+        errors = controller.finish_app_observation(None, finalize_owned=lambda: None)
+        self.assertTrue(errors)
+        self.assertFalse(
+            owner_path.exists(),
+            "_release_app_observation must never resurrect externally deleted owner.json",
+        )
+        self.assertEqual(self.journal(controller)["status"], "quarantined")
+        self.assert_terminal(controller)
+
+    def test_partial_acquire_lstat_and_cleanup_rmdir_and_bad_primary_error_str(
+        self,
+    ) -> None:
+        # 1. Failure at lock.lstat() right after mkdir cleans up the empty lock directory.
+        ctrl1 = self.controller(acquire=False)
+        real_lstat = Path.lstat
+        failed_once = False
+
+        def fail_first_lock_lstat(path: Path) -> object:
+            nonlocal failed_once
+            if path == ctrl1.lock and not failed_once:
+                failed_once = True
+                raise OSError("lstat interrupted")
+            return real_lstat(path)
+
+        with (
+            patch.object(Path, "lstat", fail_first_lock_lstat),
+            self.assertRaisesRegex(OSError, "lstat interrupted"),
+        ):
+            ctrl1.acquire()
+        self.assertFalse(ctrl1.lock.exists())
+        self.assertIsNone(ctrl1.lock_identity)
+
+        # 2. Failure during write() + rmdir() inside _cleanup_partial_acquire restores owner.json
+        #    so no ownerless lock directory is left behind, marks finished, and attaches a note.
+        ctrl2 = self.controller(acquire=False)
+        owner_lstat_failed = False
+
+        def fail_first_owner_lstat(path: Path) -> object:
+            nonlocal owner_lstat_failed
+            if path == ctrl2.lock / "owner.json" and not owner_lstat_failed:
+                owner_lstat_failed = True
+                raise OSError("owner lstat failed")
+            return real_lstat(path)
+
+        with (
+            patch.object(Path, "lstat", fail_first_owner_lstat),
+            patch.object(Path, "rmdir", side_effect=OSError("EBUSY")),
+            self.assertRaisesRegex(OSError, "owner lstat failed") as raised,
+        ):
+            ctrl2.acquire()
+        self.assertTrue(ctrl2.finished)
+        self.assertTrue((ctrl2.lock / "owner.json").is_file())
+        self.assertTrue(any("EBUSY" in note for note in raised.exception.__notes__))
+
+        # 3. Failing str(primary_error) in finish_app_observation still quarantines and marks finished.
+        class BadStrError(RuntimeError):
+            def __str__(self) -> str:
+                raise RuntimeError("boom in __str__")
+
+        ctrl3 = self.controller()
+        errors = ctrl3.finish_app_observation(
+            BadStrError(), finalize_owned=lambda: None
+        )
+        self.assertTrue(errors)
+        journal3 = self.journal(ctrl3)
+        self.assertEqual(journal3["status"], "quarantined")
+        self.assertEqual(journal3["primary_error"], "BadStrError")
+        self.assertEqual(journal3["cleanup_errors"], errors)
+        self.assert_terminal(ctrl3)
+
+        # 4. External lock directory inode replacement during partial acquire marks controller
+        #    finished and clears owner without touching the foreign lock directory.
+        ctrl4 = self.controller(acquire=False)
+        real_open = Path.open
+        replaced = False
+
+        def replace_lock_on_owner_open(
+            path: Path, *args: object, **kwargs: object
+        ) -> object:
+            nonlocal replaced
+            if path == ctrl4.lock / "owner.json" and not replaced:
+                replaced = True
+                ctrl4.lock.rename(ctrl4.lock.with_name("moved-old"))
+                ctrl4.lock.mkdir()
+                (ctrl4.lock / "owner.json").write_bytes(b"foreign")
+                raise FileExistsError("foreign owner exists")
+            return real_open(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "open", replace_lock_on_owner_open),
+            self.assertRaisesRegex(FileExistsError, "foreign owner exists") as raised4,
+        ):
+            ctrl4.acquire()
+        self.assertTrue(ctrl4.finished)
+        self.assertIsNone(ctrl4.owner)
+        self.assertEqual((ctrl4.lock / "owner.json").read_bytes(), b"foreign")
+        self.assertTrue(
+            any("lock identity changed" in note for note in raised4.exception.__notes__)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

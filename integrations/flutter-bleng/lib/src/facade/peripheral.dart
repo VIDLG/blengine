@@ -38,7 +38,11 @@ class BlengPeripheral {
     final otherNative = other._peripheral;
     if (selfNative is ffi.CentralPeripheral &&
         otherNative is ffi.CentralPeripheral) {
-      return selfNative.samePeripheral(other: otherNative);
+      try {
+        return selfNative.samePeripheral(other: otherNative);
+      } catch (_) {
+        return false;
+      }
     }
     return identical(selfNative, otherNative);
   }

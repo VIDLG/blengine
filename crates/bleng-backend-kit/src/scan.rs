@@ -204,11 +204,35 @@ impl ScanTracker {
         self.active.take()
     }
 
+    /// Ends any active scan with an error (marking its session stopped so a racing `stop_scan`
+    /// remains idempotent) and emits `BleEvent::ScanStopped { result: Err { error } }`.
+    /// Returns `true` if a scan was active.
+    pub fn fail_active(
+        &mut self,
+        error: bleng_core::BleEventError,
+        events: &mut Vec<bleng_core::BleEvent>,
+    ) -> bool {
+        let Some(active) = self.active.take() else {
+            return false;
+        };
+        self.last_stopped = Some(active.session_id);
+        events.push(bleng_core::BleEvent::ScanStopped {
+            scan_id: active.session_id,
+            result: bleng_core::ScanStopResult::Err { error },
+        });
+        true
+    }
+
     /// Clears both active and idempotency state (e.g., on `dispose`).
     pub fn reset(&mut self) -> Option<ActiveScan> {
         self.last_stopped = None;
         self.active.take()
     }
+}
+
+/// Filters the Bluetooth HCI "RSSI not available" sentinel (`127` / `0x7F`).
+pub fn normalize_rssi(raw: i16) -> Option<i16> {
+    (raw != 127).then_some(raw)
 }
 
 /// The advertisement facts the predicates look at.

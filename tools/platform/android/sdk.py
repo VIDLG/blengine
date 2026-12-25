@@ -1,7 +1,7 @@
 """Android readback helpers for maintained RN tooling, built on one adb boundary.
 
 `tools.platform.android.adb` owns *how* a command runs; this module owns *what* the maintained
-Android lanes ask of a device: install, identity, logcat and permission readback. It does
+Android lanes ask of a device: install, identity and permission readback. It does
 not own RF scenarios, runtime marker ledgers, fixture policy or final verdicts, and it
 never runs a subprocess itself.
 """
@@ -44,18 +44,6 @@ def sealed_failure(label: str, error: BaseException) -> AndroidSdkError:
     if notes:
         failure.__notes__ = list(notes)
     return failure
-
-
-def require_device(serial: str, *, timeout: float = 15) -> None:
-    """Require an explicitly selected physical Android device to be ready."""
-    result = adb.run_command(
-        adb_command(serial, "get-state"),
-        timeout=timeout,
-    )
-    if result.returncode or result.stdout.strip() != "device":
-        raise AndroidSdkError(
-            f"Android device {serial!r} is not ready: {result.stdout.strip()!r}"
-        )
 
 
 def install_apk(
@@ -103,24 +91,6 @@ def install_apk(
             failure.add_note(note)
         raise failure from error
     return bool(use_root)
-
-
-def logcat(serial: str, *, cwd: Path = PROJECT_ROOT, timeout: float = 15) -> str:
-    return adb.run_command(
-        adb_command(serial, "logcat", "-d", "-v", "brief"),
-        cwd=cwd,
-        timeout=timeout,
-        check=True,
-    ).stdout
-
-
-def runtime_alive(serial: str, *, cwd: Path = PROJECT_ROOT, timeout: float = 5) -> bool:
-    result = adb.run_command(
-        adb_command(serial, "shell", "pidof", ANDROID_PACKAGE),
-        cwd=cwd,
-        timeout=timeout,
-    )
-    return result.returncode == 0 and bool(result.stdout.strip())
 
 
 @dataclass(frozen=True)
@@ -403,6 +373,42 @@ def read_app_identity(
     )
 
 
+def _user0_runtime_section(output: str) -> str:
+    """Slice out User 0's `runtime permissions:` block from `dumpsys package` output."""
+    lines = output.splitlines()
+    user0_index = next(
+        (i for i, line in enumerate(lines) if re.match(r"^\s*User 0:", line)),
+        None,
+    )
+    if user0_index is None:
+        return ""
+    user0_indent = len(lines[user0_index]) - len(lines[user0_index].lstrip())
+    user0_lines: list[str] = []
+    for line in lines[user0_index + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= user0_indent:
+            break
+        user0_lines.append(line)
+    runtime_index = next(
+        (
+            i
+            for i, line in enumerate(user0_lines)
+            if re.fullmatch(r"\s*runtime permissions:", line)
+        ),
+        None,
+    )
+    if runtime_index is None:
+        return ""
+    runtime_indent = len(user0_lines[runtime_index]) - len(
+        user0_lines[runtime_index].lstrip()
+    )
+    runtime_lines: list[str] = []
+    for line in user0_lines[runtime_index + 1 :]:
+        if line.strip() and len(line) - len(line.lstrip()) <= runtime_indent:
+            break
+        runtime_lines.append(line)
+    return "\n".join(runtime_lines)
+
+
 def _permission_is_granted(serial: str, permission: str, *, cwd: Path) -> bool:
     output = adb.run_command(
         adb_command(serial, "shell", "dumpsys", "package", ANDROID_PACKAGE),
@@ -410,9 +416,11 @@ def _permission_is_granted(serial: str, permission: str, *, cwd: Path) -> bool:
         timeout=15,
         check=True,
     ).stdout
+    runtime_section = _user0_runtime_section(output)
     return (
         re.search(
-            rf"(?m)^\s*{re.escape(permission)}:\s*granted=true(?:[,\s]|$)", output
+            rf"(?m)^\s*{re.escape(permission)}:\s*granted=true(?:[,\s]|$)",
+            runtime_section,
         )
         is not None
     )
@@ -441,10 +449,10 @@ def grant_bluetooth_permissions(serial: str, *, cwd: Path = PROJECT_ROOT) -> Non
                 "shell",
                 "su",
                 "-c",
-                shlex.quote(f"pm grant {ANDROID_PACKAGE} {permission}"),
+                shlex.quote(f"pm grant --user 0 {ANDROID_PACKAGE} {permission}"),
             )
             if use_root
-            else ("shell", "pm", "grant", ANDROID_PACKAGE, permission)
+            else ("shell", "pm", "grant", "--user", "0", ANDROID_PACKAGE, permission)
         )
         adb.run_command(
             adb_command(serial, *arguments), cwd=cwd, timeout=15, check=True

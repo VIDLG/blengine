@@ -114,6 +114,7 @@ def run_signed_build(
     timeout: float = 600.0,
 ) -> None:
     """Run a signed Apple build without inheriting a TTY or reading passwords."""
+    log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as output:
         process = subprocess.Popen(
             command,

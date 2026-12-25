@@ -1,14 +1,20 @@
 import CBlengFfiAnchor
-import Darwin
+#if os(iOS)
+import Flutter
+#elseif os(macOS)
 import FlutterMacOS
+#endif
 import Foundation
 
-/// Dart FFI and lifecycle retention share the statically linked `BlengFfiNative` image.
+/// Thin lifecycle-only Apple plugin for `flutter_bleng` (shared identically by iOS and macOS).
+///
+/// All BLE commands, GATT I/O, and observations cross directly from Dart to the statically linked
+/// `BlengFfiNative` image via `dart:ffi`. This plugin only tracks owner-retention tokens
+/// (`bleng_central_retain` / `bleng_central_retire`) so Hot Restart and engine detachment retire
+/// live native owners cleanly.
+// On macOS, `FlutterMacOS.FlutterPlugin` already inherits `FlutterAppLifecycleDelegate`.
 public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   private static let channelName = "dev.blengine.flutter/lifecycle"
-
-  private typealias RetainFn = @convention(c) (UInt64) -> Int64
-  private typealias RetireFn = @convention(c) (Int64) -> Int32
 
   private let lock = NSLock()
   private let retireGroup = DispatchGroup()
@@ -21,15 +27,31 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     _ = bleng_flutter_ffi_anchor(nil)
-    let channel = FlutterMethodChannel(name: channelName, binaryMessenger: registrar.messenger)
+    #if os(iOS)
+    let messenger = registrar.messenger()
+    #elseif os(macOS)
+    let messenger = registrar.messenger
+    #endif
+    let channel = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
     let instance = BlengFlutterPlugin()
     instance.channel = channel
     registrar.addMethodCallDelegate(instance, channel: channel)
+    #if os(iOS)
+    registrar.publish(instance)
+    #elseif os(macOS)
+    registrar.addApplicationDelegate(instance)
+    #endif
   }
 
+  #if os(iOS)
   public func detachFromEngine(for registrar: FlutterPluginRegistrar) {
     retireOwned()
   }
+  #elseif os(macOS)
+  public func handleWillTerminate(_ notification: Notification) {
+    retireOwned()
+  }
+  #endif
 
   deinit {
     retireOwned()
@@ -51,7 +73,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     if !waiters.isEmpty {
       DispatchQueue.main.async {
         self.lock.lock()
-        let stillReady = !self.detached && Self.symbols != nil
+        let stillReady = !self.detached
         self.lock.unlock()
         for waiter in waiters {
           waiter(stillReady)
@@ -65,13 +87,12 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   /// `retireOwned()` can never bypass the teardown barrier.
   private func enqueueTrackedRetire(
     token: Int64,
-    symbols: (retain: RetainFn, retire: RetireFn),
     callGroup: DispatchGroup? = nil
   ) {
     let group = retireGroup
     callGroup?.enter()
     DispatchQueue.global(qos: .userInitiated).async {
-      _ = symbols.retire(token)
+      _ = bleng_central_retire(token)
       callGroup?.leave()
       self.finishTrackedRetire()
       group.leave()
@@ -88,7 +109,6 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
       let isolateSession = args?["isolateSession"] as? String
       var staleTokens: [Int64] = []
       var replyNow: Bool?
-      let symbols = Self.symbols
       lock.lock()
       if detached {
         replyNow = false
@@ -102,27 +122,23 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
           }
         }
         if !staleTokens.isEmpty {
-          if symbols != nil {
-            activeRetirements += staleTokens.count
-            for _ in staleTokens {
-              retireGroup.enter()
-            }
-            pendingReadyResults.append(result)
-          } else {
-            replyNow = false
+          activeRetirements += staleTokens.count
+          for _ in staleTokens {
+            retireGroup.enter()
           }
+          pendingReadyResults.append(result)
         } else if activeRetirements > 0 {
           pendingReadyResults.append(result)
         } else {
-          replyNow = symbols != nil
+          replyNow = true
         }
       }
       lock.unlock()
       if let immediate = replyNow {
         result(immediate)
-      } else if !staleTokens.isEmpty, let symbols = symbols {
+      } else if !staleTokens.isEmpty {
         for token in staleTokens {
-          enqueueTrackedRetire(token: token, symbols: symbols)
+          enqueueTrackedRetire(token: token)
         }
       }
     case "hold":
@@ -154,11 +170,14 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
   }
 
   private func hold(ownerId: String, isolateSession: String? = nil) -> Bool {
-    guard let raw = parseOwnerId(ownerId), let symbols = Self.symbols else {
+    guard let raw = parseOwnerId(ownerId) else {
       return false
     }
     var supersededToken: Int64?
+    var staleTrackedToken: Int64?
+    var detachedLateToken: Int64?
     lock.lock()
+    let isDetached = detached
     let staleSession: Bool
     if let session = isolateSession, !session.isEmpty,
        let active = activeIsolateSession, active != session {
@@ -166,12 +185,31 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     } else {
       staleSession = false
     }
-    if detached || staleSession {
+    if isDetached || staleSession {
+      // Retain and immediately retire off-thread so a Hot Restart race where an old isolate's
+      // `hold` arrives after `ensureReady(newSession)` or detach cannot leak the process lease.
+      let lateToken = bleng_central_retain(raw)
+      if lateToken > 0 {
+        if isDetached {
+          detachedLateToken = lateToken
+        } else {
+          staleTrackedToken = lateToken
+          activeRetirements += 1
+          retireGroup.enter()
+        }
+      }
       lock.unlock()
+      if let token = staleTrackedToken {
+        enqueueTrackedRetire(token: token)
+      } else if let token = detachedLateToken {
+        DispatchQueue.global(qos: .userInitiated).async {
+          _ = bleng_central_retire(token)
+        }
+      }
       return false
     }
     // Non-blocking O(1) Rust map lookup + Arc clone; never block the main thread on `retire`.
-    let token = symbols.retain(raw)
+    let token = bleng_central_retain(raw)
     guard token > 0 else {
       lock.unlock()
       return false
@@ -186,13 +224,12 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     }
     lock.unlock()
     if let previous = supersededToken {
-      enqueueTrackedRetire(token: previous, symbols: symbols)
+      enqueueTrackedRetire(token: previous)
     }
     return true
   }
 
   private func retire(ownerId: String, completion: @escaping () -> Void) {
-    let symbols = Self.symbols
     var activeTokens: [Int64] = []
     lock.lock()
     let drained: [Int64]
@@ -205,26 +242,25 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
       drained = []
     }
     activeTokens = drained.filter { $0 > 0 }
-    if !activeTokens.isEmpty, symbols != nil {
+    if !activeTokens.isEmpty {
       activeRetirements += activeTokens.count
       for _ in activeTokens {
         retireGroup.enter()
       }
     }
     lock.unlock()
-    guard !activeTokens.isEmpty, let symbols = symbols else {
+    guard !activeTokens.isEmpty else {
       completion()
       return
     }
     let callGroup = DispatchGroup()
     for token in activeTokens {
-      enqueueTrackedRetire(token: token, symbols: symbols, callGroup: callGroup)
+      enqueueTrackedRetire(token: token, callGroup: callGroup)
     }
     callGroup.notify(queue: DispatchQueue.global(qos: .userInitiated), execute: completion)
   }
 
   private func retireOwned() {
-    let symbols = Self.symbols
     lock.lock()
     if detached {
       lock.unlock()
@@ -238,7 +274,7 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
     retainedTokens.removeAll()
     let abandonedWaiters = pendingReadyResults
     pendingReadyResults.removeAll()
-    if !activeTokens.isEmpty, symbols != nil {
+    if !activeTokens.isEmpty {
       for _ in activeTokens {
         retireGroup.enter()
       }
@@ -260,30 +296,16 @@ public final class BlengFlutterPlugin: NSObject, FlutterPlugin {
         }
       }
     }
-    if !activeTokens.isEmpty, let symbols = symbols {
+    if !activeTokens.isEmpty {
       // Never capture `self` in blocks dispatched from `deinit`.
       let group = retireGroup
       for token in activeTokens {
         DispatchQueue.global(qos: .userInitiated).async {
-          _ = symbols.retire(token)
+          _ = bleng_central_retire(token)
           group.leave()
         }
       }
     }
     _ = retireGroup.wait(timeout: .now() + .seconds(12))
   }
-
-  // The static image is present at launch. Match Dart's process lookup (Darwin RTLD_DEFAULT).
-  private static let symbols: (retain: RetainFn, retire: RetireFn)? = {
-    let handle = UnsafeMutableRawPointer(bitPattern: -2)
-    guard
-      let retainSym = dlsym(handle, "bleng_central_retain"),
-      let retireSym = dlsym(handle, "bleng_central_retire")
-    else {
-      return nil
-    }
-    let retain = unsafeBitCast(retainSym, to: RetainFn.self)
-    let retire = unsafeBitCast(retireSym, to: RetireFn.self)
-    return (retain, retire)
-  }()
 }

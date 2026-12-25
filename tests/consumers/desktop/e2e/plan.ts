@@ -229,6 +229,8 @@ async function runStep(page: Page, step: Step): Promise<string | null> {
 /** Every observation a plan recorded, keyed by its `as` label. */
 export interface Receipt {
   scene: string;
+  verdict: "passed";
+  steps_executed: number;
   observations: Record<string, string | null>;
 }
 
@@ -250,5 +252,10 @@ export async function runPlan(page: Page, plan: Plan): Promise<Receipt> {
       throw new Error(`${plan.scene} step ${index} (${step.op}): ${detail}`);
     }
   }
-  return { scene: plan.scene, observations };
+  return {
+    scene: plan.scene,
+    verdict: "passed",
+    steps_executed: plan.steps.length,
+    observations,
+  };
 }

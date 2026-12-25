@@ -361,6 +361,7 @@ impl BlengActor {
                 &submission,
                 CommandRoute::Connection { connection_id },
                 !kind.survives_disconnect(),
+                false,
             )?;
             actor.dispatch_command(
                 &submission,
@@ -393,7 +394,16 @@ impl BlengActor {
         route: CommandRoute,
     ) -> Result<CommandId, WaiterError> {
         let fails_on_disconnect = matches!(route, CommandRoute::Connection { .. });
-        self.register_waiter_with_policy(submission, route, fails_on_disconnect)
+        self.register_waiter_with_policy(submission, route, fails_on_disconnect, false)
+    }
+
+    pub(super) fn register_teardown_waiter<R>(
+        &mut self,
+        submission: &OperationSubmission<R>,
+        route: CommandRoute,
+        fails_on_disconnect: bool,
+    ) -> Result<CommandId, WaiterError> {
+        self.register_waiter_with_policy(submission, route, fails_on_disconnect, true)
     }
 
     pub(super) fn register_disconnect_waiter(
@@ -401,7 +411,7 @@ impl BlengActor {
         submission: &OperationSubmission,
         connection_id: ConnectionId,
     ) -> Result<CommandId, WaiterError> {
-        self.register_waiter_with_policy(
+        self.register_teardown_waiter(
             submission,
             CommandRoute::Connection { connection_id },
             false,
@@ -413,13 +423,22 @@ impl BlengActor {
         submission: &OperationSubmission<R>,
         route: CommandRoute,
         fails_on_disconnect: bool,
+        is_teardown: bool,
     ) -> Result<CommandId, WaiterError> {
         if !submission.state.is_cancelled() {
-            self.waiters.register_sender(
-                submission.id,
-                fails_on_disconnect,
-                submission.state.result_tx.clone(),
-            )?;
+            if is_teardown {
+                self.waiters.register_teardown_sender(
+                    submission.id,
+                    fails_on_disconnect,
+                    submission.state.result_tx.clone(),
+                )?;
+            } else {
+                self.waiters.register_sender(
+                    submission.id,
+                    fails_on_disconnect,
+                    submission.state.result_tx.clone(),
+                )?;
+            }
             self.reservations.register_command(submission.id, route);
         }
         Ok(submission.id)
@@ -560,18 +579,79 @@ impl BlengActor {
         result: Result<CancelOutcome, WaiterError>,
     ) {
         let requested = matches!(result, Ok(CancelOutcome::Requested));
-        let public_events = self
+        let connection_for_cmd = self.reservations.connection_for_command(command_id);
+        let connect_for_cmd =
+            connection_for_cmd.and_then(|conn| self.reservations.connect_command_for_conn(conn));
+        let (public_events, deferred_start_actions) = self
             .reservations
             .resolve_cancellation_and_release_public_events(command_id, result);
+        let mut published_all = true;
+        for event in public_events {
+            let ended_before_connect = connection_for_cmd.is_some_and(|conn| {
+                is_connection_lost(&event, conn)
+                    || matches!(
+                        event,
+                        BleEvent::ConnectionStateChanged {
+                            connection_id,
+                            result: bleng_core::ConnectionStateResult::Err { .. },
+                            ..
+                        } if connection_id == conn
+                    )
+                    || (matches!(event, BleEvent::CommandCompleted { error: Some(_), .. })
+                        && event.command_id().is_some_and(|cmd| {
+                            self.reservations
+                                .connection_for_failed_connect_terminal(cmd)
+                                == Some(conn)
+                        }))
+            });
+            if self.publish_event(event).is_err() {
+                published_all = false;
+                break;
+            }
+            if ended_before_connect && let Some(connect_cmd) = connect_for_cmd {
+                self.observations.mark_connect_failed(connect_cmd);
+            }
+        }
+        if published_all && self.lifecycle.is_open() {
+            if let Some(connection_id) = connection_for_cmd
+                && self.reservations.is_connection_ended(connection_id)
+                && !self
+                    .reservations
+                    .is_connection_publication_deferred(connection_id)
+            {
+                self.observations.retire_connection_lanes(connection_id);
+            }
+            for action in deferred_start_actions {
+                action.execute();
+            }
+        }
         if let Some(completion) = self.reservations.command_completion(command_id) {
             if requested {
                 completion.confirm_completed();
-            }
-            completion.resolve_cancellation_outcome(requested);
-        }
-        for event in public_events {
-            if self.publish_event(event).is_err() {
-                break;
+                if self.lifecycle.is_open() {
+                    let action =
+                        super::reservations::DeferredStartAction::AcceptCancellation { completion };
+                    if let Err(action) = self
+                        .reservations
+                        .defer_start_action_if_needed(command_id, action)
+                    {
+                        action.execute();
+                    }
+                }
+            } else if let Some(succeeded) = completion.take_deferred_outcome()
+                && self.lifecycle.is_open()
+            {
+                let action = super::reservations::DeferredStartAction::RecordOutcome {
+                    completion,
+                    succeeded,
+                    cancellation_pending: false,
+                };
+                if let Err(action) = self
+                    .reservations
+                    .defer_start_action_if_needed(command_id, action)
+                {
+                    action.execute();
+                }
             }
         }
         if requested {
@@ -633,10 +713,12 @@ impl BlengActor {
             self.handle_cancellation_result(command_id, Ok(CancelOutcome::AlreadyTerminal));
         }
         if result.is_err()
-            && let Some(connection_id) = self.reservations.disconnect_connection(command_id)
+            && self.lifecycle.is_open()
+            && let Some((connection_id, connect_command_id)) =
+                self.reservations.disconnect_connection(command_id)
         {
             self.observations
-                .clear_operator_disconnect(connection_id, None);
+                .clear_operator_disconnect(connect_command_id, connection_id, None);
         }
         let resolution = self.reservations.resolve_dispatch(command_id, &result);
         if result.is_ok()
@@ -660,7 +742,11 @@ impl BlengActor {
         }
         if let Err(error) = result {
             if let Some(completion) = completion {
-                completion.record_outcome(false, false);
+                if self.lifecycle.is_open() {
+                    completion.record_outcome(false, false);
+                } else {
+                    completion.confirm_completed();
+                }
             }
             self.waiters
                 .finish(command_id, Err(WaiterError::DispatchRejected(error)));
@@ -728,6 +814,36 @@ impl BlengActor {
         self.advance_and_retire_reservations();
     }
 
+    fn disconnect_non_surviving_children(
+        &mut self,
+        connection_id: ConnectionId,
+        exclude_command: Option<CommandId>,
+    ) {
+        let command_ids: Vec<CommandId> = self
+            .reservations
+            .accepted_command_ids(connection_id)
+            .into_iter()
+            .filter(|command_id| Some(*command_id) != exclude_command)
+            .collect();
+        for command_id in &command_ids {
+            if self
+                .reservations
+                .survives_disconnect(connection_id, *command_id)
+            {
+                continue;
+            }
+            if let Some(completion) = self.reservations.command_completion(*command_id)
+                && !completion.is_completed()
+            {
+                // Confirm completion for cancel() accounting without stamping StartFailed:
+                // the link-loss event or lane retirement delivers `ConnectionClosed` /
+                // `ConnectionLost` to coupled observation lanes once published.
+                completion.confirm_completed();
+            }
+        }
+        self.waiters.disconnect_commands(command_ids);
+    }
+
     fn settle_event_waiters(&mut self, event: &BleEvent) {
         if let BleEvent::ConnectionStateChanged {
             command_id,
@@ -740,26 +856,30 @@ impl BlengActor {
                     self.reservations
                         .matches_disconnect_command(*connection_id, cmd)
                 });
-            if is_connection_lost(event, *connection_id) || disconnect_failed {
-                let command_ids = self.reservations.accepted_command_ids(*connection_id);
-                for command_id in &command_ids {
-                    if self
-                        .reservations
-                        .survives_disconnect(*connection_id, *command_id)
-                    {
-                        continue;
-                    }
-                    if let Some(completion) = self.reservations.command_completion(*command_id)
-                        && !completion.is_completed()
-                    {
-                        // Confirm completion for cancel() accounting without stamping StartFailed:
-                        // the `ConnectionStateChanged` link-loss event itself delivers
-                        // `ConnectionClosed` / `ConnectionLost` to coupled observation lanes once
-                        // published, even if temporarily deferred behind a sibling cancellation.
-                        completion.confirm_completed();
-                    }
+            let connect_failed = matches!(result, bleng_core::ConnectionStateResult::Err { .. })
+                && command_id
+                    .is_some_and(|cmd| self.reservations.is_connect_command(*connection_id, cmd));
+            if connect_failed && let Some(cmd) = command_id {
+                if !self
+                    .reservations
+                    .is_connection_publication_deferred(*connection_id)
+                {
+                    self.observations.mark_connect_failed(*cmd);
                 }
-                self.waiters.disconnect_commands(command_ids);
+                // Settle/defer the connect command's own Operation(err) before disconnecting
+                // accepted child operations admitted after an earlier `Connected` state.
+                self.settle_waiter_if_ready(*cmd);
+                self.disconnect_non_surviving_children(*connection_id, Some(*cmd));
+            } else if is_connection_lost(event, *connection_id) || disconnect_failed {
+                if !self
+                    .reservations
+                    .is_connection_publication_deferred(*connection_id)
+                    && let Some(connect_cmd) =
+                        self.reservations.connect_command_for_conn(*connection_id)
+                {
+                    self.observations.mark_connect_failed(connect_cmd);
+                }
+                self.disconnect_non_surviving_children(*connection_id, None);
             }
             if let Some(command_id) = self.reservations.disconnect_command(*connection_id) {
                 self.settle_waiter_if_ready(command_id);
@@ -767,6 +887,23 @@ impl BlengActor {
         }
         if let Some(command_id) = event.command_id() {
             self.settle_waiter_if_ready(command_id);
+            if matches!(event, BleEvent::CommandCompleted { error: Some(_), .. })
+                && let Some(connection_id) = self
+                    .reservations
+                    .connection_for_failed_connect_terminal(command_id)
+            {
+                self.disconnect_non_surviving_children(connection_id, Some(command_id));
+                if let Some(disconnect_cmd) = self.reservations.disconnect_command(connection_id) {
+                    self.settle_waiter_if_ready(disconnect_cmd);
+                }
+                if !self
+                    .reservations
+                    .is_connection_publication_deferred(connection_id)
+                {
+                    self.observations.mark_connect_failed(command_id);
+                    self.observations.retire_connection_lanes(connection_id);
+                }
+            }
         }
         if matches!(event, BleEvent::ScanStopped { .. })
             && let Some(command_id) = self.reservations.stop_command()
@@ -777,10 +914,22 @@ impl BlengActor {
 
     fn advance_and_retire_reservations(&mut self) {
         match self.reservations.advance_and_retire() {
-            Ok(failed_disconnects) => {
-                for (connection_id, command_id) in failed_disconnects {
-                    self.observations
-                        .clear_operator_disconnect(connection_id, Some(command_id));
+            Ok(retirement) => {
+                let open = self.lifecycle.is_open();
+                for (connection_id, command_ids) in retirement.retired_connections {
+                    self.waiters.disconnect_commands(command_ids);
+                    if open {
+                        self.observations.retire_connection_lanes(connection_id);
+                    }
+                }
+                for failed in retirement.failed_disconnects {
+                    if open {
+                        self.observations.clear_operator_disconnect(
+                            failed.connect_command_id,
+                            failed.connection_id,
+                            Some(failed.disconnect_command_id),
+                        );
+                    }
                 }
             }
             Err(_) => self.lifecycle.fault(),
@@ -814,7 +963,28 @@ impl BlengActor {
         if let Some(result) = self.reservations.waiter_result(command_id) {
             if let Some(completion) = completion {
                 completion.confirm_completed();
-                completion.record_outcome(result.is_ok(), cancellation_requested);
+                if self.lifecycle.is_open() {
+                    let action = if matches!(result, Err(WaiterError::Operation(_))) {
+                        super::reservations::DeferredStartAction::RecordOperationFailure {
+                            completion,
+                            cancellation_pending: cancellation_requested,
+                        }
+                    } else {
+                        super::reservations::DeferredStartAction::RecordOutcome {
+                            completion,
+                            succeeded: result.is_ok(),
+                            cancellation_pending: cancellation_requested,
+                        }
+                    };
+                    if cancellation_requested {
+                        action.execute();
+                    } else if let Err(action) = self
+                        .reservations
+                        .defer_start_action_if_needed(command_id, action)
+                    {
+                        action.execute();
+                    }
+                }
             }
             if has_waiter {
                 if cancellation_requested {

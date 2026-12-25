@@ -1,4 +1,5 @@
 use super::*;
+use crate::delegate::Delegate;
 use bleng_core::{CommandId, ScanSessionId};
 
 fn connected_state(id: ConnectionId) -> State {
@@ -103,7 +104,7 @@ fn discovery_keeps_only_queued_rssi_and_releases_it_on_success_or_error() {
         );
         let link = state.connection(id).unwrap();
         assert_eq!(link.watchdog.active(), Some(deadline));
-        assert!(link.orphan_watchdog.active().is_none() && link.io.active().is_none());
+        assert!(link.orphans.watchdog_active().is_none() && link.io.active().is_none());
         assert_eq!(link.io.len(), 2);
         events.clear();
         handle_discovery_reply(
@@ -191,7 +192,7 @@ fn discovery_invalidation_preserves_queued_rssi_until_the_matching_orphan_reply(
         BleEvent::CommandCompleted { command_id, error: Some(_) }, BleEvent::GattInvalidated { .. },
     ] if command_id.value == 2));
     let link = state.connection(id).unwrap();
-    let token = link.orphan_watchdog.active().unwrap().0;
+    let token = link.orphans.watchdog_active().unwrap();
     assert!(link.watchdog.active().is_none() && link.io.active().is_none());
     events.clear();
     crate::connection::handle_services_modified(&mut state, id, &mut events);
@@ -202,8 +203,8 @@ fn discovery_invalidation_preserves_queued_rssi_until_the_matching_orphan_reply(
         CancelOutcome::Requested
     );
     assert_eq!(
-        state.connection(id).unwrap().orphan_watchdog.active(),
-        Some((token, ()))
+        state.connection(id).unwrap().orphans.watchdog_active(),
+        Some(token)
     );
     assert_eq!(state.connection(id).unwrap().io.len(), 1);
     events.clear();
@@ -219,7 +220,7 @@ fn discovery_invalidation_preserves_queued_rssi_until_the_matching_orphan_reply(
         matches!(events.as_slice(), [BleEvent::CommandCompleted { command_id, error: Some(_) }] if command_id.value == 5)
     );
     let link = state.connection(id).unwrap();
-    assert!(link.gatt_session.is_none() && link.orphan_watchdog.active().is_none());
+    assert!(link.gatt_session.is_none() && link.orphans.watchdog_active().is_none());
     assert!(link.lane_is_free() && link.io.is_empty());
 }
 
@@ -241,7 +242,7 @@ fn discovery_rejects_session_work_and_new_rssi_behind_orphan_io() {
     state.connection_mut(id).unwrap().io.set_active(read());
     state.arm_watchdog(id, crate::model::WatchdogKind::Io);
     crate::connection::handle_services_modified(&mut state, id, &mut Vec::new());
-    assert!(state.connection(id).unwrap().orphan.is_some());
+    assert!(state.connection(id).unwrap().orphans.has_io());
     assert!(matches!(
         enqueue(&mut state, id, rssi(id, 5)),
         Err(CommandDispatchError::InvalidState { .. })
@@ -328,7 +329,7 @@ fn discovery_attribute_errors_and_orphans_release_only_the_matching_step() {
         };
         let deadlines = |state: &State| {
             let link = state.connection(id).unwrap();
-            (link.watchdog.active(), link.orphan_watchdog.active())
+            (link.watchdog.active(), link.orphans.watchdog_active())
         };
         let before = deadlines(&state);
         for reply in [DiscoveryReply::Services, stale] {
@@ -375,7 +376,7 @@ fn discovery_disconnect_and_watchdog_abort_queued_rssi_once() {
         }
         let link = state.connection(id).unwrap();
         let token = if invalidate {
-            link.orphan_watchdog.active().unwrap().0
+            link.orphans.watchdog_active().unwrap()
         } else {
             link.watchdog.active().unwrap().0
         };
@@ -413,10 +414,9 @@ fn native_lane_blocks_rssi_until_orphan_discovery_drains() {
     let token = state
         .connection(id)
         .unwrap()
-        .orphan_watchdog
-        .active()
-        .unwrap()
-        .0;
+        .orphans
+        .watchdog_active()
+        .unwrap();
     assert!(matches!(
         enqueue(&mut state, id, rssi(id, 4)),
         Err(CommandDispatchError::InvalidState { .. })
@@ -454,7 +454,25 @@ fn isolated_controller() -> Arc<Controller> {
         queue: serial_queue("dev.blengine.bleng.apple.recovery.test"),
         lease: Mutex::new(None),
         restore_identifier: None,
+        recovery_thread: Mutex::new(None),
     })
+}
+
+#[test]
+fn require_owner_allows_cancelling_init_while_initializing_and_require_ready_rejects_it() {
+    let mut state = State::new(DEFAULT_IO_TIMEOUT);
+    let init_cmd = CommandId { value: 1 };
+    state.initializing = true;
+    state.init_command = Some(init_cmd);
+
+    assert!(require_owner(&state).is_ok());
+    assert!(require_ready(&state).is_err());
+    let mut events = Vec::new();
+    assert_eq!(
+        cancel_operation(&mut state, init_cmd, &mut events),
+        CancelOutcome::NotCancellable
+    );
+    assert!(events.is_empty());
 }
 
 #[test]
@@ -662,4 +680,150 @@ fn reentrant_dispose_from_delegate_queue_does_not_deadlock_on_dispose_gate() {
         .expect("re-entrant dispose from delegate queue deadlocked")
         .unwrap();
     t.join().unwrap();
+}
+
+#[test]
+fn repeat_external_dispose_joins_recovery_worker_after_reentrant_dispose() {
+    use crate::backend::AppleBackend;
+    use bleng_core::BleBackend;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let shared = Arc::new(Shared::new(State::new(Duration::from_secs(30))));
+    let controller = Arc::new(Controller {
+        shared: Arc::clone(&shared),
+        queue: crate::native::NativeQueue(dispatch2::DispatchQueue::new(
+            "dev.blengine.test.repeat-dispose",
+            dispatch2::DispatchQueueAttr::SERIAL,
+        )),
+        lease: Mutex::new(None),
+        restore_identifier: None,
+        recovery_thread: Mutex::new(None),
+    });
+    let timers = bleng_backend_kit::timer::TimerService::start(|_, _| {}).unwrap();
+    let backend = Arc::new(AppleBackend {
+        shared,
+        controller,
+        timers,
+        dispose_gate: Mutex::new(()),
+    });
+
+    // Simulate a recovery thread calling `dispose()` re-entrantly (which skips joining itself)
+    // and then continuing work until released; a subsequent external `dispose()` must still
+    // join `recovery_thread` before returning `Ok(())`.
+    let (disposed_tx, disposed_rx) = mpsc::channel();
+    let (finish_tx, finish_rx) = mpsc::channel();
+    let worker_finished = Arc::new(AtomicBool::new(false));
+    let worker_backend = Arc::clone(&backend);
+    let worker_flag = Arc::clone(&worker_finished);
+    let handle = std::thread::spawn(move || {
+        let _guard = crate::recovery::RecoveryThreadGuard::enter(&worker_backend.controller);
+        worker_backend.dispose().unwrap();
+        disposed_tx.send(()).unwrap();
+        finish_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        worker_flag.store(true, Ordering::Release);
+    });
+    *backend.controller.recovery_thread.lock().unwrap() = Some(handle);
+
+    disposed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    let external_backend = Arc::clone(&backend);
+    let (ext_done_tx, ext_done_rx) = mpsc::channel();
+    let ext = std::thread::spawn(move || {
+        external_backend.dispose().unwrap();
+        ext_done_tx.send(()).unwrap();
+    });
+    // External dispose must still be waiting for the recovery thread to finish.
+    assert!(
+        ext_done_rx.recv_timeout(Duration::from_millis(60)).is_err(),
+        "repeat external dispose() must wait to join recovery_thread"
+    );
+    finish_tx.send(()).unwrap();
+    ext_done_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("repeat external dispose() should complete once recovery_thread exits");
+    assert!(
+        worker_finished.load(Ordering::Acquire),
+        "recovery_thread must have finished before external dispose() returned"
+    );
+    ext.join().unwrap();
+}
+
+#[test]
+fn reentrant_delegate_dispose_keeps_process_lease_until_external_dispose_drains_queue() {
+    use crate::backend::AppleBackend;
+    use bleng_backend_kit::lease::ProcessLease;
+    use bleng_core::BleBackend;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    static TEST_APPLE_LEASE: AtomicBool = AtomicBool::new(false);
+    let lease = ProcessLease::acquire(&TEST_APPLE_LEASE, "busy").expect("acquire test lease");
+    let shared = Arc::new(Shared::new(State::new(Duration::from_secs(30))));
+    let controller = Arc::new(Controller {
+        shared: Arc::clone(&shared),
+        queue: crate::native::NativeQueue(dispatch2::DispatchQueue::new(
+            "dev.blengine.test.delegate-lease",
+            dispatch2::DispatchQueueAttr::SERIAL,
+        )),
+        lease: Mutex::new(Some(lease)),
+        restore_identifier: None,
+        recovery_thread: Mutex::new(None),
+    });
+    let timers = bleng_backend_kit::timer::TimerService::start(|_, _| {}).unwrap();
+    let backend = Arc::new(AppleBackend {
+        shared,
+        controller,
+        timers,
+        dispose_gate: Mutex::new(()),
+    });
+
+    let (disposed_tx, disposed_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let held_during_callback = Arc::new(AtomicBool::new(false));
+    let bg_backend = Arc::clone(&backend);
+    let bg_flag = Arc::clone(&held_during_callback);
+    backend.controller.queue.0.exec_async(move || {
+        let _guard = crate::delegate::DelegateQueueGuard::enter(&bg_backend.controller);
+        bg_backend.dispose().unwrap();
+        bg_flag.store(TEST_APPLE_LEASE.load(Ordering::Acquire), Ordering::Release);
+        disposed_tx.send(()).unwrap();
+        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+
+    disposed_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        held_during_callback.load(Ordering::Acquire),
+        "re-entrant delegate-queue dispose() must NOT drop ProcessLease while delegate block is still executing"
+    );
+    assert!(
+        TEST_APPLE_LEASE.load(Ordering::Acquire),
+        "ProcessLease must remain held until external dispose() drains the delegate queue"
+    );
+
+    release_tx.send(()).unwrap();
+    backend.dispose().unwrap();
+    assert!(
+        !TEST_APPLE_LEASE.load(Ordering::Acquire),
+        "external dispose() must release ProcessLease after draining the delegate queue"
+    );
+}
+
+#[test]
+fn cb_uuid_rejects_malformed_uuid_without_objc_exception_and_require_ready_rejects_pending_init() {
+    let bad = bleng_core::BluetoothUuid {
+        value: "not-a-valid-uuid".to_owned(),
+    };
+    assert!(matches!(
+        crate::mapper::cb_uuid(&bad),
+        Err(CommandDispatchError::InvalidRequest { .. })
+    ));
+
+    let mut state = State::new(Duration::from_secs(30));
+    state.initializing = false;
+    state.init_command = Some(CommandId { value: 1 });
+    assert!(matches!(
+        require_ready(&state),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
 }

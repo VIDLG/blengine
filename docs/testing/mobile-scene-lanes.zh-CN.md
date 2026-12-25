@@ -64,7 +64,7 @@ React Native、Flutter 与 Tauri 2 共享 `tools/rf/plans.py` 中的 18 场景�
 
 三个宿主的串行监听器均在执行前将最近接纳的场景运行编号写入 `bleng-scene-claim.txt`。重启时会跳过与该编号匹配的遗留计划以及已有回执的运行。每次尝试需使用新的运行编号。接纳标记只说明开始执行，判定通过仍需核验回执和清理结果。
 
-本机配置写入 Git 已忽略的 `blengine.local.toml`，模板名为 `blengine.local.example.toml`。签名覆盖项为 `BLENG_APPLE_DEVELOPMENT_TEAM`。广播名和读回值取自[本次会话的 profile](../../tests/peripherals/nrf52840/README.zh-CN.md)。镜像契约描述已安装的二进制。RN 和 Flutter 双设备探针、RN iOS 系统探针由 `open` 步骤接收外设名、读取 UUID 和期望字节，使用新计划前需重新构建测试宿主。
+本机配置写入 Git 已忽略的 `blengine.local.toml`，模板名为 `blengine.local.example.toml`。签名覆盖项为 `BLENG_APPLE_DEVELOPMENT_TEAM`。广播名和读回值取自[本次会话的 profile](../../tests/peripherals/nrf52840/README.zh-CN.md)。镜像契约描述已安装的二进制。RN 和 Flutter 双设备探针、RN iOS 系统探针由 `open` 步骤接收外设名、读取 UUID 和期望字节，使用新计划前需重新构建测试宿主。RF 测试宿主不得硬编码 UUID、广播名或句柄，一律从本次会话的 profile 派生。
 
 iOS 驱动以 `--bleng-test-run-id <uuid>` 启动宿主，在 `Documents/bleng-test-identity/<uuid>/` 核验原生挑战响应。批处理共用启动身份，每个场景按自身 run ID 核验回执。RN 工程位于 `tests/consumers/react-native-bleng/ios/`，scheme 为 `BlengHost`，真机产物为 `BlengHost.app`。`BLENG_TEST_NAV` 和 `BLENG_TEST_CLOSE` 是诊断日志，不能代替回执。
 

@@ -701,3 +701,88 @@ it('does not change replacement session evidence or scan when all old action pro
   expect(replacement.scan.cancelStart).not.toHaveBeenCalled()
   expect(replacement.stop.cancel).not.toHaveBeenCalled()
 })
+
+it('preserves running phase on transient scan-pull timeout and clears stale error on the next advertisement', async () => {
+  current.scan.nextEvent
+    .mockRejectedValueOnce(new BlengOperationError({
+      domain: 'observation',
+      code: 'bleng.timeout',
+      message: 'no advertisement yet',
+    }))
+    .mockResolvedValueOnce({ kind: 'advertisement', advertisement: advertisement(1) })
+  await startedApp()
+  await press('start-scan')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^running$/)
+  await press('next-scan-event')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^running$/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/observation\/bleng\.timeout/)
+  await press('next-scan-event')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^running$/)
+  expect(screen.queryByTestId('scan-error')).toBeNull()
+
+  // After a failed stopScan, a pull timeout must not resurrect `running` and a later ad must not
+  // wipe the stop failure while scanPhase remains `failed`.
+  current.stop.result.mockRejectedValueOnce(new BlengOperationError(rejected))
+  await press('stop-scan')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  current.scan.nextEvent
+    .mockRejectedValueOnce(new BlengOperationError({
+      domain: 'observation',
+      code: 'bleng.timeout',
+      message: 'idle after failed stop',
+    }))
+    .mockResolvedValueOnce({ kind: 'advertisement', advertisement: advertisement(2) })
+  await press('next-scan-event')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  await press('next-scan-event')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/observation\/bleng\.timeout/)
+})
+
+it('preserves failed stop error when a late waitUntilStarted resolves afterwards', async () => {
+  const startWait = deferred<void>()
+  current.scan.waitUntilStarted.mockReturnValue(startWait.promise)
+  current.stop.result.mockRejectedValueOnce(new BlengOperationError(rejected))
+  await startedApp()
+  await press('start-scan')
+  await press('stop-scan')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/operation\/Rejected/)
+
+  await act(async () => { startWait.resolve(undefined) })
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/operation\/Rejected/)
+})
+
+it('preserves failed state when beginStop throws before assigning stop and waitUntilStarted resolves later', async () => {
+  const startWait = deferred<void>()
+  current.scan.waitUntilStarted.mockReturnValue(startWait.promise)
+  current.scan.beginStop.mockImplementationOnce(() => {
+    throw new BlengOperationError(rejected)
+  })
+  await startedApp()
+  await press('start-scan')
+  await press('stop-scan')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/operation\/Rejected/)
+
+  await act(async () => { startWait.resolve(undefined) })
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^failed$/)
+  expect(screen.getByTestId('scan-error')).toHaveTextContent(/operation\/Rejected/)
+})
+
+it('preserves stopped scan phase when a racing pullScan resolves with ended(failed) afterwards', async () => {
+  const pullWait = deferred<{ kind: 'ended'; ended: { reason: 'failed'; failure: BlengFailureInfo } }>()
+  current.scan.nextEvent.mockReturnValueOnce(pullWait.promise)
+  await startedApp()
+  await press('start-scan')
+  await press('next-scan-event')
+  await press('stop-scan')
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^stopped$/)
+
+  await act(async () => {
+    pullWait.resolve({ kind: 'ended', ended: { reason: 'failed', failure: rejected } })
+  })
+  expect(screen.getByTestId('scan-state')).toHaveTextContent(/^stopped$/)
+  expect(screen.queryByTestId('scan-error')).toBeNull()
+})

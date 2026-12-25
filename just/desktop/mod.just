@@ -32,11 +32,11 @@ cli-doctor:
 
 # Run a short fake-backend CLI scan (development only, not RF).
 cli-scan seconds="3":
-    cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- scan --backend fake --timeout {{ seconds }}
+    cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- scan --backend fake --timeout {{ quote(seconds) }}
 
 # Serve the shared Dashboard + WebSocket over loopback using the fake backend.
 cli-serve-http addr="127.0.0.1:7654":
-    cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --http {{ addr }}
+    cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --http {{ quote(addr) }}
 
 # Install locked pnpm dependencies for `frontends/dashboard`.
 web-deps:
@@ -77,7 +77,7 @@ apple-build:
 
 # Run a real macOS CoreBluetooth CLI scan (requires macOS Bluetooth permission).
 apple-scan seconds="5":
-    CARGO_TARGET_DIR={{ quote(apple_target_dir) }} cargo run -q -p bleng-desktop-cli --bin bleng-desktop --features apple-backend -- scan --backend apple --timeout {{ seconds }}
+    CARGO_TARGET_DIR={{ quote(apple_target_dir) }} cargo run -q -p bleng-desktop-cli --bin bleng-desktop --features apple-backend -- scan --backend apple --timeout {{ quote(seconds) }}
 
 # Run passive browser radio scenes (`radio-ready`, `radio-scan`) against the Rust Apple backend.
 [macos]

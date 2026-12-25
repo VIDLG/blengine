@@ -262,11 +262,21 @@ const MAX_BOND_PIN_DIGITS: usize = 16;
 /// logged, and `None` leaves the system pairing UI in charge. Platforms without a programmatic PIN
 /// (iOS) still reject the whole command; a passkey/consent prompt is never auto-answered by a
 /// library.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CreateBondCommand {
     pub command_id: CommandId,
     pub connection_id: ConnectionId,
     pub pin: Option<String>,
+}
+
+impl std::fmt::Debug for CreateBondCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateBondCommand")
+            .field("command_id", &self.command_id)
+            .field("connection_id", &self.connection_id)
+            .field("pin", &self.pin.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl CreateBondCommand {

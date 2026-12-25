@@ -92,6 +92,9 @@ public final class CompanionDeviceService extends android.companion.CompanionDev
     @SuppressLint({"NewApi", "UnflaggedApi"})
     @Override
     public void onDevicePresenceEvent(DevicePresenceEvent event) {
+        if (event == null) {
+            return;
+        }
         boolean present;
         switch (event.getEvent()) {
             case DevicePresenceEvent.EVENT_BLE_APPEARED:
@@ -113,7 +116,7 @@ public final class CompanionDeviceService extends android.companion.CompanionDev
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private void publish(AssociationInfo association, boolean present) {
-        if (association.getDeviceMacAddress() == null) {
+        if (association == null || association.getDeviceMacAddress() == null) {
             return;
         }
         CharSequence label = association.getDisplayName();

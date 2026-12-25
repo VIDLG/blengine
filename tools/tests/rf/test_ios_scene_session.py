@@ -30,6 +30,18 @@ def _idle(*, image: str = IMAGE_SHA, profile: str = PROFILE_SHA) -> dict:
     }
 
 
+def _host_action_wire_event(action: str) -> dict:
+    if action == "publish":
+        return {"event": "ack", "op": "publish"}
+    if action == "drop":
+        return {"event": "peer-disconnected"}
+    if action == "withdraw":
+        return {"event": "advertising-updated"}
+    if action == "resume":
+        return {"event": "advertising-updated"}
+    return {"event": "ack", "op": action}
+
+
 def _seal_scene(
     root: Path,
     *,
@@ -46,22 +58,90 @@ def _seal_scene(
     scene_dir = root / scene_name
     driver_dir = scene_dir / "driver"
     driver_dir.mkdir(parents=True)
-    driver_record = {
+    driver_kind = next(iter(evidence.DRIVER_KINDS_BY_TARGET[(surface, platform)]))
+    receipt_driver = evidence.RECEIPT_DRIVER_BY_TARGET[(surface, platform)]
+    zero_resources = (
+        {"callbacks": 0, "connections": 0, "pending_io": 0, "peripherals": 0}
+        if surface == "tauri"
+        else None
+    )
+    receipt_doc: dict = {
+        "schema_version": 1,
+        "driver": receipt_driver,
+        "run_id": run_id,
+        "scene": scene.name,
+        "verdict": "passed",
+        "failure": None,
+        "steps": [],
+        "observations": {},
+    }
+    if zero_resources is not None:
+        receipt_doc["resources"] = zero_resources
+    scene_artifact_name = f"scene-{scene.name}.json"
+    scene_artifact_path = driver_dir / scene_artifact_name
+    scene_doc: dict = {
         "schema_version": 1,
         "run_id": run_id,
-        "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
+        "plan": scene.name,
+        "status": "passed",
+        "failure": None,
+        "receipt": receipt_doc,
+    }
+    if zero_resources is not None:
+        scene_doc["resources"] = zero_resources
+    publish_new_json(scene_artifact_path, scene_doc)
+    phase_entries = []
+    for phase in driver.phases_for(scene):
+        slug = phase.name.replace(":", "-")
+        phase_file = f"phase-{slug}.json"
+        receipt_file = f"receipt-{slug}.json"
+        phase_path = driver_dir / phase_file
+        receipt_path = driver_dir / receipt_file
+        phase_doc: dict = {
+            "schema_version": 1,
+            "run_id": run_id,
+            "plan": scene.name,
+            "status": "passed",
+            "failure": None,
+            "receipt": receipt_doc,
+        }
+        if zero_resources is not None:
+            phase_doc["resources"] = zero_resources
+        publish_new_json(phase_path, phase_doc)
+        publish_new_json(receipt_path, receipt_doc)
+        phase_entries.append(
+            {
+                "name": phase.name,
+                "status": "passed",
+                "result": phase_file,
+                "result_sha256": sha256_file(phase_path),
+                "receipt": receipt_file,
+                "receipt_sha256": sha256_file(receipt_path),
+            }
+        )
+    driver_record: dict = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "kind": driver_kind,
+        "driver": receipt_driver,
+        "session_id": f"{driver_kind}:{run_id}",
         "device_sha256": evidence.device_digest("TEST-PHONE-1"),
         "app_id": "dev.blengine.test",
         "app_tree_sha256" if platform == "ios" else "apk_sha256": APP_SHA,
         "plan": scene.name,
-        "phases": [
-            {"name": phase.name, "status": "passed"}
-            for phase in driver.phases_for(scene)
-        ],
+        "scene_artifact": {
+            "path": scene_artifact_name,
+            "sha256": sha256_file(scene_artifact_path),
+        },
+        "phases": phase_entries,
         "status": "passed",
     }
+    if zero_resources is not None:
+        driver_record["resources"] = zero_resources
     if peer_hold is not None:
-        driver_record["peer_hold"] = peer_hold
+        hold_doc = dict(peer_hold)
+        hold_doc.setdefault("arm_ack", {"event": "ack", "op": "arm-fault"})
+        driver_record["peer_hold"] = hold_doc
     driver_path = driver_dir / "record.json"
     publish_new_json(driver_path, driver_record)
     fixture_document: dict = {
@@ -74,8 +154,20 @@ def _seal_scene(
     if host_actions is not None:
         fixture_document["host_actions"] = host_actions
     else:
+        hold_seq = (
+            peer_hold["seq"]
+            if isinstance(peer_hold, dict) and isinstance(peer_hold.get("seq"), int)
+            else 1
+        )
         fixture_document["host_actions"] = [
-            {"action": phase.host}
+            (
+                {"action": phase.host, "seq": hold_seq}
+                if phase.host.startswith("hold-")
+                else {
+                    "action": phase.host,
+                    "event": _host_action_wire_event(phase.host),
+                }
+            )
             for phase in driver.phases_for(scene)
             if phase.host is not None
         ]
@@ -85,7 +177,7 @@ def _seal_scene(
         run_id=run_id,
         surface=surface,
         platform=platform,
-        driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+        driver_kind=driver_kind,
         app_id="dev.blengine.test",
         app_sha256=APP_SHA,
         device_sha256=evidence.device_digest("TEST-PHONE-1"),
@@ -506,6 +598,7 @@ class MobileEvidenceChainTests(unittest.TestCase):
                 "role": "read-write",
                 "decision": "reject",
                 "seq": 1,
+                "arm_ack": {"event": "ack", "op": "arm-fault"},
                 "held": {"event": "fault-held", "seq": held_seq},
                 "terminal": {
                     "event": "fault-completed",
@@ -611,6 +704,271 @@ class MobileEvidenceChainTests(unittest.TestCase):
         (link_app / "Info.plist").symlink_to(src / "Info.plist")
         with self.assertRaises(ValueError):
             ios_runner.app_identity(link_app)
+
+    def test_rejects_stripped_receipts_raw_id_in_receipt_and_missing_arm_ack(
+        self,
+    ) -> None:
+        def _rehash_record(scene_dir: Path, mutator) -> None:
+            rec_path = scene_dir / "driver" / "record.json"
+            rec_doc = json.loads(rec_path.read_text(encoding="utf-8"))
+            mutator(rec_doc)
+            rec_path.write_text(json.dumps(rec_doc), encoding="utf-8")
+            bundle_path = scene_dir / "bundle.json"
+            b_doc = json.loads(bundle_path.read_text(encoding="utf-8"))
+            b_doc["artifacts"]["driver_record"]["sha256"] = sha256_file(rec_path)
+            bundle_path.write_text(json.dumps(b_doc), encoding="utf-8")
+
+        # 1. Stripping scene_artifact fails closed.
+        r1 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d1, _ = _seal_scene(r1, scene_name="scan")
+        _rehash_record(d1, lambda rec: rec.pop("scene_artifact"))
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "scene_artifact"):
+            evidence.verify_scene_bundle(d1)
+
+        # 2. Stripping per-phase receipt fails closed.
+        r2 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d2, _ = _seal_scene(r2, scene_name="scan")
+        _rehash_record(
+            d2,
+            lambda rec: (
+                rec["phases"][0].pop("receipt"),
+                rec["phases"][0].pop("receipt_sha256"),
+            ),
+        )
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "missing pinned receipt artifact"
+        ):
+            evidence.verify_scene_bundle(d2)
+
+        # 3. Raw identifier leaked inside pinned phase receipt fails closed.
+        r3 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d3, _ = _seal_scene(r3, scene_name="scan")
+        receipt_path = d3 / "driver" / "receipt-scan.json"
+        r_doc = json.loads(receipt_path.read_text(encoding="utf-8"))
+        r_doc["udid"] = "RAW-UDID-LEAK"
+        receipt_path.write_text(json.dumps(r_doc), encoding="utf-8")
+        _rehash_record(
+            d3,
+            lambda rec: rec["phases"][0].update(
+                receipt_sha256=sha256_file(receipt_path)
+            ),
+        )
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "raw device identifier"
+        ):
+            evidence.verify_scene_bundle(d3)
+
+        # 4. Missing peer_hold.arm_ack fails closed on fault scenes.
+        r4 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d4, _ = _seal_scene(
+            r4,
+            scene_name="write-reject",
+            peer_hold={
+                "seq": 1,
+                "operation": "write",
+                "role": "read-write",
+                "decision": "reject",
+                "held": {"event": "fault-held", "seq": 1},
+                "terminal": {
+                    "event": "fault-completed",
+                    "seq": 1,
+                    "outcome": 2,
+                    "att_code": 14,
+                },
+            },
+        )
+        _rehash_record(d4, lambda rec: rec["peer_hold"].pop("arm_ack"))
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "arm_ack"):
+            evidence.verify_scene_bundle(d4)
+
+        # 5. host_actions without wire event proof fails closed.
+        r5 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d5, _ = _seal_scene(
+            r5,
+            scene_name="notification",
+            host_actions=[{"action": "publish"}],
+        )
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "wire event proof"):
+            evidence.verify_scene_bundle(d5)
+
+        # 6. Child bundle.json omitting session_id fails closed as ScanEvidenceError (not KeyError).
+        r6 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d6, b6 = _seal_scene(r6, scene_name="scan", session_id=None)
+        b6_path = d6 / "bundle.json"
+        b6_doc = json.loads(b6_path.read_text(encoding="utf-8"))
+        b6_doc.pop("session_id")
+        b6_path.write_text(json.dumps(b6_doc), encoding="utf-8")
+        evidence.publish_session_bundle(
+            r6,
+            session_id=SESSION_ID,
+            surface="rn",
+            platform="ios",
+            app_id="dev.blengine.test",
+            app_sha256=APP_SHA,
+            device_sha256=evidence.device_digest("TEST-PHONE-1"),
+            order=["scan"],
+            selection={"only": None, "scene": "scan", "tier": None},
+            preflight_inspection=_idle(),
+            postflight_inspection=_idle(),
+            children=[
+                {
+                    "scene": "scan",
+                    "run_id": b6["run_id"],
+                    "path": d6.name,
+                    "bundle_sha256": sha256_file(b6_path),
+                    "verdict": "passed",
+                }
+            ],
+            phone_release={
+                "scope": evidence.IOS_SESSION_SCOPE,
+                "session_id": SESSION_ID,
+                "status": "released",
+                "cleanup_errors": [],
+            },
+        )
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "child session_id mismatch"
+        ):
+            evidence.verify_session_bundle(r6)
+
+    def test_rejects_leaked_tauri_receipt_resources_wrong_driver_duplicate_phases_error_events_and_hardlinks(
+        self,
+    ) -> None:
+        import os
+
+        def _resign(scene_dir: Path, mutator) -> None:
+            rec_path = scene_dir / "driver" / "record.json"
+            rec = json.loads(rec_path.read_text(encoding="utf-8"))
+            mutator(scene_dir, rec)
+            rec_path.write_text(json.dumps(rec, sort_keys=True), encoding="utf-8")
+            b_path = scene_dir / "bundle.json"
+            bundle = json.loads(b_path.read_text(encoding="utf-8"))
+            bundle["artifacts"]["driver_record"]["sha256"] = sha256_file(rec_path)
+            b_path.write_text(json.dumps(bundle, sort_keys=True), encoding="utf-8")
+
+        # 1. Nonzero shutdown resources in Tauri raw receipt fails even when record.json zeros them.
+        r1 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d1, _ = _seal_scene(r1, scene_name="scan", surface="tauri", platform="ios")
+        evidence.verify_scene_bundle(d1)
+
+        def _leak_scene_receipt(scene_dir: Path, rec: dict) -> None:
+            art = scene_dir / "driver" / rec["scene_artifact"]["path"]
+            doc = json.loads(art.read_text(encoding="utf-8"))
+            doc["receipt"]["resources"]["connections"] = 1
+            art.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
+            rec["scene_artifact"]["sha256"] = sha256_file(art)
+
+        _resign(d1, _leak_scene_receipt)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "shutdown resources"):
+            evidence.verify_scene_bundle(d1)
+
+        # 2. Wrong receipt driver fails closed.
+        r2 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d2, _ = _seal_scene(r2, scene_name="scan", surface="rn", platform="ios")
+
+        def _wrong_driver(scene_dir: Path, rec: dict) -> None:
+            p = scene_dir / "driver" / rec["phases"][0]["receipt"]
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            doc["driver"] = "flutter-android-scene-driver"
+            p.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
+            rec["phases"][0]["receipt_sha256"] = sha256_file(p)
+
+        _resign(d2, _wrong_driver)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "driver mismatch"):
+            evidence.verify_scene_bundle(d2)
+
+        # 3. Duplicate phase result pointers across phases fail closed.
+        r3 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d3, _ = _seal_scene(r3, scene_name="notification", surface="rn", platform="ios")
+
+        def _dup_phase(scene_dir: Path, rec: dict) -> None:
+            rec["phases"][1]["result"] = rec["phases"][0]["result"]
+            rec["phases"][1]["result_sha256"] = rec["phases"][0]["result_sha256"]
+
+        _resign(d3, _dup_phase)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "duplicates result"):
+            evidence.verify_scene_bundle(d3)
+
+        # 4. Error wire event in host_actions fails closed.
+        r4 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d4, _ = _seal_scene(
+            r4,
+            scene_name="notification",
+            host_actions=[
+                {"action": "publish", "event": {"event": "error", "message": "boom"}}
+            ],
+        )
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "wire event proof"):
+            evidence.verify_scene_bundle(d4)
+
+        # 5. Hardlinked bundle.json fails closed (st_nlink > 1).
+        r5 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d5, _ = _seal_scene(r5, scene_name="scan")
+        external = r5 / "hardlink-copy.json"
+        os.link(d5 / "bundle.json", external)
+        try:
+            with self.assertRaisesRegex(Exception, "hardlinked"):
+                evidence.verify_scene_bundle(d5)
+        finally:
+            external.unlink(missing_ok=True)
+
+        # 6. Boolean/float values in resume state wire event fail closed (True != 1, False != 0).
+        r6 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        recovery_actions = [
+            {
+                "action": phase.host,
+                "event": (
+                    {
+                        "event": "state",
+                        "mode": True,
+                        "active_connections": False,
+                    }
+                    if phase.host == "resume"
+                    else _host_action_wire_event(phase.host)
+                ),
+            }
+            for phase in driver.phases_for(evidence.SCENES["recovery"])
+            if phase.host is not None
+        ]
+        d6, _ = _seal_scene(
+            r6,
+            scene_name="recovery",
+            host_actions=recovery_actions,
+        )
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "resume"):
+            evidence.verify_scene_bundle(d6)
+
+        # 7. Phase result aliasing scene_artifact or carrying leaked Tauri resources fails closed.
+        r7 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d7, _ = _seal_scene(r7, scene_name="scan", surface="tauri", platform="ios")
+
+        def _alias_scene_art(scene_dir: Path, rec: dict) -> None:
+            rec["phases"][0]["result"] = rec["scene_artifact"]["path"]
+            rec["phases"][0]["result_sha256"] = rec["scene_artifact"]["sha256"]
+
+        _resign(d7, _alias_scene_art)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "duplicates result"):
+            evidence.verify_scene_bundle(d7)
+
+        r8 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        d8, _ = _seal_scene(r8, scene_name="scan", surface="tauri", platform="ios")
+
+        def _leak_phase_doc(scene_dir: Path, rec: dict) -> None:
+            p = scene_dir / "driver" / rec["phases"][0]["result"]
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            doc["resources"]["callbacks"] = 2
+            p.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
+            rec["phases"][0]["result_sha256"] = sha256_file(p)
+
+        _resign(d8, _leak_phase_doc)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "shutdown resources"):
+            evidence.verify_scene_bundle(d8)
+
+        # 8. recovery_json refuses non-finite overflow floats (1e999).
+        from tools.io import evidence_io
+
+        with self.assertRaisesRegex(evidence_io.EvidenceError, "non-finite"):
+            evidence_io.recovery_json('{"acquired_monotonic": 1e999}')
 
 
 if __name__ == "__main__":

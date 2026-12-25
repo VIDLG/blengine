@@ -139,7 +139,15 @@ class AndroidPermissionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     arguments,
                     0,
-                    "android.permission.BLUETOOTH_SCAN: granted=true\n",
+                    (
+                        "    User 0: ceDataInode=1 installed=true\n"
+                        "      runtime permissions:\n"
+                        "        android.permission.BLUETOOTH_SCAN: granted=true\n"
+                        "        android.permission.BLUETOOTH_CONNECT: granted=false\n"
+                        "    User 10: ceDataInode=2 installed=true\n"
+                        "      runtime permissions:\n"
+                        "        android.permission.BLUETOOTH_CONNECT: granted=true\n"
+                    ),
                 )
             return subprocess.CompletedProcess(arguments, 0, "")
 
@@ -158,6 +166,7 @@ class AndroidPermissionTests(unittest.TestCase):
         ]
         self.assertEqual(len(grants), 1)
         self.assertIn("BLUETOOTH_CONNECT", grants[0])
+        self.assertIn("--user 0", grants[0])
         self.assertIn("su -c", grants[0])
 
 

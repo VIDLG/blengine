@@ -324,6 +324,47 @@ describe('adapter observation', () => {
     })
   })
 
+  it('suppresses a late live snapshot after synchronous detach()', async () => {
+    let resolvePull
+    const observation = {
+      nextObservation: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            resolvePull = resolve
+          }),
+      ),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginObserveAdapter: jest.fn(() => observation),
+    })
+
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
+    const pending = lane.nextEvent(1_000)
+    lane.detach()
+    resolvePull({
+      tag: 'Snapshot',
+      inner: {
+        snapshot: {
+          state: 4,
+          scanAuthorization: 4,
+          connectionAuthorization: 4,
+          name: 'Late',
+        },
+      },
+    })
+    await expect(pending).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
+    await expect(lane.nextEvent(1_000)).resolves.toEqual({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
+    expect(observation.nextObservation).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects with BlengOperationError on failure and fails closed on an unknown observation tag', async () => {
     const observation = {
       nextObservation: jest
@@ -353,6 +394,61 @@ describe('adapter observation', () => {
     const central = await createStartedCentral()
 
     expectBlengThrow(() => central.beginAdapterObservation(), PROJECTED_FAILURE)
+  })
+
+  it('does not detach the pending pull when another iterator is refused', async () => {
+    let finish
+    const observation = {
+      nextObservation: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      ),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginObserveAdapter: jest.fn(() => observation),
+    })
+
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
+
+    const first = lane.nextEvent(1_000)
+    const other = lane.events({ timeoutMs: 1_000 })[Symbol.asyncIterator]()
+    const refused = other.next()
+    const closing = other.return()
+    await expect(refused).rejects.toMatchObject({ code: 'delivery.pull_busy' })
+    await expect(closing).resolves.toMatchObject({ done: true })
+    expect(observation.detach).not.toHaveBeenCalled()
+    expect(observation.nextObservation).toHaveBeenCalledTimes(1)
+
+    finish({ tag: 'Ended', inner: { reason: 0 } })
+    await expect(first).resolves.toEqual({ kind: 'ended', ended: { reason: 'ownerClosed' } })
+  })
+
+  it('validates and snapshots timeoutMs eagerly in events()', async () => {
+    const observation = {
+      nextObservation: jest.fn(async () => ({ tag: 'Ended', inner: { reason: 0 } })),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginObserveAdapter: jest.fn(() => observation),
+    })
+
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
+
+    expect(() => lane.events({ timeoutMs: 0 })).toThrow(/timeout/i)
+    const opts = { timeoutMs: 1_234 }
+    const iterable = lane.events(opts)
+    opts.timeoutMs = 0
+    const it = iterable[Symbol.asyncIterator]()
+    await expect(it.next()).resolves.toMatchObject({
+      done: false,
+      value: { kind: 'ended', ended: { reason: 'ownerClosed' } },
+    })
+    expect(observation.nextObservation).toHaveBeenCalledWith(1_234)
   })
 })
 
@@ -703,6 +799,61 @@ describe('companion presence', () => {
 
     expectBlengThrow(() => central.beginCompanionPresence(), PROJECTED_FAILURE)
   })
+
+  it('does not detach the pending pull when another iterator is refused', async () => {
+    let finish
+    const presenceObservation = {
+      nextObservation: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      ),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginObserveCompanionPresence: jest.fn(() => presenceObservation),
+    })
+
+    const central = await createStartedCentral()
+    const lane = central.beginCompanionPresence()
+
+    const first = lane.nextEvent(1_000)
+    const other = lane.events({ timeoutMs: 1_000 })[Symbol.asyncIterator]()
+    const refused = other.next()
+    const closing = other.return()
+    await expect(refused).rejects.toMatchObject({ code: 'delivery.pull_busy' })
+    await expect(closing).resolves.toMatchObject({ done: true })
+    expect(presenceObservation.detach).not.toHaveBeenCalled()
+    expect(presenceObservation.nextObservation).toHaveBeenCalledTimes(1)
+
+    finish({ tag: 'Ended', inner: { reason: 0 } })
+    await expect(first).resolves.toEqual({ kind: 'ended', ended: { reason: 'ownerClosed' } })
+  })
+
+  it('validates and snapshots timeoutMs eagerly in events()', async () => {
+    const presenceObservation = {
+      nextObservation: jest.fn(async () => ({ tag: 'Ended', inner: { reason: 0 } })),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginObserveCompanionPresence: jest.fn(() => presenceObservation),
+    })
+
+    const central = await createStartedCentral()
+    const lane = central.beginCompanionPresence()
+
+    expect(() => lane.events({ timeoutMs: 0 })).toThrow(/timeout/i)
+    const opts = { timeoutMs: 2_345 }
+    const iterable = lane.events(opts)
+    opts.timeoutMs = 0
+    const it = iterable[Symbol.asyncIterator]()
+    await expect(it.next()).resolves.toMatchObject({
+      done: false,
+      value: { kind: 'ended', ended: { reason: 'ownerClosed' } },
+    })
+    expect(presenceObservation.nextObservation).toHaveBeenCalledWith(2_345)
+  })
 })
 
 describe('submission errors', () => {
@@ -742,5 +893,66 @@ describe('submission errors', () => {
     expectBlengThrow(() => central.adoptPeripheral('key'), busy)
     expectBlengThrow(() => central.beginAdoptPlatform('platform'), busy)
     expectBlengThrow(() => central.beginCompanionPresence(), busy)
+  })
+})
+
+describe('SinglePullCursor detach-before-busy and shareLane terminal close', () => {
+  it('returns detached instead of pull_busy when detach() races an in-flight adapter pull', async () => {
+    let releasePull
+    const adapterObservation = {
+      nextObservation: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            releasePull = resolve
+          }),
+      ),
+      detach: jest.fn(),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginObserveAdapter: jest.fn(() => adapterObservation),
+    })
+
+    const central = await createStartedCentral()
+    const lane = central.beginAdapterObservation()
+    const first = lane.nextEvent(5_000)
+    lane.detach()
+
+    await expect(lane.nextEvent(5_000)).resolves.toMatchObject({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
+
+    releasePull({ tag: 'Ended', inner: { reason: 2 } })
+    await expect(first).resolves.toMatchObject({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
+  })
+
+  it('stops delivering a terminal event to remaining shareLane listeners after close()', async () => {
+    const { shareLane } = require('../src/share')
+    let resolveNext
+    const lane = {
+      nextEvent: jest.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveNext = resolve
+          }),
+      ),
+      detach: jest.fn(),
+    }
+    const shared = shareLane(lane)
+    const seen = []
+    shared.subscribe((event) => {
+      seen.push(['first', event.kind])
+      shared.close()
+    })
+    shared.subscribe((event) => {
+      seen.push(['second', event.kind])
+    })
+
+    resolveNext({ kind: 'ended', ended: { reason: 'requested' } })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(seen).toEqual([['first', 'ended']])
   })
 })

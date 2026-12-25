@@ -570,6 +570,16 @@ fn adopt_platform_and_query_devices_validate_inputs_synchronously() {
             assert_ffi_failure(rejected, bleng_core::FailureDomain::Input, "invalid_id");
         }
 
+        let too_many: Vec<_> = (0..=bleng_core::MAX_SERVICE_UUIDS)
+            .map(|_| bleng_core::BluetoothUuid {
+                value: "0000180d-0000-1000-8000-00805f9b34fb".to_owned(),
+            })
+            .collect();
+        let rejected = fixture
+            .central()
+            .begin_query_devices(bleng_core::DeviceQueryKind::Connected, too_many);
+        assert_ffi_failure(rejected, bleng_core::FailureDomain::Input, "invalid_id");
+
         fixture.shutdown().await;
     });
 }

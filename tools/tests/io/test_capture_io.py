@@ -206,3 +206,60 @@ class ZipDirectoryBoundTests(unittest.TestCase):
                 max_entries=10,
                 require=self._require,
             )
+
+
+class DocumentIoTests(unittest.TestCase):
+    def test_read_document_rejects_fifo_relative_symlink_cwd_and_mid_read_replace(
+        self,
+    ) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from tools.io import document
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            real_dir = root / "real"
+            real_dir.mkdir()
+            target = real_dir / "doc.json"
+            document.write_document(target, {"ok": True})
+            self.assertEqual(document.read_document(target), {"ok": True})
+
+            # 1. FIFO must fail immediately via O_NONBLOCK without hanging.
+            fifo = real_dir / "pipe.json"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(ValueError, "regular file"):
+                document.read_document(fifo)
+
+            # 2. Relative path traversing a symlinked directory must fail closed.
+            link_dir = root / "link"
+            link_dir.symlink_to(real_dir)
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with self.assertRaisesRegex(ValueError, "symlink ancestor"):
+                    document.read_document(Path("link/doc.json"))
+            finally:
+                os.chdir(prev_cwd)
+
+            # 3. Atomic replacement mid-read must fail the lstat/fstat snapshot check.
+            real_read = os.read
+            replaced = False
+
+            def replace_mid_read(fd: int, size: int) -> bytes:
+                nonlocal replaced
+                chunk = real_read(fd, size)
+                if not replaced:
+                    replaced = True
+                    replacement = real_dir / "replacement.json"
+                    replacement.write_text('{"ok": false}\n', encoding="utf-8")
+                    replacement.replace(target)
+                return chunk
+
+            with (
+                patch.object(document.os, "read", side_effect=replace_mid_read),
+                self.assertRaisesRegex(ValueError, "changed identity or size"),
+            ):
+                document.read_document(target)

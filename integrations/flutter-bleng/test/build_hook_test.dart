@@ -73,5 +73,11 @@ void main() {
       }, LookupInProcess()),
       throwsStateError,
     );
+    await expectLater(
+      checkAsset(OS.linux, const {
+        'BLENG_FFI_LIBRARY_PATH': '/missing/libbleng_ffi.so',
+      }, LookupInProcess()),
+      throwsStateError,
+    );
   });
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
+import 'package:flutter_bleng/src/generated/bleng_core.dart' as core;
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -8,6 +9,20 @@ class _Session extends Fake implements ffi.CentralGattSessionInterface {
   final waits = <int>[];
   final invalidated = Completer<void>();
   Object? nextError;
+  int servicesCalls = 0;
+
+  @override
+  List<ffi.ForeignGattService> services() {
+    servicesCalls += 1;
+    return <ffi.ForeignGattService>[
+      ffi.ForeignGattService(
+        id: 1,
+        uuid: core.BluetoothUuid(value: '0000180d-0000-1000-8000-00805f9b34fb'),
+        primary: true,
+        characteristics: const <ffi.ForeignGattCharacteristic>[],
+      ),
+    ];
+  }
 
   @override
   Future<void> awaitInvalidated({required int timeoutMs}) async {
@@ -79,6 +94,16 @@ void main() {
     native.invalidated.complete();
     await session.awaitInvalidated(const Duration(milliseconds: 250));
     expect(native.waits, [1, 250]);
+  });
+
+  test('services caches immutable topology after first successful read', () {
+    final native = _Session();
+    final session = BlengGattSession(native);
+    final first = session.services;
+    final second = session.services;
+    expect(identical(first, second), isTrue);
+    expect(native.servicesCalls, 1);
+    expect(() => first.clear(), throwsUnsupportedError);
   });
 
   test('awaitInvalidated maps unexpected GATT bridge errors', () async {

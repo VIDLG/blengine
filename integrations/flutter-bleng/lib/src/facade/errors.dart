@@ -246,6 +246,7 @@ final class BatchedPullCursor<TRawBatch, TEvent, TEnded extends TEvent> {
   final void Function() _detachNative;
 
   final Queue<TEvent> _buffered = Queue<TEvent>();
+  TEnded? _retainedTerminal;
   bool _detached = false;
   final LanePullGuard _guard;
 
@@ -260,12 +261,21 @@ final class BatchedPullCursor<TRawBatch, TEvent, TEnded extends TEvent> {
     _guard.acquire();
     try {
       if (!_isOwnerAvailable()) {
-        final terminal = _buffered.whereType<TEnded>().firstOrNull;
+        final terminal =
+            _retainedTerminal ?? _buffered.whereType<TEnded>().firstOrNull;
         _buffered.clear();
-        return terminal ?? _ownerClosedEvent();
+        if (terminal != null) {
+          _retainedTerminal = terminal;
+          return terminal;
+        }
+        return _ownerClosedEvent();
       }
       if (_buffered.isNotEmpty) {
-        return _buffered.removeFirst();
+        final ready = _buffered.removeFirst();
+        if (ready is TEnded) {
+          _retainedTerminal = ready;
+        }
+        return ready;
       }
       final batch = await _pullRawBatch(timeoutMs);
       if (_detached) {
@@ -274,13 +284,21 @@ final class BatchedPullCursor<TRawBatch, TEvent, TEnded extends TEvent> {
       }
       final items = _decodeBatch(batch);
       if (!_isOwnerAvailable()) {
-        final terminal = items.whereType<TEnded>().firstOrNull;
+        final terminal =
+            _retainedTerminal ?? items.whereType<TEnded>().firstOrNull;
         _buffered.clear();
-        return terminal ?? _ownerClosedEvent();
+        if (terminal != null) {
+          _retainedTerminal = terminal;
+          return terminal;
+        }
+        return _ownerClosedEvent();
       }
       final first = items.first;
       for (var i = 1; i < items.length; i++) {
         _buffered.addLast(items[i]);
+      }
+      if (first is TEnded) {
+        _retainedTerminal = first;
       }
       return first;
     } on BlengOperationException {
@@ -306,6 +324,7 @@ final class BatchedPullCursor<TRawBatch, TEvent, TEnded extends TEvent> {
   void detach() {
     _detached = true;
     _buffered.clear();
+    _retainedTerminal = null;
     try {
       _detachNative();
     } catch (_) {
@@ -320,6 +339,80 @@ final class BatchedPullCursor<TRawBatch, TEvent, TEnded extends TEvent> {
           message: _detachedMessage,
         ),
       );
+}
+
+/// Shared single-consumer pull cursor for adapter and companion-presence observation lanes.
+///
+/// Enforces single-pending-pull and a synchronous local `_detached` guard so an already-settled
+/// native observation cannot deliver a live event after `detach()` has returned.
+class SinglePullCursor<TRaw, TEvent, TEnded extends TEvent> {
+  SinglePullCursor({
+    required String busyMessage,
+    required String bridgeMessage,
+    required TEnded Function() detachedEvent,
+    required Future<TRaw> Function(int timeoutMs) pullRaw,
+    required TEvent Function(TRaw raw) decode,
+    required void Function() detachNative,
+  })  : _bridgeMessage = bridgeMessage,
+        _detachedEvent = detachedEvent,
+        _pullRaw = pullRaw,
+        _decode = decode,
+        _detachNative = detachNative,
+        _guard = LanePullGuard(busyMessage);
+
+  final String _bridgeMessage;
+  final TEnded Function() _detachedEvent;
+  final Future<TRaw> Function(int timeoutMs) _pullRaw;
+  final TEvent Function(TRaw raw) _decode;
+  final void Function() _detachNative;
+  final LanePullGuard _guard;
+  bool _detached = false;
+
+  Future<TEvent> nextEvent([
+    Duration timeout = defaultOperationTimeout,
+  ]) async {
+    final timeoutMs = durationToTimeoutMs(timeout);
+    if (_detached) {
+      return _detachedEvent();
+    }
+    _guard.acquire();
+    try {
+      if (_detached) {
+        return _detachedEvent();
+      }
+      final raw = await _pullRaw(timeoutMs);
+      if (_detached) {
+        return _detachedEvent();
+      }
+      return _decode(raw);
+    } on BlengOperationException {
+      rethrow;
+    } catch (error) {
+      throw BlengOperationException(toFfiFailure(error, _bridgeMessage));
+    } finally {
+      _guard.release();
+    }
+  }
+
+  Stream<TEvent> events({
+    Duration pollTimeout = defaultStreamPollTimeout,
+  }) =>
+      pullLaneStream<TEvent>(
+        guard: _guard,
+        nextEvent: nextEvent,
+        isTerminal: (event) => event is TEnded,
+        onDetach: detach,
+        pollTimeout: pollTimeout,
+      );
+
+  void detach() {
+    _detached = true;
+    try {
+      _detachNative();
+    } catch (_) {
+      // Detach is observation-only; nothing native to tear down.
+    }
+  }
 }
 
 /// Exposes a bounded pull cursor as a single-subscription Dart [Stream].
@@ -358,7 +451,9 @@ Stream<T> pullLaneStream<T>({
         controller.add(event);
         if (isTerminal(event)) {
           detachOnCancel = false;
-          await controller.close();
+          // Do not await `controller.close()`: on a paused stream Dart delays
+          // `close()` completion until resumed, which would pin `pulling = true`.
+          unawaited(controller.close());
           return;
         }
       } on BlengOperationException catch (error) {
@@ -370,18 +465,18 @@ Stream<T> pullLaneStream<T>({
         }
         if (error.failure.code == 'delivery.detached') {
           detachOnCancel = false;
-          await controller.close();
+          unawaited(controller.close());
           return;
         }
         // A refused listener must leave the other consumer's pending pull intact.
         if (error.failure.code == 'delivery.pull_busy') detachOnCancel = false;
         controller.addError(error);
-        await controller.close();
+        unawaited(controller.close());
         return;
       } catch (error, stackTrace) {
         if (!cancelled && !controller.isClosed) {
           controller.addError(error, stackTrace);
-          await controller.close();
+          unawaited(controller.close());
         }
         return;
       } finally {
@@ -395,7 +490,11 @@ Stream<T> pullLaneStream<T>({
     onResume: () => unawaited(pump()),
     onCancel: () {
       cancelled = true;
-      if (detachOnCancel) onDetach();
+      // Never detach another consumer's active pull when this stream was paused (pulling == false)
+      // and a different caller currently holds `guard._pending`.
+      if (detachOnCancel && (pulling || !guard._pending)) {
+        onDetach();
+      }
     },
   );
   return controller.stream;
@@ -533,10 +632,15 @@ BlengFailureInfo toCentralFailure(Object error) {
     );
   }
   if (error is ffi.ResourcesNotZeroCentralFfiException) {
-    return const BlengFailureInfo(
+    final detail = error.resources
+        .map((resource) => '${resource.name}=${resource.count}')
+        .join(', ');
+    return BlengFailureInfo(
       domain: core.FailureDomain.lifecycle,
       code: 'central.resources_not_zero',
-      message: 'Native resources remained after retirement.',
+      message: detail.isEmpty
+          ? 'Native resources remained after retirement.'
+          : 'Native resources remained after retirement: $detail.',
     );
   }
   if (error is ffi.StartupCleanupCentralFfiException) {

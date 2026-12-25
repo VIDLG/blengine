@@ -96,7 +96,10 @@ DESCRIPTOR_IO_GATT = {
     "cud_initial_hex": b"Events".hex(),
     "cud_write": "Changed",
 }
-ADVERTISED = f'exists label=name="{LOCAL_NAME}"; rssi=-50'
+ADVERTISED = (
+    f'exists label=name="{LOCAL_NAME}"; rssi=-50; connectable=true\n'
+    f"services={SERVICE_UUID}"
+)
 # The one read/write target these tests declare, and the capabilities the profile reports for
 # it. A scene may only attempt what the peer's own topology says it supports.
 IO = {

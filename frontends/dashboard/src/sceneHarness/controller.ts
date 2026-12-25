@@ -25,7 +25,9 @@ import {
   formatBinaryBytes,
   formatFailureText,
   formatPlainHex,
+  isCccdDescriptorTarget,
   isNotSupportedCode,
+  matchesDescriptorUuid,
   parseScanFilter,
   runStatusFacts,
   type ActionLedgerEntry,
@@ -141,6 +143,7 @@ interface LiveLink {
   reads: OutstandingRead[];
   cancelReadPending: boolean;
   notifications?: SubscriptionLane | undefined;
+  enablePending: boolean;
   notifyPending: boolean;
   notifyTerminal: boolean;
   unverifiedNotification: boolean;
@@ -153,7 +156,7 @@ interface LiveLink {
 
 interface ScanRun {
   owner: object;
-  scan: ScanLane;
+  scan?: ScanLane | undefined;
   stop?: Capability<void> | undefined;
   peripheral?: string | undefined;
   connection?: LiveLink | undefined;
@@ -349,11 +352,22 @@ export class SceneHarnessController {
   }
 
   private controlsEnabled(): boolean {
-    return !this.busy() && this.adapterSnapshot !== undefined;
+    return this.state === "started" && this.adapterSnapshot !== undefined;
   }
 
   private centralReady(): boolean {
     return this.state === "started" && this.adapterSnapshot !== undefined;
+  }
+
+  private hasLiveLink(): boolean {
+    return (
+      this.runRef?.connection !== undefined ||
+      this.view.link === "connected" ||
+      this.view.link === "disconnecting" ||
+      this.view.link === "connecting" ||
+      (this.runRef?.connectPending ?? false) ||
+      (this.runRef?.autoPending ?? false)
+    );
   }
 
   private current(run: ScanRun, observation: object = run.observation): boolean {
@@ -496,9 +510,11 @@ export class SceneHarnessController {
     if (!this.currentLink(run, link) || run.linkEnded) return;
     run.linkEnded = true;
     const carriedSubscription =
-      link.notifications !== undefined && !link.notifyTerminal;
+      link.enablePending || (link.notifications !== undefined && !link.notifyTerminal);
     void link.notifications?.detach().catch(() => {});
     link.notifications = undefined;
+    link.enablePending = false;
+    link.unverifiedNotification = false;
     link.reads = [];
     if (carriedSubscription) {
       link.notifyTerminal = true;
@@ -511,6 +527,16 @@ export class SceneHarnessController {
       gatt: undefined,
       gattPhase: "none",
       gattRead: "none",
+      mtuPhase: this.view.mtuPhase === "pending" ? "none" : this.view.mtuPhase,
+      mtuRequestPhase: this.view.mtuRequestPhase === "pending" ? "none" : this.view.mtuRequestPhase,
+      phyPhase: this.view.phyPhase === "pending" ? "none" : this.view.phyPhase,
+      phyRequestPhase: this.view.phyRequestPhase === "pending" ? "none" : this.view.phyRequestPhase,
+      priorityPhase: this.view.priorityPhase === "pending" ? "none" : this.view.priorityPhase,
+      refreshPhase: this.view.refreshPhase === "pending" ? "none" : this.view.refreshPhase,
+      bondPhase:
+        this.view.bondPhase === "creating" || this.view.bondPhase === "removing"
+          ? "none"
+          : this.view.bondPhase,
       ...(carriedSubscription
         ? { notifyPhase: "ended" as const, notifyError: undefined }
         : {}),
@@ -538,21 +564,50 @@ export class SceneHarnessController {
 
   private ownerClosed(): void {
     const run = this.runRef;
-    if (run !== undefined) {
-      // Retiring the owner withdraws live claims. Only an observed end supplies a reason.
-      const { link, notifyPhase } = this.view;
-      this.view = {
-        ...this.view,
-        phase: "ownerClosed",
-        retained: false,
-        gatt: undefined,
-        gattPhase: "none",
-        link: link === "disconnected" ? link : "none",
-        notifyPhase: notifyPhase === "subscribed" || notifyPhase === "enabling" ? "none" : notifyPhase,
-      };
-      this.runRef = undefined;
-    }
+    const {
+      link,
+      notifyPhase,
+      gattRead,
+      mtuPhase,
+      mtuRequestPhase,
+      phyPhase,
+      phyRequestPhase,
+      priorityPhase,
+      refreshPhase,
+      deviceQueryPhase,
+      adoptPhase,
+      platformAdoptPhase,
+      autoPhase,
+      bondPhase,
+    } = this.view;
+    // Retiring the owner withdraws all live / in-flight claims (including owner-scoped probes
+    // submitted before any scan run exists). Only an observed disconnect preserves link history.
+    this.view = {
+      ...this.view,
+      ...(run !== undefined ? { phase: "ownerClosed" as const, retained: false } : {}),
+      gatt: undefined,
+      gattPhase: "none",
+      gattRead: gattRead === "waiting" ? "none" : gattRead,
+      link: link === "disconnected" ? link : "none",
+      notifyPhase: notifyPhase === "subscribed" || notifyPhase === "enabling" ? "none" : notifyPhase,
+      mtuPhase: mtuPhase === "pending" ? "none" : mtuPhase,
+      mtuRequestPhase: mtuRequestPhase === "pending" ? "none" : mtuRequestPhase,
+      phyPhase: phyPhase === "pending" ? "none" : phyPhase,
+      phyRequestPhase: phyRequestPhase === "pending" ? "none" : phyRequestPhase,
+      priorityPhase: priorityPhase === "pending" ? "none" : priorityPhase,
+      refreshPhase: refreshPhase === "pending" ? "none" : refreshPhase,
+      deviceQueryPhase: deviceQueryPhase === "pending" ? "none" : deviceQueryPhase,
+      adoptPhase: adoptPhase === "pending" ? "none" : adoptPhase,
+      platformAdoptPhase: platformAdoptPhase === "pending" ? "none" : platformAdoptPhase,
+      autoPhase: autoPhase === "pending" ? "none" : autoPhase,
+      bondPhase: bondPhase === "creating" || bondPhase === "removing" ? "none" : bondPhase,
+    };
+    this.runRef = undefined;
   }
+
+  mount = (): void => {
+    this.disposed = false;
+  };
 
   dispose = (): void => {
     this.disposed = true;
@@ -569,7 +624,6 @@ export class SceneHarnessController {
     this.ownerClosed();
     this.ownerToken = undefined;
     this.cachedSnapshot = undefined;
-    this.listeners.clear();
   };
 
   setPage = (next: WorkbenchPage): void => {
@@ -588,12 +642,18 @@ export class SceneHarnessController {
   };
 
   setGattTarget = (value: string): void => {
-    this.gattTarget = value;
+    if (this.gattTarget !== value) {
+      this.gattTarget = value;
+      this.view = { ...this.view, descriptorValue: undefined };
+    }
     this.emit();
   };
 
   setDescriptorTarget = (value: string): void => {
-    this.descriptorTarget = value;
+    if (this.descriptorTarget !== value) {
+      this.descriptorTarget = value;
+      this.view = { ...this.view, descriptorValue: undefined };
+    }
     this.emit();
   };
 
@@ -633,6 +693,9 @@ export class SceneHarnessController {
       this.emit();
     } catch (cause) {
       if (this.disposed) return;
+      if (this.adapterSnapshot === undefined) {
+        this.ownerToken = undefined;
+      }
       const detail = errorMessage(cause);
       this.settle(sequence, "failed", detail);
       this.sessionError = detail;
@@ -645,7 +708,7 @@ export class SceneHarnessController {
   };
 
   closeSession = async (): Promise<void> => {
-    if (this.actionPending) return;
+    if (this.disposed || this.actionPending) return;
     if (this.ownerToken === undefined) {
       if (this.state !== "closedWithError") {
         this.state = "closed";
@@ -661,6 +724,7 @@ export class SceneHarnessController {
     this.emit();
     try {
       const counts = await this.client.close();
+      if (this.disposed) return;
       const leaked = Object.entries(counts).filter(([, count]) => count !== 0);
       this.ownerClosed();
       this.ownerToken = undefined;
@@ -679,6 +743,7 @@ export class SceneHarnessController {
       this.state = "closed";
       this.emit();
     } catch (cause) {
+      if (this.disposed) return;
       const detail = errorMessage(cause);
       this.settle(sequence, "failed", detail);
       this.sessionError = detail;
@@ -686,7 +751,7 @@ export class SceneHarnessController {
       this.emit();
     } finally {
       this.actionPending = false;
-      this.emit();
+      if (!this.disposed) this.emit();
     }
   };
 
@@ -698,6 +763,7 @@ export class SceneHarnessController {
       !this.validTimeout() ||
       filter.error !== undefined ||
       this.ownerToken === undefined ||
+      this.hasLiveLink() ||
       (this.runRef !== undefined && !this.runRef.terminal)
     ) {
       return;
@@ -708,7 +774,7 @@ export class SceneHarnessController {
     const timeout = this.parsedTimeout();
     const previousRun = this.runRef;
     if (previousRun !== undefined) {
-      void previousRun.scan.detach().catch(() => {});
+      void previousRun.scan?.detach().catch(() => {});
       void previousRun.connection?.notifications?.detach().catch(() => {});
     }
     this.runRef = undefined;
@@ -716,6 +782,7 @@ export class SceneHarnessController {
     this.adoptRef = undefined;
     const submission = this.record("begin-scan");
     let scan: ScanLane;
+    let superseded = false;
     try {
       scan = await this.client.beginScan({
         filters: { serviceUuids: filter.uuids, allowDuplicates: false },
@@ -724,18 +791,32 @@ export class SceneHarnessController {
     } catch (cause) {
       const detail = errorMessage(cause);
       this.settle(submission, "failed", detail);
-      if (this.ownerToken === owner && this.centralReady()) {
+      if (
+        this.scanSubmitToken === submitToken &&
+        this.ownerToken === owner &&
+        this.centralReady() &&
+        !this.hasLiveLink() &&
+        this.runRef === undefined
+      ) {
         this.view = { ...emptyView(), phase: "failed", error: detail };
         this.emit();
       }
       return;
     } finally {
+      superseded = this.scanSubmitToken !== submitToken;
       if (this.scanSubmitToken === submitToken) {
         this.scanSubmitToken = undefined;
         this.emit();
       }
     }
-    if (this.disposed || this.ownerToken !== owner || !this.centralReady()) {
+    if (
+      superseded ||
+      this.disposed ||
+      this.ownerToken !== owner ||
+      !this.centralReady() ||
+      this.hasLiveLink() ||
+      this.runRef !== undefined
+    ) {
       void scan.cancelStart().catch(() => {});
       void scan.detach().catch(() => {});
       this.emit();
@@ -776,11 +857,14 @@ export class SceneHarnessController {
         void scan.detach().catch(() => {});
         return;
       }
-      if (!run.terminal) {
+      if (
+        !run.terminal &&
+        run.stop === undefined &&
+        !run.stopPending &&
+        run.phase === "starting"
+      ) {
         this.publish(run, {
-          ...(run.stop === undefined && run.phase !== "stopPending"
-            ? { phase: "running" as const }
-            : {}),
+          phase: "running" as const,
           error: undefined,
         });
       }
@@ -794,7 +878,9 @@ export class SceneHarnessController {
       if (!run.terminal) {
         this.publish(run, {
           error: detail,
-          ...(run.stop === undefined ? { phase: "failed" as const } : {}),
+          ...(run.stop === undefined && !run.stopPending && run.phase !== "stopPending"
+            ? { phase: "failed" as const }
+            : {}),
         });
       }
     } finally {
@@ -805,14 +891,15 @@ export class SceneHarnessController {
 
   pullScan = async (): Promise<void> => {
     const run = this.usable();
-    if (run === undefined || run.pullPending || !this.validTimeout()) return;
+    if (run === undefined || run.scan === undefined || run.pullPending || !this.validTimeout()) return;
+    const scan = run.scan;
     const timeout = this.parsedTimeout();
     run.pullPending = true;
     const observation = run.observation;
     const sequence = this.record("scan-pull");
     this.publish(run);
     try {
-      const event = await run.scan.nextEvent(timeout);
+      const event = await scan.nextEvent(timeout);
       if (event.kind === "ended") {
         const detail = event.reason === "failed" ? formatFailureText(event.failure) : undefined;
         this.settle(
@@ -821,18 +908,20 @@ export class SceneHarnessController {
           detail ?? `ended: ${event.reason}`,
         );
         if (!this.current(run, observation)) return;
-        run.terminal = true;
-        this.publish(run, {
-          phase:
-            detail !== undefined
-              ? "failed"
-              : event.reason === "requested"
-                ? "stopped"
-                : "ended",
-          ended: event.reason,
-          error: detail,
-          retained: false,
-        });
+        if (!run.terminal) {
+          run.terminal = true;
+          this.publish(run, {
+            phase:
+              detail !== undefined
+                ? "failed"
+                : event.reason === "requested"
+                  ? "stopped"
+                  : "ended",
+            ended: event.reason,
+            error: detail,
+            retained: false,
+          });
+        }
       } else {
         this.settle(sequence, "succeeded");
         if (!this.current(run, observation)) return;
@@ -850,6 +939,7 @@ export class SceneHarnessController {
             ...this.view,
             total: this.view.total + 1,
             samples: [...this.view.samples, sample].slice(-8),
+            ...(run.phase === "running" ? { error: undefined } : {}),
           };
           this.emit();
         }
@@ -859,9 +949,14 @@ export class SceneHarnessController {
       this.settle(sequence, "failed", detail);
       if (!this.current(run, observation)) return;
       if (!run.terminal) {
+        const timedOut = isFailure(cause) && cause.code === "bleng.timeout";
         this.publish(run, {
           error: detail,
-          phase: run.stopPending ? "stopPending" : "failed",
+          phase: run.stopPending
+            ? "stopPending"
+            : timedOut && run.phase === "running"
+              ? "running"
+              : "failed",
         });
       }
     } finally {
@@ -872,7 +967,8 @@ export class SceneHarnessController {
 
   stopScan = async (): Promise<void> => {
     const run = this.usable();
-    if (run === undefined || run.stopPending || !this.validTimeout()) return;
+    if (run === undefined || run.scan === undefined || run.stopPending || !this.validTimeout()) return;
+    const scan = run.scan;
     const timeout = this.parsedTimeout();
     const observation = run.observation;
     const sequence = this.record("scan-stop");
@@ -880,7 +976,7 @@ export class SceneHarnessController {
     this.publish(run, { phase: "stopPending" });
     try {
       if (run.stop === undefined || run.stopWaitConsumed) {
-        const pendingStop = await run.scan.beginStop();
+        const pendingStop = await scan.beginStop();
         if (!this.current(run, observation)) {
           void pendingStop.cancel().catch(() => {});
           this.settle(sequence, "failed", "scan observation retired");
@@ -917,26 +1013,37 @@ export class SceneHarnessController {
   cancelScan = async (target: "start" | "stop"): Promise<void> => {
     const run = this.usable();
     const key = target === "start" ? "cancelStartPending" : "cancelStopPending";
-    if (run === undefined || run[key] || (target === "stop" && run.stop === undefined)) {
+    if (
+      run === undefined ||
+      run[key] ||
+      (target === "start" && run.scan === undefined) ||
+      (target === "stop" && run.stop === undefined)
+    ) {
       return;
     }
     run[key] = true;
     const observation = run.observation;
+    const stopHandle = target === "stop" ? run.stop : undefined;
+    const wasStartPending = target === "start" && run.startPending;
     const sequence = this.record(
       target === "start" ? "scan-cancel-start" : "scan-cancel-stop",
     );
     this.publish(run);
     try {
       if (target === "start") {
-        await run.scan.cancelStart();
+        await run.scan!.cancelStart();
       } else {
-        await run.stop!.cancel();
+        await stopHandle!.cancel();
       }
       this.settle(sequence, "succeeded");
     } catch (cause) {
       const detail = errorMessage(cause);
       this.settle(sequence, "failed", detail);
       if (!this.current(run, observation)) return;
+      if (target === "stop" && run.stop !== stopHandle) return;
+      if (target === "start" && wasStartPending && !run.startPending && run.phase === "running") {
+        return;
+      }
       if (!run.terminal) this.publish(run, { error: detail });
     } finally {
       run[key] = false;
@@ -951,6 +1058,7 @@ export class SceneHarnessController {
       observation: run.observation,
       reads: [],
       cancelReadPending: false,
+      enablePending: false,
       notifyPending: false,
       notifyTerminal: false,
       unverifiedNotification: false,
@@ -1064,7 +1172,7 @@ export class SceneHarnessController {
     } catch (cause) {
       const detail = errorMessage(cause);
       this.settle(sequence, "failed", detail);
-      if (!this.current(run, observation)) return;
+      if (!this.current(run, observation) || run.connectHandle !== handle) return;
       this.publish(run, { error: detail });
     } finally {
       run.cancelConnectPending = false;
@@ -1199,14 +1307,19 @@ export class SceneHarnessController {
     run.gatt = undefined;
     const link = run.connection;
     const subscribed =
+      (link?.enablePending ?? false) ||
       this.view.notifyPhase === "enabling" ||
       (link?.notifications !== undefined && !link.notifyTerminal);
+    if (link !== undefined) {
+      link.reads = [];
+    }
     if (lost === undefined && link !== undefined) {
       link.session = undefined;
       void link.notifications?.detach().catch(() => {});
       link.notifications = undefined;
+      link.enablePending = false;
       link.notifyTerminal = true;
-      link.reads = [];
+      link.unverifiedNotification = false;
     }
     return {
       gatt: undefined,
@@ -1217,6 +1330,7 @@ export class SceneHarnessController {
       descriptorPhase: "none",
       descriptorWritePhase: "none",
       notifyPhase: subscribed ? (lost === undefined ? "ended" : "unverified") : this.view.notifyPhase,
+      ...(subscribed && lost === undefined ? { notifyError: undefined } : {}),
     };
   }
 
@@ -1354,6 +1468,7 @@ export class SceneHarnessController {
       this.publish(run, {
         gattResult: `${entry.uuid}: ${formatBinaryBytes(bytes)}`,
         gattRead: "done",
+        gattError: undefined,
       });
     } catch (cause) {
       const failure = extractFailure(cause);
@@ -1388,9 +1503,16 @@ export class SceneHarnessController {
     const run = this.discoverable();
     const link = run?.connection;
     const target = link?.reads[link.reads.length - 1];
-    if (run === undefined || link === undefined || target === undefined || link.cancelReadPending) {
+    if (
+      run === undefined ||
+      link === undefined ||
+      run.gatt === undefined ||
+      target === undefined ||
+      link.cancelReadPending
+    ) {
       return;
     }
+    const currentGatt = this.gattGuard(run, link);
     link.cancelReadPending = true;
     target.cancelRequested = true;
     const sequence = this.record("gatt-read-cancel");
@@ -1401,7 +1523,7 @@ export class SceneHarnessController {
     } catch (cause) {
       const detail = errorMessage(cause);
       this.settle(sequence, "failed", detail);
-      if (!this.currentLink(run, link)) return;
+      if (!currentGatt() || !link.reads.includes(target)) return;
       this.publish(run, { gattError: detail });
     } finally {
       link.cancelReadPending = false;
@@ -1475,6 +1597,7 @@ export class SceneHarnessController {
         if (!current()) return;
         this.publish(run, {
           gattResult: `${entry.uuid}: wrote ${payloadBytes.byteLength} bytes (${writeType})`,
+          gattError: undefined,
         });
       } catch (cause) {
         const detail = errorMessage(cause);
@@ -1592,6 +1715,7 @@ export class SceneHarnessController {
         const detail = errorMessage(cause);
         this.settle(submission, "failed", detail);
         if (!this.currentLink(run, connection)) return;
+        if (action === "mtu-query") run.mtuQueryTotal += 1;
         if (action === "phy-query") run.phyQueryTotal += 1;
         this.publish(run, terminal(detail, extractFailure(cause)));
         return;
@@ -1693,7 +1817,14 @@ export class SceneHarnessController {
     const run = this.runRef;
     const owner = this.ownerToken;
     const peripheral = run?.peripheral;
-    if (owner === undefined || !this.validTimeout() || !this.controlsEnabled()) return;
+    if (
+      owner === undefined ||
+      this.scanSubmitToken !== undefined ||
+      !this.validTimeout() ||
+      !this.controlsEnabled()
+    ) {
+      return;
+    }
     if (run?.deviceQueryPending || this.pendingFor(this.inventoryRef)) return;
     if (
       kind === "connected" &&
@@ -1806,7 +1937,14 @@ export class SceneHarnessController {
 
   adoptPeripheral = async (): Promise<void> => {
     const owner = this.ownerToken;
-    if (owner === undefined || !this.validTimeout() || !this.controlsEnabled()) return;
+    if (
+      owner === undefined ||
+      this.scanSubmitToken !== undefined ||
+      !this.validTimeout() ||
+      !this.controlsEnabled()
+    ) {
+      return;
+    }
     if (this.pendingFor(this.adoptRef)) return;
     const entries = this.view.deviceKeys ?? [];
     if (entries.length === 0) return;
@@ -1830,8 +1968,8 @@ export class SceneHarnessController {
         publishAdopt({ adoptPhase: "failed", error: detail });
         return;
       }
-      if (this.ownerToken === owner && this.adoptRef === request && this.runRef !== undefined) {
-        this.runRef.peripheral = adopted.peripheral;
+      if (this.ownerToken === owner && this.adoptRef === request) {
+        this.ensureRun(owner).peripheral = adopted.peripheral;
       }
       request.pending = false;
       this.settle(submission, "succeeded");
@@ -1848,18 +1986,53 @@ export class SceneHarnessController {
     }
   };
 
+  private ensureRun(owner: object): ScanRun {
+    if (this.runRef === undefined) {
+      this.runRef = {
+        owner,
+        observation: {},
+        phase: this.view.phase,
+        terminal: true,
+        startPending: false,
+        pullPending: false,
+        stopPending: false,
+        stopWaitConsumed: false,
+        cancelStartPending: false,
+        cancelStopPending: false,
+        connectPending: false,
+        cancelConnectPending: false,
+        linkEnded: false,
+        deviceQueryPending: false,
+        autoPending: false,
+        platformAdoptPending: false,
+        readTotal: 0,
+        mtuQueryTotal: 0,
+        phyQueryTotal: 0,
+        descriptorReadTotal: 0,
+      };
+    }
+    return this.runRef;
+  }
+
   adoptPlatform = async (): Promise<void> => {
-    const run = this.runRef;
     const owner = this.ownerToken;
-    if (owner === undefined || !this.validTimeout() || !this.controlsEnabled()) return;
-    if (run === undefined || run.platformAdoptPending) return;
+    if (
+      owner === undefined ||
+      this.scanSubmitToken !== undefined ||
+      !this.validTimeout() ||
+      !this.controlsEnabled()
+    ) {
+      return;
+    }
+    if (this.runRef?.platformAdoptPending) return;
     const platforms = this.view.devicePlatforms;
     if (platforms === undefined) return;
-    const peerKey = run.peripheral;
+    const peerKey = this.runRef?.peripheral;
     const platformId =
       (peerKey !== undefined ? platforms[peerKey] : undefined) ??
       Object.values(platforms)[0];
     if (platformId === undefined) return;
+    const run = this.ensureRun(owner);
     const timeout = this.parsedTimeout();
     const inventoryEpoch = this.inventoryEpoch;
     run.platformAdoptPending = true;
@@ -1956,22 +2129,19 @@ export class SceneHarnessController {
   private resolveDescriptor() {
     const entry = resolveTauriGattTarget(this.runRef?.gatt, this.gattTarget).entry;
     if (entry === undefined) return undefined;
-    const target = (this.descriptorTarget.trim() || CCCD_UUID).toLowerCase();
-    const descriptor = entry.descriptorEntries.find((item) => {
-      const candidate = item.uuid.toLowerCase();
-      return candidate === target || candidate.startsWith(target);
-    });
+    const descriptor = entry.descriptorEntries.find((item) =>
+      matchesDescriptorUuid(item.uuid, this.descriptorTarget, CCCD_UUID),
+    );
     return descriptor === undefined ? undefined : { entry, descriptor };
   }
 
   private isCccdTarget(): boolean {
-    const target = (this.descriptorTarget.trim() || CCCD_UUID).toLowerCase();
-    return target === CCCD_UUID || target === "2902" || target.startsWith("00002902");
+    return isCccdDescriptorTarget(this.descriptorTarget, CCCD_UUID);
   }
 
   private descriptorWriteBytes(): Uint8Array | undefined {
-    if (!this.isCccdTarget() && this.writeText.length > 0) {
-      return new TextEncoder().encode(this.writeText);
+    if (!this.isCccdTarget()) {
+      return this.writeText.length > 0 ? new TextEncoder().encode(this.writeText) : undefined;
     }
     const value = this.view.descriptorValue;
     if (value === undefined) return undefined;
@@ -2223,6 +2393,7 @@ export class SceneHarnessController {
       ? "notification"
       : "indication";
     link.notifyPending = true;
+    link.enablePending = true;
     const current = () => this.currentLink(run, link) && link.session === entry.session;
     const submission = this.record("notify-enable");
     this.publish(run, { notifyPhase: "enabling", notifyError: undefined });
@@ -2240,9 +2411,11 @@ export class SceneHarnessController {
         if (current()) {
           void link.notifications?.detach().catch(() => {});
           link.notifications = lane;
+          link.enablePending = false;
           link.notifyTerminal = false;
           link.unverifiedNotification = false;
         } else {
+          link.enablePending = false;
           this.settle(submission, "succeeded");
           void lane.cancelEnable().catch(() => {});
           void lane.detach().catch(() => {});
@@ -2250,6 +2423,7 @@ export class SceneHarnessController {
         }
         this.settle(submission, "succeeded");
       } catch (cause) {
+        link.enablePending = false;
         const detail = errorMessage(cause);
         this.settle(submission, "failed", detail);
         if (!current()) return;
@@ -2336,7 +2510,7 @@ export class SceneHarnessController {
           link.unverifiedNotification = false;
           this.publish(run, { notifyPhase: "subscribed", notifyError: undefined });
         } else {
-          this.emit();
+          this.publish(run, { notifyError: undefined });
         }
       }
     } catch (cause) {
@@ -2477,6 +2651,7 @@ export class SceneHarnessController {
         this.scanSubmitToken === undefined &&
         validTimeout &&
         validFilter &&
+        !this.hasLiveLink() &&
         (this.runRef === undefined || this.runRef.terminal),
       canPullScan: active && validTimeout && !(this.runRef?.pullPending ?? false),
       canStopScan: active && validTimeout && !(this.runRef?.stopPending ?? false),
@@ -2553,17 +2728,19 @@ export class SceneHarnessController {
         !(this.runRef?.deviceQueryPending ?? false),
       canQueryInventory:
         controlsEnabled &&
+        this.scanSubmitToken === undefined &&
         validTimeout &&
         !this.pendingFor(this.inventoryRef) &&
         !(this.runRef?.deviceQueryPending ?? false),
       canAdopt:
         controlsEnabled &&
+        this.scanSubmitToken === undefined &&
         validTimeout &&
         (this.view.deviceKeys?.length ?? 0) > 0 &&
         !this.pendingFor(this.adoptRef),
       canAdoptPlatform:
         controlsEnabled &&
-        this.runRef !== undefined &&
+        this.scanSubmitToken === undefined &&
         validTimeout &&
         Object.keys(this.view.devicePlatforms ?? {}).length > 0 &&
         !(this.runRef?.platformAdoptPending ?? false),

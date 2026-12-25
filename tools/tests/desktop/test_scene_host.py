@@ -60,6 +60,42 @@ class SceneHostTests(unittest.TestCase):
             ):
                 scene_host.run_host(root, root / "bin", plan, browser=True)
 
+    def test_run_host_browser_mode_rejects_unverified_or_incomplete_verdict(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan = {
+                "scene": "radio-connect",
+                "run_id": "run-1",
+                "steps": [{"op": "sleep", "ms": 1}],
+            }
+            (root / "receipt.json").write_text(
+                json.dumps(
+                    {
+                        "plan": plan,
+                        "receipt": {
+                            "scene": "radio-connect",
+                            "run_id": "run-1",
+                            "verdict": "passed",
+                            "steps_executed": 0,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(
+                    scene_host.host_command,
+                    "start",
+                    return_value=_FakeProcess(returncode=0),
+                ),
+                self.assertRaisesRegex(
+                    RuntimeError, "browser receipt did not prove complete pass"
+                ),
+            ):
+                scene_host.run_host(root, root / "bin", plan, browser=True)
+
 
 if __name__ == "__main__":
     unittest.main()

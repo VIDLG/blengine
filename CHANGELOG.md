@@ -12,6 +12,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-25
+
+### Fixed
+
+- **Core engine, contracts, FFI & server (`bleng`, `bleng-core`, `bleng-backend-kit`, `bleng-ffi`, `bleng-wire`, `bleng-server`)**:
+  - Made `EventIngressState::push` deliver sink callbacks outside the ingress state lock while `close()` waits for in-flight deliveries; enforced bounded service-UUID filters and redacted bond PINs from command/wire `Debug` output.
+  - Hardened runtime reservation/publication ordering and cancellation: consolidated disconnect reservations, deferred child state events behind pending dispatch, prevented stale delivery guards from overwriting newer claims, fixed dropped-wait retry unwinding, purged dead post-disable notifications before sibling eviction, and added a publication-order regression suite.
+  - Split `bleng-ffi` `Central` into `central/{state,rollback,retire}.rs` with crate-wide `#![deny(unsafe_code)]` and stronger forced-retirement/rollback barriers; split server session operation tracking into `serve/operation.rs`, enforced daemon-wide auto-connect caps, and released HTTP connection permits on WebSocket upgrade.
+- **Platform backends (`backends/apple`, `backends/android`, `backends/in-memory`)**:
+  - Extracted Android `SeamLifetime` (process lease, reentrant command/scan gates, ordered disposal) and split adapter/GATT handlers; serialized GATT priority/cache refresh with generation+command settlement, handled disconnect during connect races, mapped JNI security exceptions to permission errors, normalized scan MAC casing, and hardened bond token/pin and OEM-null callback paths.
+  - Extracted Apple `recovery.rs`/`watchdog.rs`, hardened reentrant and external disposal plus manager recovery, made watchdog expiry retire links fail-closed with queued-work aborts, fixed GATT cache refresh with held reads, rejected malformed CBUUIDs without Objective-C exceptions, and settled disconnecting/cancelling links after panics.
+  - Aligned the in-memory backend lifecycle and tests with the hardened contract behavior.
+- **Integrations, frontends, CLI & quickstarts (`react-native`, `flutter`, `tauri`, `frontends`, `examples`)**:
+  - RN and Flutter share bounded single-pull cursor behavior for terminal and detached events, validate write/filter byte inputs, and harden Teardown/Hot Restart barriers; Flutter detaches Dart owner finalizers in favor of plugin-owned lifecycle.
+  - Tauri guest JS was split into `types`/`errors`/`codec`/`transport`/`lanes`/`watch` modules; plugin lifecycle was extracted, and scan/GATT/subscription/owner-retirement and permission paths were hardened.
+  - Dashboard Tauri transport gained terminal-state draining and retired-error handling; scene-contract gained descriptor normalization helpers; desktop CLI was split into `unix_cli/*` modules with signal/shutdown handling; all three Quickstarts received lifecycle and teardown fixes.
+- **Tooling, packaging security & RF automation (`tools/*`, `tests/rf-rust`, `.github/workflows`)**:
+  - Hardened packaging and archive validation against symlink, traversal, hardlink and ZIP-slip attacks; verified npm/pub/Maven/SwiftPM archive interiors; added release-smoke and packaging regression coverage.
+  - Reworked RF driver/evidence/session orchestration into smaller ledger and peer-hold helpers, enforced strict handoff/evidence ordering, redaction checks and lease/cleanup guards; split Layer 1 Rust RF tests into offline-contract and Apple-hardware suites.
+  - Hardened bounded tool I/O capture/timeout cleanup, platform Android/iOS lease and candidate tooling, and fixed shell quoting plus workflow environment interpolation in Just recipes and CI.
+  - Fixed an iOS scene-bridge `resolveSafePath` stat/lstat race that misclassified a just-created handoff `.ack` file as a dangling symlink, and made `tauri::ios-build` resolve the Apple development team from `APPLE_DEVELOPMENT_TEAM` or `blengine.local.toml`.
+
+### Changed
+
+- **Structural simplification & documentation**:
+  - Split oversized Android, Apple, FFI, server, CLI and Tauri modules into focused files and unified contract validators; synced `api-freeze-inventory` with newly permitted error codes.
+  - Rewrote `AGENTS.md`, added `AGENTS.zh-CN.md`, and documented the release runbook (bump → check → verify → tag) in packaging §6 with links from AGENTS, README and documentation indexes.
+
 ## [0.5.2] - 2026-12-24
 
 ### Fixed

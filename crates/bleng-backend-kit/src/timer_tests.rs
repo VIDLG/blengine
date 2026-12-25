@@ -26,6 +26,29 @@ fn an_armed_deadline_expires_once() {
 }
 
 #[test]
+fn a_panicking_expiry_does_not_kill_the_timer_thread() {
+    let (expired, received) = mpsc::channel();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&calls);
+    let service = TimerService::start(move |connection, token| {
+        if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            panic!("intentional expiry panic");
+        }
+        let _ = expired.send((connection, token));
+    })
+    .expect("the timer thread starts");
+    let handle = service.handle();
+    assert!(handle.arm(Instant::now() + Duration::from_millis(10), 1, 1));
+    assert!(handle.arm(Instant::now() + Duration::from_millis(50), 2, 2));
+
+    let fired = received
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the timer thread must survive a panicking expiry");
+    assert_eq!(fired, (2, 2));
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
 fn a_deadline_that_has_not_come_is_not_expired() {
     let (expired, received) = mpsc::channel();
     let service = TimerService::start(move |connection, token| {

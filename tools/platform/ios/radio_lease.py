@@ -227,6 +227,8 @@ class IosRadioLease:
         finally:
             os.close(parent)
         root = _directory(self.lock_root, create=True)
+        directory: int | None = None
+        lock_created = False
         try:
             fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
             _require(
@@ -245,10 +247,8 @@ class IosRadioLease:
                     f"device {self.device} is held by an existing iOS phone lease"
                     + _owner_hint(root, self.lock.name)
                 ) from None
+            lock_created = True
             directory = os.open(self.lock.name, _DIRECTORY_FLAGS, dir_fd=root)
-        finally:
-            os.close(root)
-        try:
             self.lock_identity = _inode(os.fstat(directory))
             self.owner = json.dumps(
                 {
@@ -262,8 +262,24 @@ class IosRadioLease:
             ).encode()
             self.document["acquired_monotonic"] = time.monotonic()
             self._write_owner(directory)
+        except BaseException as error:
+            if lock_created:
+                try:
+                    if directory is not None:
+                        try:
+                            os.unlink("owner.json", dir_fd=directory)
+                        except FileNotFoundError:
+                            pass
+                    os.rmdir(self.lock.name, dir_fd=root)
+                except OSError as cleanup:
+                    error.add_note(f"iOS phone partial-acquire cleanup: {cleanup}")
+                self.owner = None
+                self.lock_identity = None
+            raise
         finally:
-            os.close(directory)
+            if directory is not None:
+                os.close(directory)
+            os.close(root)
         try:
             self._publish()
         except BaseException as error:
@@ -333,6 +349,7 @@ class IosRadioLease:
             )
             root = _directory(self.lock_root)
             try:
+                fcntl.flock(root, fcntl.LOCK_EX)
                 _require(
                     _inode(os.fstat(root)) == self._root_identity,
                     "phone lock root drift",
@@ -350,7 +367,10 @@ class IosRadioLease:
                     raise
                 self.owner = None
             finally:
-                os.close(root)
+                try:
+                    fcntl.flock(root, fcntl.LOCK_UN)
+                finally:
+                    os.close(root)
         finally:
             os.close(directory)
 
@@ -503,35 +523,56 @@ def archive_observation_owner(
     )
     host_pid = document.get("host_pid")
     _require(type(host_pid) is int and host_pid > 0, "journal has no host process")
-    if host_pid != os.getpid():
-        try:
-            os.kill(host_pid, 0)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            raise RuntimeError(
-                "the recorded observation host is still alive; it would still own this device"
-            ) from None
-        else:
-            raise RuntimeError(
-                f"the recorded observation host pid {host_pid} is still alive; refusing to "
-                "archive a lease whose owner could still act"
-            )
+    try:
+        os.kill(host_pid, 0)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        raise RuntimeError(
+            "the recorded observation host is still alive; it would still own this device"
+        ) from None
+    else:
+        raise RuntimeError(
+            f"the recorded observation host pid {host_pid} is still alive; refusing to "
+            "archive a lease whose owner could still act"
+        )
 
     root = _directory(root_path)
     try:
+        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pending = name + ".restoration-pending"
         _require(
             not os.path.lexists(root_path / pending),
             "pending restoration blocks archival of this device",
         )
-        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
         directory = os.open(name, _DIRECTORY_FLAGS, dir_fd=root)
         try:
             lock_identity = _inode(os.fstat(directory))
-            owner = os.open("owner.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            owner = os.open(
+                "owner.json",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
             try:
-                owner_raw = os.read(owner, 65536)
+                owner_stat = os.fstat(owner)
+                _require(
+                    stat.S_ISREG(owner_stat.st_mode)
+                    and owner_stat.st_nlink == 1
+                    and owner_stat.st_size <= 65536,
+                    "observation owner record is not a bounded single regular file",
+                )
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    chunk = os.read(owner, 65536 - total + 1)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    _require(
+                        total <= 65536, "observation owner record exceeds 65536 bytes"
+                    )
+                    chunks.append(chunk)
+                owner_raw = b"".join(chunks)
             finally:
                 os.close(owner)
         finally:
@@ -544,8 +585,9 @@ def archive_observation_owner(
         _require(
             owner.get("device") == canonical
             and owner.get("run_id") == run_id
+            and owner.get("host_pid") == host_pid
             and owner.get("scope") in OBSERVATION_SCOPES,
-            "lock belongs to a different device/run/scope than the journal",
+            "lock belongs to a different device/run/pid/scope than the journal",
         )
         archive = root_path / ("restored-" + name + "-" + uuid.uuid4().hex)
         _require(not os.path.lexists(archive), "archival target already exists")
@@ -564,6 +606,7 @@ def archive_observation_owner(
             "archive_path": str(archive),
         }
         output = output.absolute()
+        _require(not output.is_symlink(), "archive output must not be a symlink")
         output.mkdir(parents=True, mode=0o700)
         _require(
             not (output / "archive.json").exists(), "archive receipt already exists"
@@ -580,6 +623,12 @@ def archive_observation_owner(
             "archival did not move this exact lock",
         )
         os.fsync(root)
+        receipt["status"] = "archived"
+        tmp_receipt = output / f".archive.{uuid.uuid4().hex}.tmp"
+        tmp_receipt.write_text(
+            json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
+        tmp_receipt.replace(output / "archive.json")
         return output / "archive.json"
     finally:
         os.close(root)

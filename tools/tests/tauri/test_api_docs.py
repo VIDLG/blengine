@@ -12,9 +12,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PLUGIN = ROOT / "integrations/tauri-plugin-bleng"
-GUEST = PLUGIN / "guest-js/index.ts"
+GUEST_DIR = PLUGIN / "guest-js"
 DOCS = (PLUGIN / "API.md", PLUGIN / "API.zh.md")
 DEFAULT_PERMISSIONS = PLUGIN / "permissions/default.toml"
+
+
+def guest_source() -> str:
+    return "\n".join(
+        path.read_text(encoding="utf-8") for path in sorted(GUEST_DIR.glob("*.ts"))
+    )
 
 
 def command_list() -> list[str]:
@@ -26,7 +32,7 @@ def command_list() -> list[str]:
 
 
 def guest_commands() -> list[str]:
-    text = GUEST.read_text(encoding="utf-8")
+    text = guest_source()
     match = re.search(r"export const COMMANDS = \[(.*?)\] as const;", text, re.DOTALL)
     if match is None:
         raise AssertionError("guest-js no longer declares an exported COMMANDS list")
@@ -196,7 +202,7 @@ class ApiDocsTests(unittest.TestCase):
     def test_guest_js_guards_unstarted_scan_and_batch_limits(self) -> None:
         # M14/M15: guest-js must require a confirmed scan session before pulling/stopping/detaching
         # and validate `maxItems`/`maxValues` client-side with structured `Failure` rejections.
-        text = GUEST.read_text(encoding="utf-8")
+        text = guest_source()
         self.assertIn('code: "scan_not_started"', text)
         self.assertIn("requireSession()", text)
         self.assertIn('code: "invalid_batch_limit"', text)

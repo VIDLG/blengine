@@ -832,27 +832,34 @@ class AndroidPermissionController:
                 "permission death gate incomplete; restoration is not death evidence"
             )
         try:
-            if self.initial_grants is not None:
-                with self._action("restore-initial-grants") as (action, deadline):
-                    self.document["final_grants"] = self._grant(action, deadline)
-            elif primary is None:
-                errors.append("initial permission grants not established")
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            errors.append(f"restore permissions: {error}")
-        self.finished = True
-        self.document["cleanup_errors"] = errors
-        failed = any(a["status"] != "confirmed" for a in self.document["actions"])
-        self.document["status"] = (
-            "failed" if primary is not None or errors or failed else "passed"
-        )
-        try:
-            self._publish()
-        except (OSError, ValueError, RuntimeError) as error:
-            errors.append(f"publish permission cleanup: {error}")
-            self.document["status"] = "failed"
-        if primary is not None:
-            for error in errors:
-                primary.add_note(error)
+            try:
+                if self.initial_grants is not None:
+                    with self._action("restore-initial-grants") as (action, deadline):
+                        self.document["final_grants"] = self._grant(action, deadline)
+                elif primary is None:
+                    errors.append("initial permission grants not established")
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as error:
+                errors.append(f"restore permissions: {error}")
+        finally:
+            self.finished = True
+            self.document["cleanup_errors"] = errors
+            failed = any(a["status"] != "confirmed" for a in self.document["actions"])
+            self.document["status"] = (
+                "failed" if primary is not None or errors or failed else "passed"
+            )
+            try:
+                self._publish()
+            except (OSError, ValueError, RuntimeError) as error:
+                errors.append(f"publish permission cleanup: {error}")
+                self.document["status"] = "failed"
+            if primary is not None:
+                for error in errors:
+                    primary.add_note(error)
         return errors
 
     finalize = finish

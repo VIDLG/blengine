@@ -54,7 +54,11 @@ def parse(text: str) -> tuple[int, list[tuple[int, str, str, str]]]:
         if len(parts) != 4:
             raise ActionLedgerError(f"invalid action-ledger line: {line[:80]!r}")
         sequence, action, result, detail = parts
-        if not sequence.isdigit() or int(sequence) <= previous:
+        if (
+            not sequence.isascii()
+            or not sequence.isdigit()
+            or int(sequence) <= previous
+        ):
             raise ActionLedgerError(
                 f"action-ledger sequence is not increasing: {line!r}"
             )

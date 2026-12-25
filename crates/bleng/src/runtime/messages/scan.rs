@@ -82,7 +82,7 @@ impl OperationSpec for BeginStop {
             actor.require_initialized()?;
             actor.validate_scan_stop(self.session)?;
             let command_id =
-                actor.register_operation_waiter(&self.submission, CommandRoute::ScanStop)?;
+                actor.register_teardown_waiter(&self.submission, CommandRoute::ScanStop, false)?;
             actor.dispatch_command(
                 &self.submission,
                 command_id,

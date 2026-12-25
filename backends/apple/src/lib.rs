@@ -49,8 +49,10 @@ mod gatt;
 mod mapper;
 mod model;
 mod native;
+mod recovery;
 mod restore;
 mod shared;
+mod watchdog;
 
 #[cfg(test)]
 mod state_tests;

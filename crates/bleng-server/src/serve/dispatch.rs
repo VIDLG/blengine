@@ -15,7 +15,7 @@ pub(super) struct SessionContext<'a> {
 
 pub(super) enum RequestError {
     Input(String),
-    Host(OperationFailure),
+    Host(Box<OperationFailure>),
 }
 
 impl From<String> for RequestError {
@@ -26,13 +26,13 @@ impl From<String> for RequestError {
 
 impl From<BlengError> for RequestError {
     fn from(error: BlengError) -> Self {
-        Self::Host(error.into())
+        Self::Host(Box::new(error.into()))
     }
 }
 
 impl From<LaneSubmissionError> for RequestError {
     fn from(error: LaneSubmissionError) -> Self {
-        Self::Host(error.into())
+        Self::Host(Box::new(error.into()))
     }
 }
 
@@ -73,7 +73,9 @@ impl SessionContext<'_> {
             Err(error) => {
                 let frame = match error {
                     RequestError::Input(detail) => ServerFrame::request_error(detail),
-                    RequestError::Host(failure) => ServerFrame::error(ErrorCategory::Host, failure),
+                    RequestError::Host(failure) => {
+                        ServerFrame::error(ErrorCategory::Host, *failure)
+                    }
                 };
                 send_frame(self.tx, &frame.with_connect_id(request_id)).await;
                 Control::Continue
@@ -110,11 +112,13 @@ impl SessionContext<'_> {
                 let options = filters.scan_options().map_err(|e| e.to_string())?;
                 return Ok(daemon
                     .scan_start(
-                        self.slot,
-                        owner,
-                        lease,
-                        self.session_token,
-                        tx,
+                        scan::ScanClient {
+                            slot: self.slot,
+                            current: owner,
+                            lease_id: lease,
+                            session_token: self.session_token,
+                            tx,
+                        },
                         millis,
                         options,
                     )

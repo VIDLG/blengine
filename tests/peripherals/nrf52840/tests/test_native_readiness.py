@@ -68,7 +68,7 @@ class NativeReadinessTests(unittest.TestCase):
 
     def invoke(self, execute):
         with (
-            patch.object(readiness.subprocess, "run", side_effect=execute) as run,
+            patch.object(readiness.host_command, "run", side_effect=execute) as run,
             redirect_stderr(StringIO()) as err,
             redirect_stdout(StringIO()) as out,
         ):
@@ -89,20 +89,22 @@ class NativeReadinessTests(unittest.TestCase):
         calls = []
 
         def execute(argv, **options):
-            self.assertNotEqual(argv[0], self.binary)
-            self.assertEqual(argv[0].read_bytes(), self.binary.read_bytes())
+            copied = Path(argv[0])
+            self.assertNotEqual(copied, self.binary)
+            self.assertEqual(copied.read_bytes(), self.binary.read_bytes())
             self.assertEqual(argv[1], "inspect")
             self.assertNotIn("PYTHONPATH", options["env"])
+            self.assertFalse(options["merge_stderr"])
             slot = "a" if "private-a" in argv else "b"
             calls.append((slot, argv))
             return subprocess.CompletedProcess(
-                argv, 0, json.dumps(self.replies[slot]).encode(), b""
+                argv, 0, json.dumps(self.replies[slot]), ""
             )
 
         rc, run, output = self.invoke(execute)
         self.assertEqual(rc, 0)
         self.assertEqual([c[0] for c in calls], ["a", "b"])
-        self.assertFalse(run.call_args.args[0][0].exists())
+        self.assertFalse(Path(run.call_args.args[0][0]).exists())
         doc = json.loads(output)
         self.assertEqual(doc["scope"], readiness.SCOPE)
         self.assertEqual(doc["native_sha256"], self.pin)
@@ -124,7 +126,7 @@ class NativeReadinessTests(unittest.TestCase):
             if slot == "b":
                 (self.root / "b.json").write_bytes(b"changed")
             return subprocess.CompletedProcess(
-                argv, 0, json.dumps(self.replies[slot]).encode(), b""
+                argv, 0, json.dumps(self.replies[slot]), ""
             )
 
         rc, _, output = self.invoke(drift)
@@ -140,10 +142,37 @@ class NativeReadinessTests(unittest.TestCase):
         raw_a = json.dumps(self.replies["a"]).encode()
         for bad in (
             self.replies["b"] | {"mode": 1},
+            self.replies["b"] | {"mode": False},
             self.replies["b"] | {"resyncs": 1},
+            self.replies["b"] | {"resyncs": 0.0},
             self.replies["b"] | {"active_connections": 1},
             self.replies["b"] | {"image_sha256": self.replies["a"]["image_sha256"]},
             self.replies["b"] | {"handles": HANDLES | {"read_write": 0}},
         ):
             with self.assertRaises(EvidenceError):
                 readiness._proof({"a": raw_a, "b": json.dumps(bad).encode()}, request)
+
+    def test_host_command_error_and_timeout_redact_private_port_and_serial(self):
+        def fail_start(argv, **_options):
+            raise readiness.host_command.HostCommandError(
+                f"command failed to start: {' '.join(argv)}"
+            )
+
+        def fail_timeout(argv, **_options):
+            raise subprocess.TimeoutExpired(argv, 30)
+
+        for side_effect in (fail_start, fail_timeout):
+            with self.subTest(side_effect=side_effect.__name__):
+                with (
+                    patch.object(
+                        readiness.host_command, "run", side_effect=side_effect
+                    ),
+                    redirect_stderr(StringIO()) as err,
+                    redirect_stdout(StringIO()) as out,
+                ):
+                    rc = readiness.main(self.args)
+                self.assertEqual(rc, 1)
+                combined = err.getvalue() + out.getvalue()
+                self.assertNotIn("private-", combined)
+                self.assertNotIn("001", combined)
+                self.assertIn("native_readiness=failed", combined)

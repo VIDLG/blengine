@@ -499,11 +499,22 @@ def _package_from_component(component: str) -> str:
         or not package
         or not runner
         or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*", package)
+        or not re.fullmatch(r"\.?[A-Za-z][A-Za-z0-9_$]*(?:\.[A-Za-z0-9_$]+)*", runner)
     ):
         raise AndroidInstrumentationError(
             f"invalid instrumentation component: {component!r}"
         )
     return package
+
+
+def _validate_test_class(test_class: str) -> str:
+    if not re.fullmatch(
+        r"[A-Za-z][A-Za-z0-9_$.#]*(?:,[A-Za-z][A-Za-z0-9_$.#]*)*", test_class
+    ):
+        raise AndroidInstrumentationError(
+            f"invalid instrumentation test class: {test_class!r}"
+        )
+    return test_class
 
 
 def run(args: argparse.Namespace) -> None:
@@ -553,15 +564,22 @@ def run(args: argparse.Namespace) -> None:
             "-r",
         )
         if test_class:
-            instrument.extend(("-e", "class", test_class))
-        instrument.append(test_component)
+            _validate_test_class(test_class)
+            instrument.extend(("-e", "class", shlex.quote(test_class)))
+        instrument.append(shlex.quote(test_component))
         _run_instrumentation(
             instrument,
             log=log,
             timeout=timeout,
             progress_label=test_component,
             cleanup=lambda: _run_logged(
-                _adb(device.serial, "shell", "am", "force-stop", test_package),
+                _adb(
+                    device.serial,
+                    "shell",
+                    "am",
+                    "force-stop",
+                    shlex.quote(test_package),
+                ),
                 log=log,
                 timeout=30,
                 label=f"force-stop {test_package}",

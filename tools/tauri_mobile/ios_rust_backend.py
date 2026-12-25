@@ -26,6 +26,8 @@ PROJECT = Path("tests/consumers/tauri-bleng/gen/apple/project.yml")
 
 DEPENDENCY_ANCHOR = "      - sdk: Security.framework\n"
 DEPENDENCY_LINE = "      - sdk: CoreBluetooth.framework\n"
+PRODUCT_NAME_SPACED = "      PRODUCT_NAME: BLEngine Workbench\n"
+PRODUCT_NAME_PATCHED = "      PRODUCT_NAME: BLEngineWorkbench\n"
 
 INFO_ANCHOR = "        LSRequiresIPhoneOS: true\n"
 BACKGROUND_MODES_BLOCK = "        UIBackgroundModes:\n          - bluetooth-central\n"
@@ -51,6 +53,8 @@ def missing(spec: str) -> list[str]:
         absent.append("usage strings")
     if "bluetooth-central" not in spec:
         absent.append("background modes")
+    if PRODUCT_NAME_SPACED in spec:
+        absent.append("product name (no spaces)")
     return absent
 
 
@@ -76,10 +80,7 @@ def apply(spec: str) -> str:
         spec = spec.replace(INFO_ANCHOR, INFO_ANCHOR + BACKGROUND_MODES_BLOCK, 1)
     # Physical iOS candidate ownership (`IosCandidateOwner`) and `verify_scan_bundle`
     # require `CFBundleExecutable` to match `[A-Za-z0-9_-]+` (no spaces).
-    spec = spec.replace(
-        "      PRODUCT_NAME: BLEngine Workbench\n",
-        "      PRODUCT_NAME: BLEngineWorkbench\n",
-    )
+    spec = spec.replace(PRODUCT_NAME_SPACED, PRODUCT_NAME_PATCHED)
     return spec
 
 

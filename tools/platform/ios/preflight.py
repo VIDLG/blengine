@@ -184,10 +184,14 @@ def development_signing(device: str | None = None) -> dict[str, Any]:
         "no local development provisioning profile authorises this Team"
         + (" and device" if canonical is not None else ""),
     )
-    # Prefer a profile that names the device over a wildcard-with-all-devices shape, and
-    # among those prefer the narrowest pattern: the fewest bundle ids a mistake could hit.
+    # Prefer an explicit profile over a wildcard profile, and among wildcard profiles prefer the
+    # narrowest (longest) prefix so the fewest bundle ids match.
     profiles.sort(
-        key=lambda item: (item["wildcard"], len(item["application_identifier"]))
+        key=lambda item: (
+            item["wildcard"],
+            -len(item["application_identifier"]),
+            item["application_identifier"],
+        )
     )
     chosen = profiles[0]
     return {

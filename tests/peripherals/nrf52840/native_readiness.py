@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from tools.io import host_command
 from tools.io.evidence_io import read_small, require, strict_json
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 
@@ -67,6 +68,14 @@ def _inputs(args: argparse.Namespace) -> dict:
     return request
 
 
+def _is_zero_int(value: object) -> bool:
+    return type(value) is int and value == 0
+
+
+def _is_non_negative_int(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
 def _verify_inspection(raw: bytes, expected: dict) -> dict:
     doc = strict_json(raw)
     image_sha = _digest(doc.get("image_sha256"))
@@ -74,11 +83,14 @@ def _verify_inspection(raw: bytes, expected: dict) -> dict:
     handles = doc.get("handles")
     require(
         profile_sha == expected["profile_sha256"]
-        and doc.get("mode") == 0
-        and doc.get("active_connections") == 0
-        and doc.get("active_fault_rules") == 0
-        and doc.get("active_burst_id") == 0
-        and doc.get("resyncs") == 0
+        and _is_zero_int(doc.get("mode"))
+        and _is_zero_int(doc.get("active_connections"))
+        and _is_zero_int(doc.get("active_fault_rules"))
+        and _is_zero_int(doc.get("active_burst_id"))
+        and _is_zero_int(doc.get("resyncs"))
+        and _is_non_negative_int(doc.get("generation"))
+        and _is_non_negative_int(doc.get("database_epoch"))
+        and _is_non_negative_int(doc.get("disconnects"))
         and isinstance(handles, dict)
         and all(
             type(handles.get(name)) is int and handles[name] > 0
@@ -137,32 +149,46 @@ def main(argv: list[str] | None = None) -> int:
             copied.chmod(0o500)
             for slot in SLOTS:
                 entry = request[slot]
-                completed = subprocess.run(
-                    [
-                        copied,
-                        "inspect",
-                        "--port",
-                        entry["port"],
-                        "--probe-serial",
-                        entry["probe_serial"],
-                        "--manifest",
-                        entry["manifest"],
-                        "--pin",
-                        entry["pin"],
-                    ],
-                    capture_output=True,
-                    env=env,
-                    timeout=30,
-                    check=False,
-                )
+                try:
+                    completed = host_command.run(
+                        [
+                            str(copied),
+                            "inspect",
+                            "--port",
+                            entry["port"],
+                            "--probe-serial",
+                            entry["probe_serial"],
+                            "--manifest",
+                            entry["manifest"],
+                            "--pin",
+                            entry["pin"],
+                        ],
+                        cwd=None,
+                        env=env,
+                        timeout=30,
+                        check=False,
+                        merge_stderr=False,
+                    )
+                except host_command.HostCommandError:
+                    raise ValueError(
+                        f"nrfix inspect failed to start for {slot}"
+                    ) from None
+                except subprocess.TimeoutExpired:
+                    raise ValueError(f"nrfix inspect timed out for {slot}") from None
                 require(completed.returncode == 0, f"nrfix inspect failed for {slot}")
-                inspections[slot] = completed.stdout
+                inspections[slot] = (completed.stdout or "").encode("utf-8")
         require(_inputs(args) == request, "device config or profile drifted")
         report = _proof(inspections, request)
         report["native_sha256"] = native_pin
         print(json.dumps(report, sort_keys=True))
         return 0
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+        host_command.HostCommandError,
+    ) as error:
         print(f"native_readiness=failed error={error}", file=sys.stderr)
         return 1
 

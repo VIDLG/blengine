@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use bleng_backend_kit::lane::OperationLane;
+use bleng_backend_kit::lane::{OperationLane, OrphanFence};
 use bleng_backend_kit::timer::{TimerHandle, WatchdogSlot};
 use bleng_core::{
     BleErrorCategory, BleEvent, BleEventError, CommandId, ConnectionId, ConnectionState,
@@ -26,7 +26,6 @@ pub(crate) enum LinkPhase {
     /// A disconnect this backend asked for; the terminal is the framework's state change.
     Disconnecting {
         command: CommandId,
-        pending_connect: bool,
     },
 }
 
@@ -99,19 +98,19 @@ pub(crate) struct Link {
     /// Pending service discovery while either waiting behind local notification cleanup or
     /// awaiting `onServicesDiscovered`. Replaces `gatt_session` only on success.
     pub(crate) pending_discovery: Option<PendingDiscovery>,
-    /// True while `BluetoothGatt.refresh()` is executing outside the state lock; fences
-    /// concurrent `discover_gatt`, `refresh_gatt_cache`, and session-bound GATT I/O.
-    pub(crate) refreshing_gatt: bool,
+    /// In-flight `BluetoothGatt.refresh()` command executing outside the state lock; fences
+    /// concurrent `discover_gatt`, `refresh_gatt_cache`, and session-bound GATT I/O and lets
+    /// `cancel_operation` report `NotCancellable` while it is in flight.
+    pub(crate) refreshing_gatt: Option<CommandId>,
+    /// In-flight `BluetoothGatt.requestConnectionPriority()` command executing outside the state
+    /// lock. Link-level, so it does not fence GATT I/O; tracked so retirement settles its terminal
+    /// exactly once instead of letting a late JNI result report success on a dead link.
+    pub(crate) pending_priority: Option<CommandId>,
     pub(crate) io: OperationLane<Io>,
     pub(crate) watchdog: WatchdogSlot<WatchdogKind>,
-    /// An in-flight GATT operation retired by `onServiceChanged`/`refreshGatt` while the link stays
-    /// up. Keeps the lane fenced until the callback arrives or the watchdog retires the client.
-    pub(crate) orphan: Option<Io>,
-    /// An in-flight `discoverServices()` retired by `onServiceChanged`/`refreshGatt` whose stale
-    /// `onServicesDiscovered` callback has not yet arrived. Only this command's synchronous
-    /// refusal can release the fence in place of the callback.
-    pub(crate) orphan_discovery: Option<CommandId>,
-    pub(crate) orphan_watchdog: WatchdogSlot<()>,
+    /// Retired in-flight GATT I/O and/or discovery whose stale callbacks must drain before new
+    /// session work or `discoverServices()` may reuse this client.
+    pub(crate) orphans: OrphanFence<Io, CommandId>,
     /// Local registration can outlive both the descriptor callback and its GATT session.
     pub(crate) notification_work: HashMap<i32, NotificationPhase>,
     pub(crate) notification_watchdog: WatchdogSlot<()>,
@@ -137,12 +136,11 @@ impl Link {
             topology: None,
             gatt_session: None,
             pending_discovery: None,
-            refreshing_gatt: false,
+            refreshing_gatt: None,
+            pending_priority: None,
             io: OperationLane::new(),
             watchdog: WatchdogSlot::new(),
-            orphan: None,
-            orphan_discovery: None,
-            orphan_watchdog: WatchdogSlot::new(),
+            orphans: OrphanFence::new(),
             notification_work: HashMap::new(),
             notification_watchdog: WatchdogSlot::new(),
             subscriptions: HashMap::new(),
@@ -151,16 +149,16 @@ impl Link {
     }
 
     pub(crate) fn discovery_blocks_io(&self) -> bool {
-        self.pending_discovery.is_some() || self.orphan_discovery.is_some()
+        self.pending_discovery.is_some() || self.orphans.has_discovery()
     }
 
     /// Whether the single per-link request slot is free to start the next queued operation.
     pub(crate) fn is_free(&self) -> bool {
         self.io.active().is_none()
             && self.notification_work.is_empty()
-            && self.orphan.is_none()
+            && !self.orphans.has_io()
             && !self.discovery_blocks_io()
-            && !self.refreshing_gatt
+            && self.refreshing_gatt.is_none()
             && self.watchdog.active().is_none()
     }
 
@@ -174,23 +172,15 @@ impl Link {
     }
 
     pub(crate) fn clear_orphan(&mut self, connection: u64, timers: Option<&TimerHandle>) {
-        self.orphan = None;
-        self.orphan_discovery = None;
-        self.orphan_watchdog.disarm(timers, connection);
+        let _ = self.orphans.clear_all(timers, connection);
     }
 
     pub(crate) fn clear_orphan_io(&mut self, connection: u64, timers: Option<&TimerHandle>) {
-        self.orphan = None;
-        if self.orphan_discovery.is_none() {
-            self.orphan_watchdog.disarm(timers, connection);
-        }
+        let _ = self.orphans.take_io(timers, connection);
     }
 
     pub(crate) fn clear_orphan_discovery(&mut self, connection: u64, timers: Option<&TimerHandle>) {
-        self.orphan_discovery = None;
-        if self.orphan.is_none() {
-            self.orphan_watchdog.disarm(timers, connection);
-        }
+        let _ = self.orphans.take_discovery(timers, connection);
     }
 
     pub(crate) fn clear_notification_work(
@@ -222,7 +212,7 @@ impl Link {
                 Some(error.clone()),
             ));
             if pending.dispatched {
-                self.orphan_discovery = Some(pending.command);
+                self.orphans.set_discovery_unarmed(pending.command);
                 true
             } else {
                 false
@@ -240,7 +230,7 @@ impl Link {
             {
                 cleanup.push(target.characteristic_instance);
             }
-            self.orphan = Some(active);
+            self.orphans.set_io_unarmed(active);
             true
         } else {
             false
@@ -256,8 +246,32 @@ impl Link {
         (self.gatt_session.take(), fenced)
     }
 
-    /// Retires the active operation, every queued operation, any in-flight discovery, and
-    /// subscriptions, disarming the link's watchdog.
+    /// Clears an in-flight connection-priority request if this link generation still owns it.
+    ///
+    /// Returns `false` once retirement already settled the command, so the late JNI caller never
+    /// emits a second terminal for a link that is gone or was replaced.
+    pub(crate) fn settle_priority(&mut self, client: ClientId, command: CommandId) -> bool {
+        if self.client != client || self.pending_priority != Some(command) {
+            return false;
+        }
+        self.pending_priority = None;
+        true
+    }
+
+    /// Clears an in-flight cache refresh if this link generation still owns it.
+    ///
+    /// Returns `false` once retirement already settled the command, so the late JNI caller never
+    /// emits a second terminal for a link that is gone or was replaced.
+    pub(crate) fn settle_refresh(&mut self, client: ClientId, command: CommandId) -> bool {
+        if self.client != client || self.refreshing_gatt != Some(command) {
+            return false;
+        }
+        self.refreshing_gatt = None;
+        true
+    }
+
+    /// Retires the active operation, every queued operation, any in-flight discovery, any
+    /// in-flight one-shot link call, and subscriptions, disarming the link's watchdog.
     pub(crate) fn retire_all(
         &mut self,
         connection: u64,
@@ -272,11 +286,22 @@ impl Link {
                 Some(active_error.clone()),
             ));
         }
+        if let Some(command) = self.pending_priority.take() {
+            events.push(bleng_backend_kit::command_completed(
+                command,
+                Some(active_error.clone()),
+            ));
+        }
+        if let Some(command) = self.refreshing_gatt.take() {
+            events.push(bleng_backend_kit::command_completed(
+                command,
+                Some(active_error.clone()),
+            ));
+        }
         self.io
             .retire(active_error.clone(), queued_error.clone(), events);
         self.clear_orphan(connection, timers);
         self.clear_notification_work(connection, timers);
-        self.refreshing_gatt = false;
         self.subscriptions.clear();
         self.watchdog.disarm(timers, connection);
     }
@@ -291,13 +316,6 @@ fn aborted_error() -> BleEventError {
 
 fn link_ended_error() -> BleEventError {
     bleng_backend_kit::event_error(BleErrorCategory::Connection, "the Android link ended")
-}
-
-fn cancelled_connect_error() -> BleEventError {
-    bleng_backend_kit::event_error(
-        BleErrorCategory::Cancelled,
-        "the pending Android connect was cancelled by disconnect",
-    )
 }
 
 /// Handles `BluetoothGattCallback.onConnectionStateChange`.
@@ -416,24 +434,8 @@ pub(crate) fn on_connection_state(
                 },
             });
         }
-        LinkPhase::Disconnecting {
-            command,
-            pending_connect,
-        } => {
-            if pending_connect && let Some(connect_cmd) = link.connect_command {
-                events.push(bleng_backend_kit::command_completed(
-                    connect_cmd,
-                    Some(cancelled_connect_error()),
-                ));
-            }
-            events.push(BleEvent::ConnectionStateChanged {
-                command_id: Some(command),
-                connection_id,
-                result: ConnectionStateResult::Ok {
-                    state: ConnectionState::Disconnected,
-                },
-            });
-            events.push(bleng_backend_kit::command_completed(command, None));
+        LinkPhase::Disconnecting { command } => {
+            bleng_backend_kit::push_disconnect_succeeded(events, command, connection_id);
         }
     }
 
@@ -441,24 +443,7 @@ pub(crate) fn on_connection_state(
     // `BluetoothDevice.removeBond()` disconnects the ACL link (HCI status 22) *before*
     // broadcasting `ACTION_BOND_STATE_CHANGED (BOND_NONE)`, so keep an in-flight RemoveBond
     // pending until that broadcast (or its watchdog) settles it truthfully.
-    if state
-        .pending_bonds
-        .get(&link.address)
-        .is_some_and(|pending| pending.kind == crate::bond::BondRequestKind::Create)
-        && let Some(pending) = state.remove_pending_bond(&link.address)
-    {
-        events.push(bleng_backend_kit::command_completed(
-            pending.command,
-            Some(link_error),
-        ));
-        actions.push(NativeAction::ClearPendingPin {
-            address: link.address.clone(),
-            token: pending.pin_token,
-        });
-        if state.pending_bonds.is_empty() {
-            actions.push(NativeAction::UnwatchBonds);
-        }
-    }
+    state.retire_create_bond_for_link(&link.address, connection, link_error, events, &mut actions);
 
     actions.push(NativeAction::ReleaseClient(link.client));
     actions
@@ -474,51 +459,21 @@ pub(crate) fn on_disconnect_dispatch_failed(
     let Some(connection) = state.connection_for(client) else {
         return Vec::new();
     };
-    let LinkPhase::Disconnecting {
-        command,
-        pending_connect,
-    } = state.links[&connection].phase
-    else {
+    let LinkPhase::Disconnecting { command } = state.links[&connection].phase else {
         return Vec::new();
     };
     let mut link = state
         .remove_link(connection)
         .expect("matched disconnect client");
-    if pending_connect && let Some(connect) = link.connect_command {
-        events.push(bleng_backend_kit::command_completed(
-            connect,
-            Some(error.clone()),
-        ));
-    }
     link.retire_all(connection, state.timers.as_ref(), &error, &error, events);
-    events.push(BleEvent::ConnectionStateChanged {
-        command_id: None,
-        connection_id: ConnectionId { value: connection },
-        result: ConnectionStateResult::Err {
-            error: error.clone(),
-        },
-    });
-    events.push(bleng_backend_kit::command_completed(
+    bleng_backend_kit::push_disconnect_failed(
+        events,
         command,
-        Some(error.clone()),
-    ));
+        ConnectionId { value: connection },
+        error.clone(),
+    );
     let mut actions = Vec::new();
-    if state.pending_bonds.get(&link.address).is_some_and(|bond| {
-        bond.kind == crate::bond::BondRequestKind::Create && bond.connection == connection
-    }) && let Some(pending) = state.remove_pending_bond(&link.address)
-    {
-        events.push(bleng_backend_kit::command_completed(
-            pending.command,
-            Some(error),
-        ));
-        actions.push(NativeAction::ClearPendingPin {
-            address: link.address,
-            token: pending.pin_token,
-        });
-        if state.pending_bonds.is_empty() {
-            actions.push(NativeAction::UnwatchBonds);
-        }
-    }
+    state.retire_create_bond_for_link(&link.address, connection, error, events, &mut actions);
     actions.push(NativeAction::ReleaseClient(client));
     actions
 }
@@ -554,7 +509,7 @@ fn invalidate_connected_session(
     let mut cleanup = Vec::new();
     let (invalidated, fenced) =
         link.invalidate_session(connection, timers.as_ref(), error, events, &mut cleanup);
-    let drive = link.orphan.is_none() && link.orphan_discovery.is_none() && link.io.has_pending();
+    let drive = !link.orphans.is_busy() && link.io.has_pending();
     if fenced {
         let _ = state.arm_orphan_watchdog(connection);
     }
@@ -631,27 +586,15 @@ pub(crate) fn on_connect_dispatch_failed(
         LinkPhase::Disconnecting { command, .. } => Some(command),
         LinkPhase::Connecting | LinkPhase::Connected => None,
     };
-    events.push(BleEvent::ConnectionStateChanged {
-        command_id: Some(connect_command),
-        connection_id,
-        result: ConnectionStateResult::Err {
-            error: error.clone(),
-        },
-    });
-    events.push(bleng_backend_kit::command_completed(
-        connect_command,
-        Some(error.clone()),
-    ));
     if let Some(command) = disconnect {
-        events.push(BleEvent::ConnectionStateChanged {
-            command_id: Some(command),
-            connection_id,
-            result: ConnectionStateResult::Ok {
-                state: ConnectionState::Disconnected,
-            },
-        });
-        events.push(bleng_backend_kit::command_completed(command, None));
+        events.push(bleng_backend_kit::command_completed(
+            connect_command,
+            Some(error.clone()),
+        ));
+        bleng_backend_kit::push_disconnect_succeeded(events, command, connection_id);
+        return;
     }
+    bleng_backend_kit::push_connect_failed(events, connect_command, connection_id, error.clone());
 }
 
 /// Claims a queued discovery waiting behind local `ClearNotification` cleanup once the link's
@@ -662,10 +605,9 @@ pub(crate) fn take_pending_discovery_to_dispatch(
 ) -> Option<(ClientId, CommandId)> {
     let link = state.links.get_mut(&connection)?;
     if link.phase != LinkPhase::Connected
-        || link.refreshing_gatt
+        || link.refreshing_gatt.is_some()
         || !link.notification_work.is_empty()
-        || link.orphan.is_some()
-        || link.orphan_discovery.is_some()
+        || link.orphans.is_busy()
         || link.io.active().is_some()
     {
         return None;
@@ -701,7 +643,7 @@ pub(crate) fn on_discovery_dispatch_failed(
         link.pending_discovery = None;
         link.watchdog.disarm(state.timers.as_ref(), connection);
         events.push(bleng_backend_kit::command_completed(command, Some(error)));
-    } else if link.orphan_discovery == Some(command) {
+    } else if link.orphans.discovery() == Some(&command) {
         link.clear_orphan_discovery(connection, state.timers.as_ref());
     } else {
         return Vec::new();
@@ -725,7 +667,7 @@ pub(crate) fn on_services_discovered(
     let Some(link) = state.links.get_mut(&connection) else {
         return Vec::new();
     };
-    if link.orphan_discovery.is_some() {
+    if link.orphans.has_discovery() {
         link.clear_orphan_discovery(connection, timers.as_ref());
         return vec![NativeAction::DriveIo(connection)];
     }

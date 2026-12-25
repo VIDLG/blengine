@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
+from tools.io import host_command
 from tools.io.document import read_document
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -35,25 +36,6 @@ NATIVE_IDENTITY_WAIT_SECONDS = 30.0
 
 class IosSdkError(RuntimeError):
     """Raised when a bounded iOS SDK command cannot complete safely."""
-
-
-_IOS_CONTAINER_EXECUTABLE = re.compile(
-    r"^file:///private/var/containers/Bundle/Application/"
-    r"[0-9A-Fa-f-]{36}(/[^/]+\.app/[^/]+)$"
-)
-
-
-def ios_executables_match(expected: str, observed: str) -> bool:
-    """Match an installed App while allowing XCTest container UUID replacement."""
-    if expected == observed:
-        return True
-    expected_match = _IOS_CONTAINER_EXECUTABLE.fullmatch(expected)
-    observed_match = _IOS_CONTAINER_EXECUTABLE.fullmatch(observed)
-    return (
-        expected_match is not None
-        and observed_match is not None
-        and expected_match.group(1) == observed_match.group(1)
-    )
 
 
 def official_result(path: Path, command_type: str, device: str) -> dict[str, Any]:
@@ -271,27 +253,6 @@ def devicectl_launch_once(
         str(receipt),
         bundle_id,
         "--",
-        *arguments,
-    ]
-
-
-def devicectl_launch_app(
-    device: str, bundle_id: str, receipt: Path, arguments: list[str]
-) -> list[str]:
-    return [
-        XCRUN,
-        "devicectl",
-        "device",
-        "process",
-        "launch",
-        "--device",
-        device,
-        "--terminate-existing",
-        "--activate",
-        "--console",
-        "--json-output",
-        str(receipt),
-        bundle_id,
         *arguments,
     ]
 
@@ -522,25 +483,31 @@ def run_logged(
     timeout: float,
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    """Run one finite SDK command with stdin closed and a complete log."""
+    """Run one finite SDK command with stdin closed, process-group teardown, and a complete log."""
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("xb") as output:
-        return subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
-            timeout=timeout,
-            check=check,
-            text=True,
+            start_new_session=os.name == "posix",
         )
-
-
-def command_name(command: list[str]) -> str:
-    """Return a bounded human label without depending on a host absolute path."""
-    return " ".join(command[:2]) if len(command) >= 2 else os.fspath(command[0])
+        try:
+            returncode = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            host_command.stop(process, grace=2.0)
+            raise subprocess.TimeoutExpired(command, timeout) from None
+        except BaseException as primary:
+            try:
+                host_command.stop(process, grace=2.0)
+            except Exception as cleanup:  # noqa: BLE001 - preserve caller interrupt
+                primary.add_note(f"run_logged cleanup failed: {cleanup}")
+            raise
+    if check and returncode:
+        raise subprocess.CalledProcessError(returncode, command)
+    return subprocess.CompletedProcess(command, returncode, stdout="", stderr="")
 
 
 @dataclass(frozen=True)

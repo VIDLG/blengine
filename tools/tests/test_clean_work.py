@@ -174,6 +174,55 @@ class CleanWorkTests(unittest.TestCase):
             items = clean_work.build_plan(root)
             self.assertEqual({item.path for item in items}, {stray})
 
+    def test_symlinked_whole_root_is_planned_and_unlinked_without_touching_target(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            outside = Path(directory) / "outside"
+            outside.mkdir(parents=True)
+            sentinel = outside / "keep.txt"
+            sentinel.write_text("safe", encoding="utf-8")
+            (root / "tests").mkdir(parents=True)
+            stray_link = root / "tests/.work"
+            stray_link.symlink_to(outside)
+
+            items = clean_work.build_plan(root)
+            self.assertEqual({item.path for item in items}, {stray_link})
+            clean_work.apply_plan(items)
+            self.assertFalse(stray_link.is_symlink())
+            self.assertTrue(sentinel.is_file())
+
+    def test_symlinked_parent_directories_and_symlinked_work_root_fail_closed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            outside = base / "outside"
+            (outside / "apple-production").mkdir(parents=True)
+            (outside / "apple-production" / "keep.txt").write_text(
+                "safe", encoding="utf-8"
+            )
+
+            # 1. Symlinked `.work/staged` parent must refuse cleanup without touching outside.
+            repo1 = base / "repo1"
+            (repo1 / ".work").mkdir(parents=True)
+            (repo1 / ".work" / "staged").symlink_to(outside)
+            with self.assertRaisesRegex(RuntimeError, "symlinked parent"):
+                clean_work.build_plan(repo1)
+            self.assertTrue((outside / "apple-production" / "keep.txt").is_file())
+
+            # 2. Symlinked `.work` root itself must fail closed across build_plan/orphans/audit.
+            repo2 = base / "repo2"
+            repo2.mkdir()
+            (repo2 / ".work").symlink_to(outside)
+            with self.assertRaisesRegex(RuntimeError, "symlinked .work"):
+                clean_work.build_plan(repo2)
+            with self.assertRaisesRegex(RuntimeError, "symlinked .work"):
+                clean_work.discover_orphans(repo2)
+            with self.assertRaisesRegex(RuntimeError, "symlinked .work"):
+                clean_work.print_audit(repo2)
+
     def test_retired_staged_roots_are_cleaned_while_active_staged_roots_survive(
         self,
     ) -> None:

@@ -23,8 +23,8 @@ from scapy.layers.bluetooth import (
     ATT_Write_Request,
 )
 from scapy.layers.bluetooth4LE import BTLE_ADV, BTLE_DATA
-from serial.tools import list_ports as serial_list_ports
 
+from tests.peripherals.nrf52840.inventory import enumerate_serial_ports
 from tools.local_config import PROJECT_ROOT, resolve_local_value
 
 
@@ -302,7 +302,7 @@ def capture(
 ) -> Path:
     """Run nrfutil until Ctrl-C or an optional duration and publish capture metadata."""
     selected_port = resolve_port(port)
-    if not Path(selected_port).exists():
+    if os.name != "nt" and not Path(selected_port).exists():
         raise BleSnifferError(
             f"configured sniffer port does not exist: {selected_port}"
         )
@@ -311,6 +311,9 @@ def capture(
     output_path = resolve_output(output)
     if output_path.exists() or output_path.is_symlink():
         raise BleSnifferError(f"refusing to overwrite existing PCAP: {output_path}")
+    meta_path = metadata_path(output_path)
+    if meta_path.exists() or meta_path.is_symlink():
+        raise BleSnifferError(f"refusing to overwrite existing metadata: {meta_path}")
     if duration is not None and (not math.isfinite(duration) or duration <= 0):
         raise BleSnifferError("duration must be a finite positive number")
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -387,18 +390,7 @@ def capture(
 
 def enumerate_ports() -> tuple[dict[str, Any], ...]:
     """Return the current serial topology without selecting or opening a port."""
-    return tuple(
-        {
-            "device": port.device,
-            "description": port.description,
-            "serial": port.serial_number,
-            "vid": port.vid,
-            "pid": port.pid,
-            "location": port.location,
-            "manufacturer": port.manufacturer,
-        }
-        for port in sorted(serial_list_ports.comports(), key=lambda item: item.device)
-    )
+    return enumerate_serial_ports()
 
 
 def list_ports() -> None:

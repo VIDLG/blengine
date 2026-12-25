@@ -24,7 +24,9 @@ use tauri::State;
 
 use crate::error::{CommandResult, Failure, FailureExt};
 use crate::host::{HostState, SubmissionReservation, SubscriptionEntry};
-use crate::pending::{ScanStartSubmission, Submitted, SubscriptionEnable, SubscriptionTarget};
+use crate::pending::{
+    GenericWait, ScanStartSubmission, Submitted, SubscriptionEnable, SubscriptionTarget,
+};
 use crate::views::{
     AdapterNextView, BondProgressView, CancelView, ConnectionEndedView, ConnectionView,
     NotificationView, OperationView, PeripheralView, PermissionsView, Project, ScanEventView,
@@ -35,6 +37,7 @@ mod bond;
 mod connection;
 mod gatt;
 mod inventory;
+pub(crate) mod ipc;
 mod scan;
 mod session;
 mod subscription;
@@ -89,8 +92,9 @@ fn uuids(values: &[String]) -> CommandResult<Vec<BluetoothUuid>> {
     canonical_uuids(values).map_err(|detail| Failure::input("invalid_id", detail))
 }
 
-async fn submit<T, E>(
+pub(super) async fn submit_for_webview<T, E>(
     state: &HostState,
+    owner_webview: Option<&str>,
     begin: impl FnOnce(&Bleng) -> Result<Arc<Operation<T>>, E>,
 ) -> CommandResult<OperationView>
 where
@@ -99,7 +103,7 @@ where
 {
     state.ask_permission();
     let bleng = state.owner()?;
-    let reservation = state.reserve_submission(&bleng)?;
+    let reservation = state.reserve_submission_for_webview(&bleng, owner_webview)?;
     let command = begin(&bleng).map_err(Failure::host)?;
     let operation = reservation.commit(Submitted::plain(command))?;
     Ok(OperationView { operation })
@@ -114,9 +118,9 @@ where
 /// failed disable leaves the subscription open and still pullable. A submission bound to a lane
 /// (connect, scan start, subscription enable) is answered by its own `wait_*`, which is also where
 /// that lane is installed; asking here is a typed `wrong_operation`, never a half-installed lane.
-#[tauri::command]
-pub async fn wait_operation(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn wait_operation_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<serde_json::Value> {
@@ -125,13 +129,18 @@ pub async fn wait_operation(
     if state.is_retired() {
         return Err(Failure::shutting_down());
     }
-    let wait_guard = state.begin_wait(operation)?;
-    let submitted = wait_guard.clone_submitted();
-    match submitted {
-        Submitted::DiscoverGatt { command, validity } => {
+    let budget = timeout_of(timeout_ms)?;
+    let (wait_guard, wait) = state.begin_wait_matching_for_webview(
+        operation,
+        owner_webview,
+        "wait_operation",
+        Submitted::into_generic_wait,
+    )?;
+    match wait {
+        GenericWait::DiscoverGatt { command, validity } => {
             let kind = command.kind();
-            return wait_guard
-                .wait_and_install(command, timeout_of(timeout_ms)?, move |state, database| {
+            wait_guard
+                .wait_and_install(command, budget, move |state, database| {
                     state.gatt_discovered(
                         database.connection_id.value,
                         database.gatt_session_id.value,
@@ -141,45 +150,59 @@ pub async fn wait_operation(
                         .project()
                         .map_err(|error| Failure::encode_failed(kind, error))
                 })
-                .await?;
+                .await?
         }
-        Submitted::RefreshGatt {
+        GenericWait::RefreshGatt {
             command,
             connection,
             session,
         } => {
-            return wait_guard
-                .wait_and_install(command, timeout_of(timeout_ms)?, move |state, ()| {
+            wait_guard
+                .wait_and_install(command, budget, move |state, ()| {
                     if let Some(session) = session {
                         state.gatt_invalidated(connection, session);
                     }
                     serde_json::Value::Null
                 })
-                .await;
+                .await
         }
-        _ => {}
+        GenericWait::Pending {
+            pending,
+            completion,
+        } => wait_guard.wait_generic(pending, budget, completion).await,
     }
-    let (pending, completion) = submitted
-        .waitable()
-        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_operation"))?;
-    let budget = timeout_of(timeout_ms)?;
-    let result = pending.wait(budget).await;
-    state.finish_generic_wait(wait_guard, completion, result)
+}
+
+#[cfg(test)]
+pub async fn wait_operation(
+    state: State<'_, Arc<HostState>>,
+    operation: u64,
+    timeout_ms: Option<u64>,
+) -> CommandResult<serde_json::Value> {
+    wait_operation_for_webview(&state, None, operation, timeout_ms).await
 }
 
 /// Requests cancellation of a submitted operation. The receipt's `outcome` is the platform's typed
 /// answer; only `requested` means the request was delivered. The operation's own terminal still
 /// follows, and nothing is rolled back.
-#[tauri::command]
-pub async fn cancel_operation(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn cancel_operation_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     operation: u64,
 ) -> CommandResult<CancelView> {
     // No platform is left to accept or refuse a cancel once the owner retired.
     if state.is_retired() {
         return Err(Failure::shutting_down());
     }
-    let submitted = state.submission_or_unknown(operation)?;
+    let submitted = state.submission_or_unknown_for_webview(operation, owner_webview)?;
     let outcome = submitted.cancel().await?;
     Ok(CancelView { outcome })
+}
+
+#[cfg(test)]
+pub async fn cancel_operation(
+    state: State<'_, Arc<HostState>>,
+    operation: u64,
+) -> CommandResult<CancelView> {
+    cancel_operation_for_webview(&state, None, operation).await
 }

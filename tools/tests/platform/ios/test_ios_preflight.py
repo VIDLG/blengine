@@ -692,6 +692,26 @@ class IosPreflightTests(unittest.TestCase):
         self.assertIsNone(signing["device"])
         self.assertFalse(any("devicectl" in command for command in self.commands))
 
+    def test_device_signing_prefers_narrower_wildcard_profile(self) -> None:
+        store = self.write_store()
+        for name, app_id in (
+            ("broad.mobileprovision", f"{self.team}.*"),
+            ("narrow.mobileprovision", f"{self.team}.dev.blengine.*"),
+        ):
+            profile = copy.deepcopy(self.profile)
+            profile.update(
+                Name=name,
+                UUID=str(uuid.uuid4()).upper(),
+                DeveloperCertificates=[ssl.PEM_cert_to_DER_cert(self.certificate_pem)],
+            )
+            profile["Entitlements"]["application-identifier"] = app_id
+            self.write_profile(store, name, profile)
+        with patch.object(preflight, "_PROFILE_STORES", (store,)):
+            signing = preflight.development_signing(self.device)
+        self.assertEqual(
+            signing["application_identifier"], f"{self.team}.dev.blengine.*"
+        )
+
     def test_certificate_ou_matches_despite_different_cn_suffix(self) -> None:
         self.identity_team = "6J7DUSCP6X"
         self.certificate_team = self.team

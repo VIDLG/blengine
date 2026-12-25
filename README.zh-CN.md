@@ -162,6 +162,8 @@ sequenceDiagram
 
 **React Native 与 Flutter** 共用精简的 Android AAR，内含 Java 接缝和 `libbleng_ffi.so`。生成的 Kotlin 绑定和 JNA 仅供内部测试。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试。Apple 原生附件只有 XCFramework ZIP。项目不提供独立 Swift 或 Kotlin SDK。
 
+维护者按[发版要求与流程](docs/research/integrations/packaging.md#6-发版要求与流程)操作：同步 `VERSION`、填写双语 CHANGELOG、通过验证门禁、打 `v<version>` 标签，由 Release 工作流构建并上传附件。
+
 ## 快速上手
 
 开发环境由 [pixi](https://pixi.sh) 锁定管理（自动提供匹配的 Rust、Python 与 `just`）。Pixi 不会暗中安装 Xcode、Android SDK/NDK、Flutter SDK 或硬件调试器。

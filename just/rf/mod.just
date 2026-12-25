@@ -28,6 +28,14 @@ sequence surface platform *args:
     shift 2
     exec python -m tools.rf sequence --surface {{ quote(surface) }} --platform {{ quote(platform) }} --fixture-backend native "$@"
 
+# Run one physical RF probe (`pair`, `overlap`, or `permission`) on a mobile host.
+[positional-arguments]
+probe surface platform name +args:
+    #!/usr/bin/env sh
+    set -eu
+    shift 3
+    exec python -m tools.rf probe --surface {{ quote(surface) }} --platform {{ quote(platform) }} --probe {{ quote(name) }} "$@"
+
 # Verify one sealed mobile RF scene or sequence evidence directory offline (fail-closed).
 verify attempt:
     python -m tools.rf.evidence {{ quote(attempt) }}

@@ -47,10 +47,10 @@ fn absorb_orphan(
     let Some(connection) = state.connection_mut(connection_id) else {
         return false;
     };
-    if !connection.orphan.as_ref().is_some_and(predicate) {
+    if !connection.orphans.io().is_some_and(predicate) {
         return false;
     }
-    connection.clear_orphan(timers.as_ref());
+    connection.clear_orphan_io(timers.as_ref());
     drive_io(state, connection_id, events);
     true
 }
@@ -154,6 +154,56 @@ pub(crate) fn drive_io(state: &mut State, connection_id: ConnectionId, events: &
             continue;
         }
 
+        // CoreBluetooth optimizes away a redundant `setNotifyValue(_:for:)` when
+        // `CBCharacteristic.isNotifying` already equals the requested state (e.g. after a
+        // Service Changed on a surviving characteristic, iOS state restoration, or retrying a
+        // disable after an errored callback already cleared `isNotifying`), never delivering
+        // `didUpdateNotificationStateForCharacteristic:error:`. Settle locally instead of
+        // waiting 30s for the watchdog to kill a healthy link.
+        if let IoOperation::SetNotifications {
+            command,
+            characteristic,
+            characteristic_id,
+            enable,
+            mode,
+        } = &operation
+            && unsafe { characteristic.as_ref().isNotifying() } == *enable
+        {
+            let session = state
+                .connection(connection_id)
+                .and_then(|connection| connection.gatt_session)
+                .unwrap_or(GattSessionId { value: 0 });
+            let notification_state = if *enable {
+                let actual = mode.unwrap_or(NotificationMode::Notification);
+                if let Some(connection) = state.connection_mut(connection_id) {
+                    connection
+                        .subscriptions
+                        .insert(*characteristic_id, command.subscription_id);
+                    connection.waiting_for_capacity = false;
+                }
+                NotificationState::Enabled {
+                    actual_mode: Some(actual),
+                }
+            } else {
+                if let Some(connection) = state.connection_mut(connection_id) {
+                    connection.subscriptions.remove(characteristic_id);
+                    connection.read_fences.remember(characteristic.as_ref());
+                    connection.waiting_for_capacity = false;
+                }
+                NotificationState::Disabled
+            };
+            events.push(BleEvent::NotificationStateChanged {
+                command_id: command.command_id,
+                connection_id,
+                gatt_session_id: session,
+                subscription_id: command.subscription_id,
+                characteristic_id: *characteristic_id,
+                state: notification_state,
+            });
+            events.push(command_completed(command.command_id, None));
+            continue;
+        }
+
         // One active operation; the watchdog covers its callback.
         if let Some(connection) = state.connection_mut(connection_id) {
             connection.waiting_for_capacity = false;
@@ -241,7 +291,7 @@ pub(crate) fn cancel_operation(
         .then_some(connection.id)
     });
     if let Some(connection_id) = pending_connect {
-        crate::shared::cancel_native_link(state, connection_id);
+        crate::watchdog::cancel_native_link(state, connection_id);
         if let Some(connection) = state.connection_mut(connection_id) {
             crate::connection::push_connect_failure(
                 connection,
@@ -493,7 +543,11 @@ pub(crate) fn handle_notification_state(
         return;
     };
     let session = session.unwrap_or(GattSessionId { value: 0 });
+    let is_notifying = unsafe { characteristic.isNotifying() };
     if let Some(error) = error {
+        if is_notifying && let Some(connection) = state.connection_mut(connection_id) {
+            connection.read_fences.remember(characteristic);
+        }
         events.push(command_completed(
             command.command_id,
             Some(mapper::gatt_error(
@@ -504,8 +558,10 @@ pub(crate) fn handle_notification_state(
         drive_io(state, connection_id, events);
         return;
     }
-    let is_notifying = unsafe { characteristic.isNotifying() };
     if is_notifying != enable {
+        if is_notifying && let Some(connection) = state.connection_mut(connection_id) {
+            connection.read_fences.remember(characteristic);
+        }
         let detail = if enable {
             "CoreBluetooth reported isNotifying=false after enabling notifications"
         } else {
@@ -547,6 +603,27 @@ pub(crate) fn handle_notification_state(
     drive_io(state, connection_id, events);
 }
 
+fn resolve_descriptor_callback(
+    state: &State,
+    connection_id: ConnectionId,
+    descriptor: &CBDescriptor,
+) -> Option<(
+    bleng_core::GattDescriptorId,
+    GattSessionId,
+    bleng_core::GattCharacteristicId,
+)> {
+    let connection = state.connection(connection_id)?;
+    let descriptor_id = connection.descriptor_id(descriptor)?;
+    let entry = connection.descriptors.get(&descriptor_id)?;
+    Some((
+        descriptor_id,
+        connection
+            .gatt_session
+            .unwrap_or(GattSessionId { value: 0 }),
+        entry.characteristic,
+    ))
+}
+
 pub(crate) fn handle_descriptor_value(
     state: &mut State,
     connection_id: ConnectionId,
@@ -560,17 +637,10 @@ pub(crate) fn handle_descriptor_value(
     }) {
         return;
     }
-    let (descriptor_id, session, characteristic_id) = {
-        let Some(connection) = state.connection(connection_id) else {
-            return;
-        };
-        let Some(descriptor_id) = connection.descriptor_id(descriptor) else {
-            return;
-        };
-        let Some(entry) = connection.descriptors.get(&descriptor_id) else {
-            return;
-        };
-        (descriptor_id, connection.gatt_session, entry.characteristic)
+    let Some((descriptor_id, session, characteristic_id)) =
+        resolve_descriptor_callback(state, connection_id, descriptor)
+    else {
+        return;
     };
     let Some(operation) = take_active_for(state, connection_id, |operation| {
         matches!(
@@ -601,7 +671,7 @@ pub(crate) fn handle_descriptor_value(
             events.push(BleEvent::DescriptorRead {
                 command_id: command,
                 connection_id,
-                gatt_session_id: session.unwrap_or(GattSessionId { value: 0 }),
+                gatt_session_id: session,
                 characteristic_id,
                 descriptor_id,
                 value,
@@ -632,17 +702,10 @@ pub(crate) fn handle_descriptor_write(
     }) {
         return;
     }
-    let (descriptor_id, session, characteristic_id) = {
-        let Some(connection) = state.connection(connection_id) else {
-            return;
-        };
-        let Some(descriptor_id) = connection.descriptor_id(descriptor) else {
-            return;
-        };
-        let Some(entry) = connection.descriptors.get(&descriptor_id) else {
-            return;
-        };
-        (descriptor_id, connection.gatt_session, entry.characteristic)
+    let Some((descriptor_id, session, characteristic_id)) =
+        resolve_descriptor_callback(state, connection_id, descriptor)
+    else {
+        return;
     };
     let Some(operation) = take_active_for(state, connection_id, |operation| {
         matches!(
@@ -668,7 +731,7 @@ pub(crate) fn handle_descriptor_write(
         events.push(BleEvent::DescriptorWritten {
             command_id: command,
             connection_id,
-            gatt_session_id: session.unwrap_or(GattSessionId { value: 0 }),
+            gatt_session_id: session,
             characteristic_id,
             descriptor_id,
         });

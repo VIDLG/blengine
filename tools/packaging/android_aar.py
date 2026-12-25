@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import zipfile
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
+from typing import IO
 
+from tools.io import host_command
 from tools.packaging.android_audit import (  # noqa: F401 - canonical re-exports
     ARTIFACT_PATH,
     BLENG_VERSION,
@@ -61,29 +70,152 @@ REQUIRED_JNI_EXPORTS = {
 }
 
 
+LOCK_PATH = WORK_ROOT / ".android-bleng.lock"
+
+
+@contextmanager
+def _package_lock() -> Generator[None, None, None]:
+    """Serialize mutations to `.work/android-bleng` and `.work/staged/android-bleng-maven`."""
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError(
+                "another android-bleng packaging/audit run is already active"
+            ) from error
+        try:
+            yield
+        finally:
+            fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _forward_stream(stream: IO[bytes] | None) -> None:
+    if stream is None:
+        return
+    write_failed = False
+    try:
+        while chunk := stream.readline():
+            if write_failed:
+                continue
+            try:
+                buffer = getattr(sys.stdout, "buffer", None)
+                if buffer is not None:
+                    buffer.write(chunk)
+                    buffer.flush()
+                else:
+                    sys.stdout.write(chunk.decode("utf-8", errors="replace"))
+                    sys.stdout.flush()
+            except (OSError, ValueError):
+                # Keep draining `stream` to EOF even if stdout closed so the child never
+                # deadlocks on a full pipe buffer.
+                write_failed = True
+    except (OSError, ValueError):
+        pass
+
+
 def run_step(label: str, command: list[str], environment: dict[str, str]) -> None:
     """Keep build output in BLEngine logs, retaining failure status and detail."""
     log = WORK_ROOT / "logs" / f"{label}.log"
     print(f"[android-bleng] {label}; log={log}", flush=True)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "tools.io.run_quiet",
-            *(["--no-tty", "--progress-seconds", "30"] if os.name == "posix" else []),
-            str(log),
-            "--",
-            *command,
-        ],
-        cwd=PROJECT_ROOT,
-        env=environment,
-        stdin=subprocess.DEVNULL,
-        check=False,
-        timeout=1800,
+    install_sigterm = (
+        hasattr(signal, "SIGTERM")
+        and threading.current_thread() is threading.main_thread()
     )
-    if result.returncode:
+    # Defer raising during handler install, child spawn, and teardown/restore so
+    # Python's `signal.signal()` wrapper never aborts cleanup or leaves SIGTERM unrestored.
+    defer_term = True
+    pending_term: int | None = None
+
+    def _stop_on_term(signum: int, _frame: FrameType | None) -> None:
+        nonlocal defer_term, pending_term
+        if defer_term:
+            pending_term = signum
+            return
+        defer_term = True
+        raise SystemExit(128 + signum)
+
+    original_term = None
+    process: subprocess.Popen[bytes] | None = None
+    reader: threading.Thread | None = None
+    # Exceed `tools.io.run_quiet`'s full 5 s SIGTERM + 5 s SIGKILL child-group drain
+    # window so `run_quiet` always reaps `cargo`/`gradle` before being SIGKILLed itself.
+    stop_grace = 12.0
+    try:
+        if install_sigterm:
+            original_term = signal.signal(signal.SIGTERM, _stop_on_term)
+            if pending_term is not None:
+                raise SystemExit(128 + pending_term)
+        try:
+            try:
+                process = host_command.start(
+                    [
+                        sys.executable,
+                        "-m",
+                        "tools.io.run_quiet",
+                        *(
+                            ["--no-tty", "--progress-seconds", "30"]
+                            if os.name == "posix"
+                            else []
+                        ),
+                        str(log),
+                        "--",
+                        *command,
+                    ],
+                    cwd=PROJECT_ROOT,
+                    env=environment,
+                )
+                reader = threading.Thread(
+                    target=_forward_stream,
+                    args=(process.stdout,),
+                    name=f"android-bleng-{label}-stdout",
+                    daemon=True,
+                )
+                reader.start()
+                defer_term = False
+                try:
+                    if pending_term is not None:
+                        raise SystemExit(128 + pending_term)
+                    process.wait(timeout=1800)
+                finally:
+                    defer_term = True
+            except subprocess.TimeoutExpired:
+                defer_term = True
+                if install_sigterm:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                if process is not None:
+                    host_command.stop(process, grace=stop_grace)
+                raise RuntimeError(
+                    f"{label} timed out after 1800s; see {log}"
+                ) from None
+            except BaseException:
+                defer_term = True
+                if install_sigterm:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                if process is not None:
+                    host_command.stop(process, grace=stop_grace)
+                raise
+        finally:
+            defer_term = True
+            if reader is not None and reader.is_alive():
+                reader.join(timeout=5.0)
+            if (
+                process is not None
+                and process.stdout is not None
+                and (reader is None or not reader.is_alive())
+            ):
+                with contextlib.suppress(OSError):
+                    process.stdout.close()
+    finally:
+        defer_term = True
+        if install_sigterm and original_term is not None:
+            signal.signal(signal.SIGTERM, original_term)
+    if pending_term is not None:
+        raise SystemExit(128 + pending_term)
+    if process.returncode:
         raise RuntimeError(
-            f"{label} failed with exit code {result.returncode}; see {log}"
+            f"{label} failed with exit code {process.returncode}; see {log}"
         )
 
 
@@ -229,116 +361,117 @@ def main() -> int:
         )
         if not nm.is_file():
             raise RuntimeError(f"missing NDK llvm-nm: {nm}")
-        if args.audit_only:
+        with _package_lock():
+            if args.audit_only:
+                audit_maven(MAVEN_ROOT)
+                audit_aar(
+                    MAVEN_ROOT / ARTIFACT_PATH,
+                    nm,
+                    validate_bindings(GENERATED_ROOT / "kotlin"),
+                    library_name=BLENG_LIBRARY_NAME,
+                )
+                return 0
+            # Only this BLEngine lane's generated and published outputs are replaced.
+            print("[android-bleng] resetting staging", flush=True)
+            for root in (GENERATED_ROOT, MAVEN_ROOT):
+                if root.exists():
+                    shutil.rmtree(root)
+            run_step(
+                "host-library",
+                [
+                    "cargo",
+                    "build",
+                    "--quiet",
+                    "--locked",
+                    "--manifest-path",
+                    str(MANIFEST),
+                    "--lib",
+                    "--release",
+                    "--target-dir",
+                    str(TARGET_ROOT),
+                ],
+                environment,
+            )
+            library = (
+                TARGET_ROOT
+                / "release"
+                / (
+                    "bleng_ffi.dll"
+                    if sys.platform == "win32"
+                    else "libbleng_ffi.dylib"
+                    if sys.platform == "darwin"
+                    else "libbleng_ffi.so"
+                )
+            )
+            run_step(
+                "generate-kotlin",
+                [
+                    "cargo",
+                    "run",
+                    "--quiet",
+                    "--locked",
+                    "--manifest-path",
+                    str(MANIFEST),
+                    "--release",
+                    "--features",
+                    "bindgen",
+                    "--target-dir",
+                    str(TARGET_ROOT),
+                    "--bin",
+                    "uniffi-bindgen",
+                    "--",
+                    "generate",
+                    str(library),
+                    "--language",
+                    "kotlin",
+                    "--config",
+                    str(CONFIG),
+                    "--out-dir",
+                    str(GENERATED_ROOT / "kotlin"),
+                    "--no-format",
+                ],
+                environment,
+            )
+            expected = validate_bindings(GENERATED_ROOT / "kotlin")
+            run_step(
+                "android-native",
+                [
+                    sys.executable,
+                    "-m",
+                    "tools.packaging.android_uniffi",
+                    "--manifest",
+                    str(MANIFEST),
+                    "--library-name",
+                    BLENG_LIBRARY_NAME,
+                    "--target-dir",
+                    str(TARGET_ROOT),
+                    "--output-root",
+                    str(GENERATED_ROOT / "jni"),
+                ],
+                environment,
+            )
+            run_step(
+                "assemble-aar",
+                gradle(PACKAGING_PROJECT, ":bindings:assembleRelease"),
+                environment,
+            )
+            built = WORK_ROOT / "packaging/bindings/outputs/aar/bindings-release.aar"
+            audit_aar(built, nm, expected, library_name=BLENG_LIBRARY_NAME)
+            run_step(
+                "publish-aar",
+                gradle(
+                    PACKAGING_PROJECT,
+                    ":bindings:publishReleasePublicationToBlengRepository",
+                ),
+                environment,
+            )
+            staged = MAVEN_ROOT / ARTIFACT_PATH
+            if staged.read_bytes() != built.read_bytes():
+                raise RuntimeError("published BLEngine AAR differs from audited build")
             audit_maven(MAVEN_ROOT)
-            audit_aar(
-                MAVEN_ROOT / ARTIFACT_PATH,
-                nm,
-                validate_bindings(GENERATED_ROOT / "kotlin"),
-                library_name=BLENG_LIBRARY_NAME,
-            )
+            audit_aar(staged, nm, expected, library_name=BLENG_LIBRARY_NAME)
+            print(f"bleng_android_aar={staged}")
             return 0
-        # Only this BLEngine lane's generated and published outputs are replaced.
-        print("[android-bleng] resetting staging", flush=True)
-        for root in (GENERATED_ROOT, MAVEN_ROOT):
-            if root.exists():
-                shutil.rmtree(root)
-        run_step(
-            "host-library",
-            [
-                "cargo",
-                "build",
-                "--quiet",
-                "--locked",
-                "--manifest-path",
-                str(MANIFEST),
-                "--lib",
-                "--release",
-                "--target-dir",
-                str(TARGET_ROOT),
-            ],
-            environment,
-        )
-        library = (
-            TARGET_ROOT
-            / "release"
-            / (
-                "bleng_ffi.dll"
-                if sys.platform == "win32"
-                else "libbleng_ffi.dylib"
-                if sys.platform == "darwin"
-                else "libbleng_ffi.so"
-            )
-        )
-        run_step(
-            "generate-kotlin",
-            [
-                "cargo",
-                "run",
-                "--quiet",
-                "--locked",
-                "--manifest-path",
-                str(MANIFEST),
-                "--release",
-                "--features",
-                "bindgen",
-                "--target-dir",
-                str(TARGET_ROOT),
-                "--bin",
-                "uniffi-bindgen",
-                "--",
-                "generate",
-                str(library),
-                "--language",
-                "kotlin",
-                "--config",
-                str(CONFIG),
-                "--out-dir",
-                str(GENERATED_ROOT / "kotlin"),
-                "--no-format",
-            ],
-            environment,
-        )
-        expected = validate_bindings(GENERATED_ROOT / "kotlin")
-        run_step(
-            "android-native",
-            [
-                sys.executable,
-                "-m",
-                "tools.packaging.android_uniffi",
-                "--manifest",
-                str(MANIFEST),
-                "--library-name",
-                BLENG_LIBRARY_NAME,
-                "--target-dir",
-                str(TARGET_ROOT),
-                "--output-root",
-                str(GENERATED_ROOT / "jni"),
-            ],
-            environment,
-        )
-        run_step(
-            "assemble-aar",
-            gradle(PACKAGING_PROJECT, ":bindings:assembleRelease"),
-            environment,
-        )
-        built = WORK_ROOT / "packaging/bindings/outputs/aar/bindings-release.aar"
-        audit_aar(built, nm, expected, library_name=BLENG_LIBRARY_NAME)
-        run_step(
-            "publish-aar",
-            gradle(
-                PACKAGING_PROJECT,
-                ":bindings:publishReleasePublicationToBlengRepository",
-            ),
-            environment,
-        )
-        staged = MAVEN_ROOT / ARTIFACT_PATH
-        if staged.read_bytes() != built.read_bytes():
-            raise RuntimeError("published BLEngine AAR differs from audited build")
-        audit_maven(MAVEN_ROOT)
-        audit_aar(staged, nm, expected, library_name=BLENG_LIBRARY_NAME)
-        print(f"bleng_android_aar={staged}")
-        return 0
     except (
         OSError,
         RuntimeError,

@@ -49,6 +49,24 @@ class IosBootstrapTests(unittest.TestCase):
             )
             self.assertEqual(ios_bootstrap.app_path(conf).name, "Synthetic App.app")
 
+    def test_the_app_path_prefers_patched_compact_bundle_over_stale_spaced_bundle(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            conf = root / "tauri.conf.json"
+            conf.write_text(
+                json.dumps({"productName": "BLEngine Workbench"}), encoding="utf-8"
+            )
+            (root / "BLEngine Workbench.app").mkdir()
+            (root / "BLEngineWorkbench.app").mkdir()
+            with patch.object(ios_bootstrap, "APP_ROOT", root):
+                self.assertEqual(
+                    ios_bootstrap.app_path(conf).name, "BLEngineWorkbench.app"
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -243,12 +243,29 @@ fn unrelated_disconnect_while_connecting_does_not_clobber_own_operator_disconnec
     let lane = lane();
     lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
     lane.expect_operator_disconnect((CONNECT + 1).into(), (CONNECTION + 1).into());
-    lane.clear_operator_disconnect((CONNECTION + 1).into(), None);
+    lane.clear_operator_disconnect((CONNECT + 1).into(), (CONNECTION + 1).into(), None);
 
     lane.offer(&connected(Some(CONNECT), CONNECTION));
     lane.offer(&disconnected(None, CONNECTION));
     assert_eq!(
         next_ready(&lane).expect("retained end").reason,
+        ConnectionEndReason::Requested
+    );
+
+    // An unrelated link's failed disconnect must also never overwrite this connecting lane's
+    // own `failed_operator_disconnect` token.
+    let lane_b = super::ConnectionLane::new(CONNECT.into());
+    lane_b.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
+    lane_b.clear_operator_disconnect(CONNECT.into(), CONNECTION.into(), Some(3.into()));
+    lane_b.clear_operator_disconnect(
+        (CONNECT + 1).into(),
+        (CONNECTION + 1).into(),
+        Some(4.into()),
+    );
+    lane_b.offer(&connected(Some(CONNECT), CONNECTION));
+    lane_b.offer(&disconnected(Some(3), CONNECTION));
+    assert_eq!(
+        next_ready(&lane_b).expect("retained end").reason,
         ConnectionEndReason::Requested
     );
 }
@@ -258,10 +275,10 @@ fn failed_operator_disconnect_preserves_requested_for_correlated_err_only() {
     let lane = lane();
     lane.offer(&connected(Some(CONNECT), CONNECTION));
     lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
-    lane.clear_operator_disconnect(CONNECTION.into(), Some(4.into()));
+    lane.clear_operator_disconnect(CONNECT.into(), CONNECTION.into(), Some(4.into()));
     // Rejected retry disconnect must not clobber the earlier accepted disconnect's token.
     lane.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
-    lane.clear_operator_disconnect(CONNECTION.into(), None);
+    lane.clear_operator_disconnect(CONNECT.into(), CONNECTION.into(), None);
 
     lane.offer(&BleEvent::ConnectionStateChanged {
         command_id: Some(4.into()),
@@ -283,7 +300,7 @@ fn failed_operator_disconnect_preserves_requested_for_correlated_err_only() {
     let passive = super::ConnectionLane::new(CONNECT.into());
     passive.offer(&connected(Some(CONNECT), CONNECTION));
     passive.expect_operator_disconnect(CONNECT.into(), CONNECTION.into());
-    passive.clear_operator_disconnect(CONNECTION.into(), Some(4.into()));
+    passive.clear_operator_disconnect(CONNECT.into(), CONNECTION.into(), Some(4.into()));
     passive.offer(&disconnected(None, CONNECTION));
     assert_eq!(
         next_ready(&passive).expect("retained end").reason,

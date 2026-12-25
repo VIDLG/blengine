@@ -33,6 +33,12 @@ impl SessionContext<'_> {
                     )
                     .into());
                 }
+                Err(AutoConnectRegisterError::GlobalLimitReached) => {
+                    return Err(format!(
+                        "at most {MAX_TOTAL_AUTO_CONNECTS} concurrent auto-connects across all leases"
+                    )
+                    .into());
+                }
             }
         }
         let handoff = daemon.bleng.begin_connect_lane(peripheral, standing)?;
@@ -43,9 +49,26 @@ impl SessionContext<'_> {
                 cancel: operation.cancel_handle(),
                 request_id: request_id.clone(),
             };
-            let Some(auto_id) = daemon.register_auto_connect(owner, lease_id, pending) else {
-                daemon.reap_auto_connect(operation);
-                return Ok(Control::Close);
+            let auto_id = match daemon.register_auto_connect(owner, lease_id, pending) {
+                Ok(auto_id) => auto_id,
+                Err(AutoConnectRegisterError::LeaseGone) => {
+                    daemon.reap_auto_connect(operation);
+                    return Ok(Control::Close);
+                }
+                Err(AutoConnectRegisterError::LimitReached) => {
+                    daemon.reap_auto_connect(operation);
+                    return Err(format!(
+                        "at most {MAX_AUTO_CONNECTS_PER_LEASE} concurrent auto-connects per lease"
+                    )
+                    .into());
+                }
+                Err(AutoConnectRegisterError::GlobalLimitReached) => {
+                    daemon.reap_auto_connect(operation);
+                    return Err(format!(
+                        "at most {MAX_TOTAL_AUTO_CONNECTS} concurrent auto-connects across all leases"
+                    )
+                    .into());
+                }
             };
             let owner = owner.to_owned();
             let worker = Arc::clone(daemon);

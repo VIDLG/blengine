@@ -228,6 +228,163 @@ describe("the typed Tauri surface", () => {
     channel.close();
   });
 
+  it("emits scanDone once on explicit scanStop without duplicating the lane terminal", async () => {
+    const idlePull = deferred();
+    pulls.push(idlePull.promise);
+    replies.set("begin_scan_stop", [{ operation: 6 }]);
+    replies.set("wait_operation", [undefined]);
+    const { channel, frames } = await send(scanStart);
+    await vi.waitFor(() => expect(frames).toEqual([{ type: "scanStarted", session: "5" }]));
+
+    channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(frames).toEqual([
+      { type: "scanStarted", session: "5" },
+      { type: "scanDone", session: "5" },
+    ]));
+    idlePull.resolve({ kind: "ended", session: "5", reason: "requested", error: null });
+    await settle();
+    expect(frames).toEqual([
+      { type: "scanStarted", session: "5" },
+      { type: "scanDone", session: "5" },
+    ]);
+    expect(frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
+    channel.close();
+  });
+
+  it("cancels scan startup when scanStop arrives before wait_scan_started resolves", async () => {
+    const startGate = deferred();
+    replies.set("wait_scan_started", [startGate.promise]);
+    replies.set("cancel_operation", [{ outcome: "requested" }]);
+    const { channel, frames } = await send(scanStart);
+    await vi.waitFor(() => expect(argsOf("wait_scan_started")).toBeDefined());
+    channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 4 }));
+    startGate.reject({ domain: "operation", code: "bleng.cancelled", message: "cancelled" });
+    await settle();
+    expect(frames).toEqual([]);
+    channel.close();
+  });
+
+  it("stops the native scan on delivery._overflow and does not strand UI if scanStop fails", async () => {
+    const overflowPull = deferred();
+    pulls.push(overflowPull.promise);
+    replies.set("begin_scan_stop", [{ operation: 6 }]);
+    replies.set("wait_operation", [undefined]);
+    const overflowRun = await send(scanStart);
+    await vi.waitFor(() => expect(overflowRun.frames).toEqual([{ type: "scanStarted", session: "5" }]));
+    overflowPull.reject({
+      domain: "delivery",
+      code: "delivery.advertisement_overflow",
+      message: "scan backlog exceeded",
+    });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "5" }));
+    await vi.waitFor(() => expect(overflowRun.frames.some((f) => f.type === "scanDone")).toBe(true));
+    overflowRun.channel.close();
+
+    // If begin_scan_stop rejects, pump stays alive so native end still clears scanning.
+    invoke.mockClear();
+    const idlePull = deferred();
+    const stopFailReply = deferred();
+    pulls.push(idlePull.promise);
+    replies.set("begin_scan_stop", [stopFailReply.promise]);
+    const stopFail = await send(scanStart);
+    await vi.waitFor(() => expect(stopFail.frames).toEqual([{ type: "scanStarted", session: "5" }]));
+    stopFail.channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toBeDefined());
+    stopFailReply.reject({ domain: "operation", code: "bleng.timeout", message: "stop busy" });
+    await vi.waitFor(() => expect(stopFail.frames.some((f) => f.type === "error")).toBe(true));
+    idlePull.resolve({ kind: "ended", session: "5", reason: "requested", error: null });
+    await vi.waitFor(() => expect(stopFail.frames.some((f) => f.type === "scanDone")).toBe(true));
+    expect(stopFail.frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
+    stopFail.channel.close();
+  });
+
+  it("stops a late-started scan exactly once when scanStop races wait_scan_started resolution", async () => {
+    const startGate = deferred();
+    replies.set("wait_scan_started", [startGate.promise]);
+    replies.set("cancel_operation", [{ outcome: "alreadyTerminal" }]);
+    replies.set("begin_scan_stop", [{ operation: 6 }]);
+    replies.set("wait_operation", [undefined]);
+    const { channel, frames } = await send(scanStart);
+    await vi.waitFor(() => expect(argsOf("wait_scan_started")).toBeDefined());
+    channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 4 }));
+    startGate.resolve({ session: "5" });
+    await vi.waitFor(() => expect(frames).toEqual([{ type: "scanDone", session: "5" }]));
+    await settle();
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_scan_stop")).toHaveLength(1);
+    expect(frames).toEqual([{ type: "scanDone", session: "5" }]);
+    channel.close();
+  });
+
+  it("stops a non-cancellable scan when scanStop arrives before begin_scan resolves and rejects overlapping scanStart", async () => {
+    const beginGate = deferred();
+    replies.set("begin_scan", [beginGate.promise]);
+    replies.set("cancel_operation", [{ outcome: "alreadyTerminal" }]);
+    replies.set("wait_scan_started", [{ session: "5" }]);
+    replies.set("begin_scan_stop", [{ operation: 6 }]);
+    replies.set("wait_operation", [undefined]);
+    const { channel, frames } = await send(scanStart);
+    channel.send({ type: "scanStop" });
+    beginGate.resolve({ operation: 4 });
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 4 }));
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "5" }));
+    await vi.waitFor(() => expect(frames).toEqual([{ type: "scanDone", session: "5" }]));
+    await settle();
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_scan_stop")).toHaveLength(1);
+    channel.close();
+
+    // Overlapping scanStart rejects without detaching the running scan or stranding UI.
+    invoke.mockClear();
+    const idlePull = deferred();
+    pulls.push(idlePull.promise);
+    const live = await send(scanStart);
+    await vi.waitFor(() => expect(live.frames).toEqual([{ type: "scanStarted", session: "5" }]));
+    live.channel.send(scanStart);
+    await vi.waitFor(() => expect(live.frames[1]).toMatchObject({ type: "error", code: "scan_active" }));
+    idlePull.resolve({ kind: "ended", session: "5", reason: "requested", error: null });
+    await vi.waitFor(() => expect(live.frames[2]).toEqual({ type: "scanDone", session: "5" }));
+    live.channel.close();
+
+    // Reducer ignores a stale scanDone for an older session while a newer scan is active.
+    const active = apply(initialState(), { type: "scanStarted", session: "6" });
+    const afterStale = apply(active, { type: "scanDone", session: "5" });
+    expect(afterStale).toBe(active);
+    expect(afterStale).toMatchObject({ scanning: true, scanSession: "6" });
+  });
+
+  it("unwedges scan state if pump overflows during a failing scanStop and cancels start on close", async () => {
+    const pull = deferred();
+    const stopReply = deferred();
+    pulls.push(pull.promise);
+    replies.set("begin_scan_stop", [stopReply.promise, { operation: 7 }]);
+    replies.set("wait_operation", [undefined]);
+    const { channel, frames } = await send(scanStart);
+    await vi.waitFor(() => expect(frames).toEqual([{ type: "scanStarted", session: "5" }]));
+
+    channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toBeDefined());
+    pull.reject({ domain: "delivery", code: "delivery.advertisement_overflow", message: "overflow" });
+    await vi.waitFor(() => expect(frames.some((f) => f.type === "error" && f.code === "delivery.advertisement_overflow")).toBe(true));
+    stopReply.reject({ domain: "operation", code: "no_scan", message: "already stopped" });
+    await vi.waitFor(() => expect(frames.some((f) => f.type === "scanDone")).toBe(true));
+    expect(frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
+    channel.close();
+
+    // Closing while wait_scan_started is pending calls cancel_operation.
+    invoke.mockClear();
+    const startGate = deferred();
+    replies.set("wait_scan_started", [startGate.promise]);
+    replies.set("cancel_operation", [{ outcome: "requested" }]);
+    const second = await send(scanStart);
+    await vi.waitFor(() => expect(argsOf("wait_scan_started")).toBeDefined());
+    second.channel.close();
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 4 }));
+    startGate.reject({ domain: "operation", code: "bleng.cancelled", message: "cancelled" });
+    await settle();
+    expect(second.frames).toEqual([]);
+  });
+
   it("pumps the scan lane and stops pumping at its terminal", async () => {
     pulls.push(
       { kind: "advertisement", peripheral: "1", rssi: -50, name: "FakePeripheral", services: ["fff0"] },
@@ -843,6 +1000,530 @@ describe("the typed Tauri surface", () => {
     expect(frames).toHaveLength(1);
     expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|subscription_next")).toHaveLength(1);
     channel.close();
+  });
+
+  it("retires timed-out connect and subscribe operations by cancelling, draining, and releasing late resources", async () => {
+    const timeout = { domain: "delivery", code: "bleng.timeout", message: "timed out" };
+
+    // 1. Timed-out connect that completed natively before cancellation must be drained and disconnected.
+    const connectWait1 = deferred();
+    const connectWait2 = deferred();
+    replies.set("begin_connect", [{ operation: 31 }]);
+    replies.set("wait_connect", [connectWait1.promise, connectWait2.promise]);
+    replies.set("cancel_operation", [{ outcome: "alreadyTerminal" }]);
+    replies.set("begin_disconnect", [{ operation: 32 }]);
+    replies.set("wait_operation", [undefined]);
+    const c1 = await send({ type: "connect", peripheral: "1", requestId: "t1", autoConnect: false, timeoutMs: 500 });
+    await vi.waitFor(() => expect(argsOf("wait_connect")).toEqual({ operation: 31, timeoutMs: 500 }));
+    connectWait1.reject(timeout);
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 31 }));
+    connectWait2.resolve({ connection: "99" });
+    await vi.waitFor(() => expect(argsOf("begin_disconnect")).toEqual({ connection: "99" }));
+    expect(c1.frames).toEqual([expect.objectContaining({ type: "error", code: "bleng.timeout", requestId: "t1" })]);
+    c1.channel.close();
+
+    // 2. Timed-out subscribe that enabled natively before cancellation must be drained, disabled, and detached.
+    invoke.mockClear();
+    const subWait1 = deferred();
+    const subWait2 = deferred();
+    replies.set("begin_subscription", [{ operation: 41 }]);
+    replies.set("wait_subscription_enabled", [subWait1.promise, subWait2.promise]);
+    replies.set("cancel_operation", [{ outcome: "alreadyTerminal" }]);
+    replies.set("begin_disable_subscription", [{ operation: 42 }]);
+    replies.set("wait_operation", [undefined]);
+    const c2 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(argsOf("wait_subscription_enabled")).toEqual({ operation: 41, timeoutMs: undefined }));
+    subWait1.reject(timeout);
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 41 }));
+    subWait2.resolve({ subscription: "77", actualMode: "notification" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "77" }));
+    await vi.waitFor(() => expect(argsOf("detach_subscription")).toEqual({ subscription: "77" }));
+    expect(c2.frames).toEqual([expect.objectContaining({ type: "error", code: "bleng.timeout" })]);
+    c2.channel.close();
+
+    // 3. Non-timeout subscribe failure must not invoke detach_subscription on an unconfirmed lane.
+    invoke.mockClear();
+    const subFail = deferred();
+    replies.set("begin_subscription", [{ operation: 51 }]);
+    replies.set("wait_subscription_enabled", [subFail.promise]);
+    const c3 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(argsOf("wait_subscription_enabled")).toBeDefined());
+    subFail.reject({ domain: "operation", code: "att.insufficient_auth", message: "refused" });
+    await vi.waitFor(() => expect(c3.frames).toEqual([expect.objectContaining({ type: "error", code: "att.insufficient_auth" })]));
+    await settle();
+    expect(argsOf("cancel_operation")).toBeUndefined();
+    expect(argsOf("detach_subscription")).toBeUndefined();
+    c3.channel.close();
+  });
+
+  it("drains repeated timeout waits on scanStart/connect/subscribe and suppresses unsubscribe pull race", async () => {
+    const timeout = { domain: "delivery", code: "bleng.timeout", message: "timed out" };
+
+    // 1. waitUntilStarted timeout drains across repeated timeouts and stops late-started scan.
+    const start1 = deferred();
+    const start2 = deferred();
+    const start3 = deferred();
+    replies.set("begin_scan", [{ operation: 61 }]);
+    replies.set("wait_scan_started", [start1.promise, start2.promise, start3.promise]);
+    replies.set("cancel_operation", [{ outcome: "notCancellable" }]);
+    replies.set("begin_scan_stop", [{ operation: 62 }]);
+    replies.set("wait_operation", [undefined]);
+    const s1 = await send(scanStart);
+    await vi.waitFor(() => expect(argsOf("wait_scan_started")).toBeDefined());
+    start1.reject(timeout);
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 61 }));
+    // Second wait also times out; drainTerminal must retry rather than abandoning the scan.
+    start2.reject(timeout);
+    await settle();
+    start3.resolve({ session: "88" });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "88" }));
+    await vi.waitFor(() => expect(argsOf("detach_scan")).toEqual({ session: "88" }));
+    expect(s1.frames).toEqual([expect.objectContaining({ type: "error", code: "bleng.timeout" })]);
+    s1.channel.close();
+
+    // 2. Normal unsubscribe suppresses delivery.detached arriving on the notification pump before wait_operation replies.
+    invoke.mockClear();
+    const pull = deferred();
+    const disableWait = deferred();
+    pulls.push(pull.promise);
+    replies.set("begin_subscription", [{ operation: 71 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "71", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 72 }]);
+    replies.set("wait_operation", [disableWait.promise]);
+    const u1 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u1.frames[0]).toMatchObject({ type: "subscribed", subscription: "71" }));
+    u1.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "71" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "71" }));
+    // Host detaches notification lane before wait_operation resolves: pump must NOT emit an error frame.
+    pull.reject({ domain: "delivery", code: "delivery.detached", message: "detached" });
+    await settle();
+    disableWait.resolve(undefined);
+    await vi.waitFor(() => expect(u1.frames).toHaveLength(2));
+    expect(u1.frames).toEqual([
+      expect.objectContaining({ type: "subscribed", subscription: "71" }),
+      { type: "unsubscribed", subscription: "71" },
+    ]);
+    u1.channel.close();
+
+    // 3. Timed-out unsubscribe drains disable and emits unsubscribed once native disable settles.
+    invoke.mockClear();
+    const pull2 = deferred();
+    const disable1 = deferred();
+    const disable2 = deferred();
+    pulls.push(pull2.promise);
+    replies.set("begin_subscription", [{ operation: 81 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "81", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 82 }]);
+    replies.set("wait_operation", [disable1.promise, disable2.promise]);
+    replies.set("cancel_operation", [{ outcome: "notCancellable" }]);
+    const u2 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u2.frames[0]).toMatchObject({ type: "subscribed", subscription: "81" }));
+    u2.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "81" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "81" }));
+    disable1.reject(timeout);
+    await vi.waitFor(() => expect(u2.frames[1]).toMatchObject({ type: "error", code: "bleng.timeout" }));
+    pull2.reject({ domain: "delivery", code: "delivery.detached", message: "detached" });
+    disable2.resolve(undefined);
+    await vi.waitFor(() => expect(u2.frames[2]).toEqual({ type: "unsubscribed", subscription: "81" }));
+    u2.channel.close();
+
+    // 4. scanStart timeout racing scanStop keeps scan === entry so scanDone emits once stop finishes.
+    invoke.mockClear();
+    const sStart1 = deferred();
+    const sStart2 = deferred();
+    replies.set("begin_scan", [{ operation: 91 }]);
+    replies.set("wait_scan_started", [sStart1.promise, sStart2.promise]);
+    replies.set("cancel_operation", [{ outcome: "notCancellable" }]);
+    replies.set("begin_scan_stop", [{ operation: 92 }]);
+    replies.set("wait_operation", [undefined]);
+    const s2 = await send(scanStart);
+    await vi.waitFor(() => expect(argsOf("wait_scan_started")).toBeDefined());
+    s2.channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("cancel_operation")).toEqual({ operation: 91 }));
+    sStart1.reject(timeout);
+    await settle();
+    sStart2.resolve({ session: "99" });
+    await vi.waitFor(() => expect(s2.frames).toEqual([{ type: "scanDone", session: "99" }]));
+    s2.channel.close();
+
+    // 5. Repeated unsubscribe during background drain coalesces instead of re-throwing stale timeout.
+    invoke.mockClear();
+    const pull3 = deferred();
+    const d3a = deferred();
+    const d3b = deferred();
+    pulls.push(pull3.promise);
+    replies.set("begin_subscription", [{ operation: 101 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "101", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 102 }]);
+    replies.set("wait_operation", [d3a.promise, d3b.promise]);
+    replies.set("cancel_operation", [{ outcome: "notCancellable" }]);
+    const u3 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u3.frames[0]).toMatchObject({ type: "subscribed", subscription: "101" }));
+    u3.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "101" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "101" }));
+    d3a.reject(timeout);
+    await vi.waitFor(() => expect(u3.frames).toHaveLength(2));
+    // Retry while drain is still active must NOT emit a duplicate timeout error frame.
+    u3.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "101" });
+    await settle();
+    expect(u3.frames).toHaveLength(2);
+    pull3.reject({ domain: "delivery", code: "delivery.detached", message: "detached" });
+    d3b.resolve(undefined);
+    await vi.waitFor(() => expect(u3.frames[2]).toEqual({ type: "unsubscribed", subscription: "101" }));
+    u3.channel.close();
+
+    // 6. delivery.value_overflow on pump + transient disable failure keeps subscription retryable,
+    //    while no_subscription / subscription_not_active retires an already-ended overflowed sub.
+    invoke.mockClear();
+    const pull4 = deferred();
+    const d4 = deferred();
+    const d4b = deferred();
+    pulls.push(pull4.promise);
+    replies.set("begin_subscription", [{ operation: 111 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "111", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 112 }, { operation: 113 }]);
+    replies.set("wait_operation", [d4.promise, d4b.promise]);
+    const u4 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u4.frames[0]).toMatchObject({ type: "subscribed", subscription: "111" }));
+    pull4.reject({ domain: "delivery", code: "delivery.value_overflow", message: "overflow" });
+    await vi.waitFor(() => expect(u4.frames[1]).toMatchObject({ type: "error", code: "delivery.value_overflow" }));
+    u4.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "111" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "111" }));
+    d4.reject({ domain: "operation", code: "att.busy", message: "try again" });
+    await vi.waitFor(() => expect(u4.frames[2]).toMatchObject({ type: "error", code: "att.busy" }));
+    expect(u4.frames.some((f) => f.type === "unsubscribed")).toBe(false);
+    // Subscription already ended natively -> subscription_not_active must clear it and emit unsubscribed.
+    u4.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "111" });
+    await settle();
+    d4b.reject({ domain: "operation", code: "bleng.not_ready.subscription_not_active", message: "ended" });
+    await vi.waitFor(() => expect(u4.frames.some((f) => f.type === "unsubscribed" && f.subscription === "111")).toBe(true));
+    u4.channel.close();
+
+    // 7. Coalesced unsubscribe during non-retiring timeout drain proceeds to submit a fresh disable.
+    invoke.mockClear();
+    const pull6 = deferred();
+    const d6a = deferred();
+    const d6b = deferred();
+    const d6c = deferred();
+    pulls.push(pull6.promise);
+    replies.set("begin_subscription", [{ operation: 131 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "131", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 132 }, { operation: 133 }]);
+    replies.set("wait_operation", [d6a.promise, d6b.promise, d6c.promise]);
+    replies.set("cancel_operation", [{ outcome: "requested" }]);
+    const u6 = await send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u6.frames[0]).toMatchObject({ type: "subscribed", subscription: "131" }));
+    u6.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "131" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "131" }));
+    d6a.reject(timeout);
+    await vi.waitFor(() => expect(u6.frames[1]).toMatchObject({ type: "error", code: "bleng.timeout" }));
+    // Retry while drainTask is active; drainTask ends with cancelled (not retired) -> retry issues fresh beginDisable.
+    u6.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "131" });
+    await settle();
+    d6b.reject({ domain: "operation", code: "bleng.cancelled", message: "cancelled" });
+    await vi.waitFor(() =>
+      expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_disable_subscription")).toHaveLength(2),
+    );
+    d6c.resolve(undefined);
+    await vi.waitFor(() => expect(u6.frames[2]).toEqual({ type: "unsubscribed", subscription: "131" }));
+    u6.channel.close();
+
+    // 8. Disposed transport in scanStop fallback must NOT stop a replacement transport's active scan.
+    invoke.mockClear();
+    const statusGate = deferred();
+    const { channel: stopChan } = await send({ type: "status" });
+    replies.set("status", [statusGate.promise]);
+    stopChan.send({ type: "scanStop" });
+    await settle();
+    stopChan.close();
+    statusGate.resolve({ ...startView, scan: { state: "active", session: "6" } });
+    await settle();
+    expect(argsOf("begin_scan_stop")).toBeUndefined();
+
+    // 9. GATT invalidation clearing subscriptions before disable settles suppresses stale unsubscribed frame.
+    invoke.mockClear();
+    const inv5 = deferred();
+    const pull5 = deferred();
+    const d5 = deferred();
+    pulls.push(pull5.promise);
+    replies.set("gatt_invalidated", [inv5.promise]);
+    replies.set("begin_subscription", [{ operation: 121 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "121", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 122 }]);
+    replies.set("wait_operation", [{ session: "3", services: [] }, d5.promise]);
+    const u5 = await send({ type: "discoverGatt", connection: "1" });
+    await vi.waitFor(() => expect(u5.frames[0]).toMatchObject({ type: "gatt", session: "3" }));
+    u5.channel.send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u5.frames[1]).toMatchObject({ type: "subscribed", subscription: "121" }));
+    u5.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "121" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "121" }));
+    inv5.resolve(undefined);
+    await vi.waitFor(() => expect(u5.frames[2]).toEqual({ type: "gattInvalidated", connection: "1", session: "3" }));
+    d5.resolve(undefined);
+    await settle();
+    expect(u5.frames).toHaveLength(3);
+    u5.channel.close();
+  });
+
+  it("coalesces unsubscribe drains, serializes fallback scanStop/scanWatch, and stops non-detached scans cleanly", async () => {
+    const timeout = { domain: "operation", code: "bleng.timeout", message: "timed out" };
+
+    // 1. Coalesced unsubscribe arriving before first disable times out awaits drainTask without
+    //    emitting a duplicate bleng.timeout error frame.
+    invoke.mockClear();
+    const pull7 = deferred();
+    const d7a = deferred();
+    const d7b = deferred();
+    pulls.push(pull7.promise);
+    replies.set("begin_subscription", [{ operation: 141 }]);
+    replies.set("wait_subscription_enabled", [{ subscription: "141", actualMode: "notification" }]);
+    replies.set("begin_disable_subscription", [{ operation: 142 }]);
+    replies.set("wait_operation", [{ session: "3", services: [] }, d7a.promise, d7b.promise]);
+    replies.set("cancel_operation", [{ outcome: "requested" }]);
+    const u7 = await send({ type: "discoverGatt", connection: "1" });
+    await vi.waitFor(() => expect(u7.frames[0]).toMatchObject({ type: "gatt", session: "3" }));
+    u7.channel.send({ type: "subscribe", connection: "1", session: "3", characteristic: "2", mode: "platformDefault" });
+    await vi.waitFor(() => expect(u7.frames[1]).toMatchObject({ type: "subscribed", subscription: "141" }));
+    u7.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "141" });
+    u7.channel.send({ type: "unsubscribe", connection: "1", session: "3", subscription: "141" });
+    await vi.waitFor(() => expect(argsOf("begin_disable_subscription")).toEqual({ subscription: "141" }));
+    d7a.reject(timeout);
+    await vi.waitFor(() => expect(u7.frames[2]).toMatchObject({ type: "error", code: "bleng.timeout" }));
+    d7b.resolve(undefined);
+    await vi.waitFor(() => expect(u7.frames[3]).toEqual({ type: "unsubscribed", subscription: "141" }));
+    expect(u7.frames.filter((f) => f.type === "error")).toHaveLength(1);
+    u7.channel.close();
+
+    // 2. Reloaded window fallback scanStop handles idle status, no_scan retirement, and
+    //    non-detached ended host lanes (post-stop status/hello/scanWatch/scanStop never resurrect).
+    invoke.mockClear();
+    const nonDetachedEnded = { ...startView, scan: { state: "active", session: "10" } };
+    replies.set("initialize", [nonDetachedEnded, nonDetachedEnded]);
+    const r1 = await send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
+    await vi.waitFor(() => expect(r1.frames[0]).toMatchObject({ type: "hello", scan: { state: "active", session: "10" } }));
+    replies.set("status", [nonDetachedEnded, nonDetachedEnded, nonDetachedEnded, nonDetachedEnded]);
+    replies.set("begin_scan_stop", [{ operation: 151 }]);
+    replies.set("wait_operation", [undefined]);
+    r1.channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(r1.frames[1]).toEqual({ type: "scanDone", session: "10" }));
+    r1.channel.send({ type: "status" });
+    await vi.waitFor(() => expect(r1.frames[2]).toMatchObject({ type: "hello", scan: { state: "idle" } }));
+    r1.channel.send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
+    await vi.waitFor(() => expect(r1.frames[3]).toMatchObject({ type: "hello", scan: { state: "idle" } }));
+    r1.channel.send({ type: "scanWatch" });
+    await vi.waitFor(() => expect(r1.frames[4]).toMatchObject({ type: "error", code: "no_scan" }));
+    r1.channel.send({ type: "scanStop" });
+    await settle();
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_scan_stop")).toHaveLength(1);
+    expect(r1.frames.filter((f) => f.type === "scanDone")).toHaveLength(1);
+    expect(r1.frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
+    r1.channel.close();
+
+    // 3. Fallback scanStop timeout drain coalesces retries and re-submits if drain cancels.
+    invoke.mockClear();
+    const drainW1 = deferred();
+    const drainW2 = deferred();
+    const drainW3 = deferred();
+    replies.set("initialize", [{ ...startView, scan: { state: "active", session: "26" } }]);
+    const d1 = await send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
+    await vi.waitFor(() => expect(d1.frames[0]).toMatchObject({ type: "hello", scan: { state: "active", session: "26" } }));
+    replies.set("status", [
+      { ...startView, scan: { state: "active", session: "26" } },
+      { ...startView, scan: { state: "active", session: "26" } },
+    ]);
+    replies.set("begin_scan_stop", [{ operation: 201 }, { operation: 202 }]);
+    replies.set("wait_operation", [drainW1.promise, drainW2.promise, drainW3.promise]);
+    replies.set("cancel_operation", [{ outcome: "requested" }]);
+    d1.channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "26" }));
+    drainW1.reject(timeout);
+    await vi.waitFor(() => expect(d1.frames[1]).toMatchObject({ type: "error", code: "bleng.timeout" }));
+    d1.channel.send({ type: "scanStop" });
+    await settle();
+    drainW2.reject({ domain: "operation", code: "bleng.cancelled", message: "cancelled" });
+    await vi.waitFor(() =>
+      expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_scan_stop")).toHaveLength(2),
+    );
+    drainW3.resolve(undefined);
+    await vi.waitFor(() => expect(d1.frames[2]).toEqual({ type: "scanDone", session: "26" }));
+    d1.channel.close();
+
+    // 4. Fallback scanStop raced by failing unconfirmed scanStart still stops pre-existing "29",
+    //    while accepted unconfirmed scanStart ("32") clears stale "30" without cancelling "32".
+    invoke.mockClear();
+    const s1Status = deferred();
+    const s1Begin = deferred();
+    const t1 = transport();
+    await vi.waitFor(() => expect(t1.opened).toHaveBeenCalledTimes(1));
+    replies.set("status", [s1Status.promise]);
+    replies.set("begin_scan", [s1Begin.promise]);
+    replies.set("begin_scan_stop", [{ operation: 231 }]);
+    replies.set("wait_operation", [undefined]);
+    t1.channel.send({ type: "scanStop" });
+    await settle();
+    t1.channel.send(scanStart);
+    await settle();
+    s1Status.resolve({ ...startView, scan: { state: "active", session: "29" } });
+    s1Begin.reject({ domain: "lifecycle", code: "scan_active", message: "active" });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "29" }));
+    await vi.waitFor(() => expect(t1.frames).toContainEqual({ type: "scanDone", session: "29" }));
+    t1.channel.close();
+
+    invoke.mockClear();
+    const s2Status = deferred();
+    const s2Begin = deferred();
+    const s2WaitStart = deferred();
+    const s2Pull = deferred();
+    pulls.push(s2Pull.promise);
+    replies.set("initialize", [{ ...startView, scan: { state: "active", session: "30" } }]);
+    const t2 = await send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
+    await vi.waitFor(() => expect(t2.frames[0]).toMatchObject({ type: "hello", scan: { state: "active", session: "30" } }));
+    replies.set("status", [s2Status.promise]);
+    replies.set("begin_scan", [s2Begin.promise]);
+    replies.set("wait_scan_started", [s2WaitStart.promise]);
+    t2.channel.send({ type: "scanStop" });
+    await settle();
+    t2.channel.send(scanStart);
+    await settle();
+    s2Status.resolve({ ...startView, scan: { state: "active", session: "32" } });
+    s2Begin.resolve({ operation: 233 });
+    await vi.waitFor(() => expect(t2.frames[1]).toEqual({ type: "scanDone", session: "30" }));
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|begin_scan_stop")).toHaveLength(0);
+    s2WaitStart.resolve({ session: "32" });
+    await vi.waitFor(() => expect(t2.frames[2]).toEqual({ type: "scanStarted", session: "32" }));
+    expect(t2.frames.reduce(apply, initialState())).toMatchObject({ scanning: true, scanSession: "32" });
+    t2.channel.close();
+
+    // 5. scanStop arriving while begin_scan rejects (scan_active) falls back to stopping "40",
+    //    and pump delivery.detached during scanStop's lane.detach() emits zero error frames.
+    invoke.mockClear();
+    const r5Begin = deferred();
+    replies.set("initialize", [{ ...startView, scan: { state: "active", session: "40" } }]);
+    const c5 = await send({ type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: null });
+    await vi.waitFor(() => expect(c5.frames[0]).toMatchObject({ type: "hello", scan: { state: "active", session: "40" } }));
+    replies.set("begin_scan", [r5Begin.promise]);
+    replies.set("status", [{ ...startView, scan: { state: "active", session: "40" } }]);
+    replies.set("begin_scan_stop", [{ operation: 251 }]);
+    replies.set("wait_operation", [undefined]);
+    c5.channel.send(scanStart);
+    c5.channel.send({ type: "scanStop" });
+    await settle();
+    r5Begin.reject({ domain: "lifecycle", code: "scan_active", message: "active" });
+    await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "40" }));
+    await vi.waitFor(() => expect(c5.frames[1]).toEqual({ type: "scanDone", session: "40" }));
+    expect(c5.frames.some((f) => f.type === "error")).toBe(false);
+    c5.channel.close();
+
+    invoke.mockClear();
+    const pullDetached = deferred();
+    const detachGate = deferred();
+    pulls.push(pullDetached.promise);
+    replies.set("wait_scan_started", [{ session: "25" }]);
+    replies.set("begin_scan_stop", [{ operation: 191 }]);
+    replies.set("wait_operation", [undefined]);
+    replies.set("detach_scan", [detachGate.promise]);
+    const c6 = await send(scanStart);
+    await vi.waitFor(() => expect(c6.frames[0]).toEqual({ type: "scanStarted", session: "25" }));
+    c6.channel.send({ type: "scanStop" });
+    await vi.waitFor(() => expect(argsOf("detach_scan")).toEqual({ session: "25" }));
+    pullDetached.reject({ domain: "delivery", code: "delivery.detached", message: "detached" });
+    await settle();
+    detachGate.resolve(undefined);
+    await vi.waitFor(() => expect(c6.frames[1]).toEqual({ type: "scanDone", session: "25" }));
+    expect(c6.frames.some((f) => f.type === "error")).toBe(false);
+    c6.channel.close();
+
+    // 6. Serialized scanStop -> scanWatch executes in order, and synchronous re-entrant
+    //    connect/cancel from onFrame("connected") works without duplicate_request_id or stale cancel.
+    invoke.mockClear();
+    const qStop = deferred();
+    const qWatch = deferred();
+    const q = transport();
+    await vi.waitFor(() => expect(q.opened).toHaveBeenCalledTimes(1));
+    replies.set("status", [qStop.promise, qWatch.promise]);
+    q.channel.send({ type: "scanStop" });
+    q.channel.send({ type: "scanWatch" });
+    await settle();
+    qStop.resolve(startView);
+    qWatch.resolve({ ...startView, scan: { state: "active", session: "50" } });
+    await vi.waitFor(() => expect(q.frames[0]).toEqual({ type: "watching", session: "50" }));
+    expect(q.frames.reduce(apply, initialState())).toMatchObject({ scanning: true, scanSession: "50" });
+    q.channel.close();
+
+    invoke.mockClear();
+    const secondWait = deferred();
+    replies.set("begin_connect", [{ operation: 241 }, { operation: 242 }]);
+    replies.set("wait_connect", [{ connection: "1" }, secondWait.promise]);
+    replies.set("cancel_operation", [{ outcome: "requested" }]);
+    const frames4a: ServerFrame[] = [];
+    const opened4a = vi.fn();
+    let resent = false;
+    let reentrantAccepted: boolean | null = null;
+    const ch4a = defaultTransport("unused-in-tauri", {
+      onOpen: opened4a,
+      onFrame: (frame) => {
+        frames4a.push(frame);
+        if (frame.type === "connected" && frame.requestId === "req-reuse" && !resent) {
+          resent = true;
+          reentrantAccepted = ch4a.send({
+            type: "connect",
+            requestId: "req-reuse",
+            peripheral: "2",
+            autoConnect: false,
+          });
+        }
+      },
+      onClose: vi.fn(),
+    });
+    await vi.waitFor(() => expect(opened4a).toHaveBeenCalledTimes(1));
+    ch4a.send({ type: "connect", requestId: "req-reuse", peripheral: "1", autoConnect: false });
+    await vi.waitFor(() => expect(frames4a[0]).toEqual({ type: "connected", connection: "1", requestId: "req-reuse" }));
+    expect(reentrantAccepted).toBe(true);
+    expect(frames4a.some((f) => f.type === "error")).toBe(false);
+    ch4a.send({ type: "cancel", requestId: "req-reuse", operation: "connect" });
+    await vi.waitFor(() =>
+      expect(frames4a[1]).toEqual({
+        type: "cancelResult",
+        requestId: "req-reuse",
+        operation: "connect",
+        outcome: "requested",
+      }),
+    );
+    expect(argsOf("cancel_operation")).toEqual({ operation: 242 });
+    secondWait.reject({ domain: "operation", code: "bleng.cancelled", message: "cancelled" });
+    await vi.waitFor(() => expect(frames4a[2]).toMatchObject({ type: "error", code: "bleng.cancelled", requestId: "req-reuse" }));
+    ch4a.close();
+
+    invoke.mockClear();
+    replies.set("begin_connect", [{ operation: 243 }]);
+    replies.set("wait_connect", [{ connection: "1" }]);
+    const frames4b: ServerFrame[] = [];
+    const opened4b = vi.fn();
+    let cancelledOnFrame = false;
+    const ch4b = defaultTransport("unused-in-tauri", {
+      onOpen: opened4b,
+      onFrame: (frame) => {
+        frames4b.push(frame);
+        if (frame.type === "connected" && frame.requestId === "req-cancel" && !cancelledOnFrame) {
+          cancelledOnFrame = true;
+          ch4b.send({ type: "cancel", requestId: "req-cancel", operation: "connect" });
+        }
+      },
+      onClose: vi.fn(),
+    });
+    await vi.waitFor(() => expect(opened4b).toHaveBeenCalledTimes(1));
+    ch4b.send({ type: "connect", requestId: "req-cancel", peripheral: "1", autoConnect: false });
+    await vi.waitFor(() => expect(frames4b[0]).toEqual({ type: "connected", connection: "1", requestId: "req-cancel" }));
+    await vi.waitFor(() =>
+      expect(frames4b[1]).toEqual({
+        type: "cancelResult",
+        requestId: "req-cancel",
+        operation: null,
+        outcome: "notInFlight",
+      }),
+    );
+    expect(invoke.mock.calls.filter(([name]) => name === "plugin:bleng|cancel_operation")).toHaveLength(0);
+    ch4b.close();
   });
 
   it.each(["passive", "requested"])("retires in-flight operations and snapshots at a %s end", async (how) => {

@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,8 @@ pub enum FixtureError {
     Timeout(Duration),
     #[error("fixture process exited with non-zero status: {0}")]
     NonZeroExit(i32),
+    #[error("fixture protocol violation: {0}")]
+    Protocol(String),
 }
 
 pub type Result<T> = std::result::Result<T, FixtureError>;
@@ -676,9 +678,56 @@ impl NrfixOwner {
         self.wait_for_timeout(self.event_timeout, predicate)
     }
 
+    /// Move any already-received wire events into `pending_events` before sending a new command so
+    /// stale unread `Ack` events from earlier fire-and-forget `send()` calls can never be mistaken
+    /// for the reply to the command about to be sent.
+    fn drain_unread_into_pending(&mut self) -> Result<()> {
+        loop {
+            match self.lines_rx.try_recv() {
+                Ok(Ok(line)) => {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        let evt: FixtureEvent = serde_json::from_str(trimmed)?;
+                        self.pending_events.push_back(evt);
+                    }
+                }
+                Ok(Err(err)) => return Err(FixtureError::Io(err)),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+    }
+
+    fn wait_fresh_timeout(
+        &mut self,
+        timeout: Duration,
+        mut predicate: impl FnMut(&FixtureEvent) -> bool,
+    ) -> Result<FixtureEvent> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(FixtureError::Timeout(timeout));
+            }
+            let evt = self.read_wire_event_timeout(remaining)?;
+            if predicate(&evt) {
+                return Ok(evt);
+            }
+            if matches!(evt, FixtureEvent::Finished) {
+                return Err(FixtureError::Protocol(
+                    "fixture finished before expected reply arrived".to_owned(),
+                ));
+            }
+            self.pending_events.push_back(evt);
+        }
+    }
+
     pub fn send_and_ack(&mut self, cmd: &FixtureCommand, expected_op: &str) -> Result<()> {
+        self.drain_unread_into_pending()?;
         self.send(cmd)?;
-        self.wait_for(|e| matches!(e, FixtureEvent::Ack { op } if op == expected_op))?;
+        self.wait_fresh_timeout(
+            self.event_timeout,
+            |e| matches!(e, FixtureEvent::Ack { op } if op == expected_op),
+        )?;
         Ok(())
     }
 
@@ -754,7 +803,11 @@ impl NrfixOwner {
         self.send(&FixtureCommand::Finish {})?;
         let _ = self.stdin.take();
         let deadline = Instant::now() + self.event_timeout;
-        let mut last = String::new();
+        let mut saw_finished = self
+            .pending_events
+            .iter()
+            .any(|evt| matches!(evt, FixtureEvent::Finished));
+        let mut summary: Option<serde_json::Value> = None;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -763,8 +816,25 @@ impl NrfixOwner {
             match self.read_line_timeout(remaining)? {
                 Some(line) => {
                     let trimmed = line.trim();
-                    if !trimmed.is_empty() {
-                        last = trimmed.to_owned();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if !saw_finished {
+                        let event: FixtureEvent = serde_json::from_str(trimmed)?;
+                        if matches!(event, FixtureEvent::Finished) {
+                            saw_finished = true;
+                        }
+                    } else {
+                        let doc: serde_json::Value = serde_json::from_str(trimmed)?;
+                        if doc.get("event").is_some() {
+                            let _: FixtureEvent = serde_json::from_value(doc)?;
+                        } else if summary.is_some() {
+                            return Err(FixtureError::Protocol(
+                                "duplicate closing WireInspection summary".to_owned(),
+                            ));
+                        } else {
+                            summary = Some(doc);
+                        }
                     }
                 }
                 None => break,
@@ -777,8 +847,52 @@ impl NrfixOwner {
         if !status.success() {
             return Err(FixtureError::NonZeroExit(status.code().unwrap_or(-1)));
         }
-        Ok(serde_json::from_str(&last)?)
+        if !saw_finished {
+            return Err(FixtureError::Protocol(
+                "nrfix gatt exited without emitting finished event".to_owned(),
+            ));
+        }
+        let summary = summary.ok_or_else(|| {
+            FixtureError::Protocol(
+                "nrfix gatt exited without closing WireInspection summary".to_owned(),
+            )
+        })?;
+        verify_clean_close(&summary)?;
+        Ok(summary)
     }
+}
+
+/// Fail-closed check matching Layer 2 `require_clean_close`: the closing WireInspection must show
+/// an idle board (`mode == 0`, zero active connections/faults/bursts, zero resyncs).
+pub fn verify_clean_close(summary: &serde_json::Value) -> Result<()> {
+    let obj = summary.as_object().ok_or_else(|| {
+        FixtureError::Protocol("closing WireInspection must be a JSON object".to_owned())
+    })?;
+    if obj.contains_key("event") {
+        return Err(FixtureError::Protocol(
+            "closing WireInspection must not be an event frame".to_owned(),
+        ));
+    }
+    for (field, default_zero) in [
+        ("mode", false),
+        ("active_connections", false),
+        ("active_fault_rules", false),
+        ("active_burst_id", true),
+        ("resyncs", false),
+    ] {
+        let value = match obj.get(field) {
+            Some(v) => v.as_u64(),
+            None if default_zero => Some(0),
+            None => None,
+        };
+        if value != Some(0) {
+            return Err(FixtureError::Protocol(format!(
+                "closing WireInspection not clean idle: {field}={:?}",
+                obj.get(field)
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl Drop for NrfixOwner {
@@ -787,7 +901,7 @@ impl Drop for NrfixOwner {
             let _ = stdin.write_all(b"{\"op\":\"finish\"}\n");
             let _ = stdin.flush();
             drop(stdin);
-            let deadline = Instant::now() + Duration::from_secs(3);
+            let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
                 if let Ok(Some(_)) = self.child.try_wait() {
                     if let Some(handle) = self.reader_thread.take() {

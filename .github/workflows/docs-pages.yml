@@ -10,6 +10,7 @@ on:
       - "README.md"
       - "README.zh-CN.md"
       - "tools/pages_site.py"
+      - "tools/pages_site_assets.py"
       - "tools/packaging/release_assets.py"
       - "integrations/react-native-bleng/specs/**"
       - "integrations/react-native-bleng/src/**"

@@ -71,6 +71,57 @@ class PagesSiteTests(unittest.TestCase):
                 self.assertNotIn(
                     forbidden, (out / "styles.css").read_text(encoding="utf-8")
                 )
+            self.assertNotIn("`nrfix`", html_text)
+            self.assertIn("<code>nrfix</code>", html_text)
+            self.assertIn("data-label", (out / "app.js").read_text(encoding="utf-8"))
+
+    def test_build_site_refuses_symlink_or_nested_typedoc_out_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            target = root / "real"
+            target.mkdir()
+            link = root / "link"
+            link.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                pages_site.build_site(link, typedoc_dir=None)
+            with self.assertRaisesRegex(ValueError, "inside out_dir"):
+                pages_site.build_site(target, typedoc_dir=target / "api")
+            with self.assertRaisesRegex(ValueError, "inside typedoc_dir"):
+                pages_site.build_site(target / "nested", typedoc_dir=target)
+            repo_root = target / "repo"
+            repo_root.mkdir()
+            (repo_root / "VERSION").write_text("0.5.2\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "protected directory"):
+                pages_site.build_site(target, typedoc_dir=None, root=repo_root)
+
+            # `<symlink>/<subdir>/..` and symlinked parent must be rejected without wiping target.
+            (target / "sub").mkdir()
+            sentinel = target / "keep.txt"
+            sentinel.write_text("safe", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "traversal"):
+                pages_site.build_site(link / "sub" / "..", typedoc_dir=None)
+            with self.assertRaisesRegex(ValueError, "symlinked parent"):
+                pages_site.build_site(link / "nested", typedoc_dir=None)
+            self.assertTrue(sentinel.is_file())
+
+            # Symlinked typedoc_dir and symlinks inside typedoc_dir must fail before wiping out_dir.
+            existing_out = root / "existing_site"
+            existing_out.mkdir()
+            existing_marker = existing_out / "index.html"
+            existing_marker.write_text("keep", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                pages_site.build_site(existing_out, typedoc_dir=link)
+            typedoc = root / "typedoc_with_link"
+            typedoc.mkdir()
+            (typedoc / "loop").symlink_to(existing_out)
+            with self.assertRaisesRegex(ValueError, "symlink inside typedoc_dir"):
+                pages_site.build_site(existing_out, typedoc_dir=typedoc)
+            self.assertEqual(existing_marker.read_text(encoding="utf-8"), "keep")
+
+            # Path(".") / Path("") must fail closed without touching CWD.
+            for dot_path in (Path("."), Path("")):
+                with self.assertRaisesRegex(ValueError, "current working directory"):
+                    pages_site.build_site(dot_path, typedoc_dir=None)
 
 
 if __name__ == "__main__":

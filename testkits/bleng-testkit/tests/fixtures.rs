@@ -40,7 +40,10 @@ fn unified_event_catalog_crosses_the_production_ingress_unchanged() {
         .collect::<Vec<_>>();
 
     assert_eq!(sink.events(), expected);
-    assert_eq!(statuses, vec![EventIngressStatus::Delivered; 17]);
+    assert_eq!(
+        statuses,
+        vec![EventIngressStatus::Delivered; expected.len()]
+    );
     gate.dispose().unwrap();
 }
 

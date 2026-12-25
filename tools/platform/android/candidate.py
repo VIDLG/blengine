@@ -878,7 +878,15 @@ class AndroidCandidateOwner:
                     "Android process identity changed before driver binding"
                 )
         except Exception as error:
-            self._failure = error
+            # Mirror `verify_bound_installation`: scenario budget expiry alone must not poison
+            # `self._failure`, so `finalize()` can still terminate the owned App under its cleanup
+            # budget and release the phone lease.
+            timed_out = isinstance(error, TimeoutError) or (
+                isinstance(error, android_sdk.AndroidSdkError)
+                and isinstance(error.__cause__, subprocess.TimeoutExpired)
+            )
+            if not (timed_out and time.monotonic() >= self._deadline):
+                self._failure = error
             raise
         path = self._attempt / "bound-identity.json"
         raw = json.dumps(asdict(self._identity), sort_keys=True) + "\n"

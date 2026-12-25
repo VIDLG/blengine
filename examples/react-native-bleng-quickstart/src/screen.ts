@@ -421,18 +421,37 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
       patch({ link: 'connected' })
       // The end is retained, so a caller that starts listening late still learns about it.
       void (async () => {
+        const END_BUDGET_MS = 120_000
+        let earlyTimeouts = 0
         while (connection === linked) {
+          const startedAt = Date.now()
           try {
-            const ended = await linked.awaitEnd(120_000)
+            const ended = await linked.awaitEnd(END_BUDGET_MS)
             if (connection === linked) {
               connection = undefined
+              const activeSub = subscription
+              subscription = undefined
+              activeSub?.detach()
               if (!closed && !disconnecting) {
-                patch({ link: 'ended', error: `link ended: ${ended.reason}` })
+                patch({ link: 'ended', services: [], error: `link ended: ${ended.reason}` })
               }
             }
             return
           } catch (error) {
-            if (!isBlengTimeout(error)) return
+            if (connection !== linked) return
+            if (isBlengTimeout(error)) {
+              if (Date.now() - startedAt < END_BUDGET_MS / 2) {
+                earlyTimeouts += 1
+                if (earlyTimeouts < 3) continue
+              } else {
+                earlyTimeouts = 0
+                continue
+              }
+            }
+            if (!closed && !disconnecting) {
+              patch({ error: describe(error) })
+            }
+            return
           }
         }
       })()
@@ -452,9 +471,11 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     }
   }
 
+  let reading = false
   const discoverAndRead = async (): Promise<void> => {
     const current = connection
-    if (!current || closed || disconnecting) return
+    if (!current || closed || disconnecting || reading) return
+    reading = true
     try {
       const session = await current.beginDiscoverGatt().wait(TIMEOUT)
       if (closed || connection !== current) return
@@ -478,9 +499,12 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
       if (!closed && !disconnecting && connection === current) {
         patch({ error: describe(error) })
       }
+    } finally {
+      reading = false
     }
   }
 
+  let pendingPreviousSubDisable: Promise<void> | undefined
   const subscribe = async (): Promise<void> => {
     const current = connection
     if (!current || closed || disconnecting || subscribing) return
@@ -489,9 +513,12 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     const previousSub = subscription
     subscription = undefined
     let lane: BlengSubscription | undefined
+    let prevDisable: Promise<void> | undefined
     try {
       if (previousSub) {
-        await safeDisableSubscription(previousSub)
+        prevDisable = safeDisableSubscription(previousSub)
+        pendingPreviousSubDisable = prevDisable
+        await prevDisable
       }
       if (closed || connection !== current || subscribeGeneration !== myGen) return
       const session = await current.beginDiscoverGatt().wait(TIMEOUT)
@@ -529,6 +556,9 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
         patch({ error: describe(error) })
       }
     } finally {
+      if (pendingPreviousSubDisable === prevDisable) {
+        pendingPreviousSubDisable = undefined
+      }
       subscribing = false
     }
   }
@@ -539,31 +569,36 @@ export function createScreenController(dispatch: ScreenDispatch): ScreenControll
     disconnecting = true
     subscribeGeneration += 1
     try {
+      if (pendingPreviousSubDisable) {
+        await pendingPreviousSubDisable.catch(() => {})
+      }
       // Disable first: a subscription outlives the link, so it needs its own terminal.
+      let disableError: string | undefined
       const lane = subscription
       if (lane) {
         subscription = undefined
         try {
           await lane.beginDisable().wait(TIMEOUT)
         } catch (error) {
-          if (!closed) patch({ error: describe(error) })
+          disableError = describe(error)
+          if (!closed) patch({ error: disableError })
         } finally {
           lane.detach()
         }
       }
       if (connection !== current) {
         // The peer already dropped while disabling the subscription; `awaitEnd` cleared `connection`.
-        if (!closed) patch({ link: 'none', services: [], values: 0, error: undefined })
+        if (!closed) patch({ link: 'none', services: [], values: 0, error: disableError })
         return
       }
       try {
         await current.beginDisconnect().wait(TIMEOUT)
         if (connection === current) connection = undefined
-        if (!closed) patch({ link: 'none', services: [], values: 0, error: undefined })
+        if (!closed) patch({ link: 'none', services: [], values: 0, error: disableError })
       } catch (error) {
         if (connection !== current) {
           // The link ended concurrently while disconnecting, so it is confirmed gone.
-          if (!closed) patch({ link: 'none', services: [], values: 0, error: undefined })
+          if (!closed) patch({ link: 'none', services: [], values: 0, error: disableError })
         } else {
           // A failed disconnect means "unknown", not "disconnected": keep the state honest.
           if (!closed) patch({ error: describe(error) })

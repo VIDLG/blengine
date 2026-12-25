@@ -922,8 +922,8 @@ fn did_modify_services_retires_session_io_then_publishes_gatt_invalidated_once()
     assert!(link.characteristics.is_empty());
     assert!(link.descriptors.is_empty());
     // The read is still executing at CoreBluetooth: the lane is fenced on it, RSSI waits behind.
-    assert!(link.orphan.is_some());
-    assert!(link.orphan_watchdog.active().is_some());
+    assert!(link.orphans.has_io());
+    assert!(link.orphans.watchdog_active().is_some());
     assert!(link.watchdog.active().is_none());
     assert_eq!(link.io.len(), 1);
     assert!(!link.lane_is_free());
@@ -959,8 +959,8 @@ fn late_value_updates_after_invalidation_are_absorbed_or_dropped_never_delivered
     // Only the old read's native reply restarts the lane.
     handle_characteristic_value(&mut state, conn_id, read_native.as_ref(), None, &mut events);
     let link = state.connection(conn_id).unwrap();
-    assert!(link.orphan.is_none());
-    assert!(link.orphan_watchdog.active().is_none());
+    assert!(!link.orphans.has_io());
+    assert!(link.orphans.watchdog_active().is_none());
     assert!(!events.iter().any(|event| matches!(
         event,
         BleEvent::CharacteristicRead { .. } | BleEvent::NotificationReceived { .. }
@@ -994,10 +994,9 @@ fn orphan_discovery_timeout_and_missing_disconnect_keep_the_identifier_fenced() 
     let token = state
         .connection(id)
         .unwrap()
-        .orphan_watchdog
-        .active()
-        .unwrap()
-        .0;
+        .orphans
+        .watchdog_active()
+        .unwrap();
     events.clear();
     expire_locked(&mut state, id.value, token, &mut events);
     assert!(state.begin_discovery(command).is_err());
@@ -1072,7 +1071,7 @@ fn did_modify_services_during_first_discovery_retires_it_without_an_invalidation
     let link = state.connection(conn_id).unwrap();
     assert!(link.discovery.is_none());
     assert!(link.watchdog.active().is_none());
-    assert!(link.orphan.is_none());
+    assert!(!link.orphans.has_io());
 }
 
 #[test]
@@ -1086,11 +1085,11 @@ fn orphan_io_timeout_retires_the_link_and_aborts_surviving_work() {
     state.arm_watchdog(conn_id, WatchdogKind::Io);
     let mut events = Vec::new();
     handle_services_modified(&mut state, conn_id, &mut events);
-    let (token, ()) = state
+    let token = state
         .connection(conn_id)
         .unwrap()
-        .orphan_watchdog
-        .active()
+        .orphans
+        .watchdog_active()
         .unwrap();
 
     events.clear();
@@ -1098,7 +1097,7 @@ fn orphan_io_timeout_retires_the_link_and_aborts_surviving_work() {
 
     let link = state.connection(conn_id).unwrap();
     assert!(matches!(link.phase, ConnectionPhase::Retiring));
-    assert!(link.orphan.is_none());
+    assert!(!link.orphans.has_io());
     assert!(matches!(
         link.watchdog.active(),
         Some((_, WatchdogKind::Disconnect))
@@ -1390,10 +1389,9 @@ fn adapter_loss_retires_ccc_and_orphan_work_once_without_reopening_old_callbacks
     let orphan = state
         .connection(b)
         .unwrap()
-        .orphan_watchdog
-        .active()
-        .unwrap()
-        .0;
+        .orphans
+        .watchdog_active()
+        .unwrap();
     let link = state.connection_mut(a).unwrap();
     let (_, read_native) = start_sibling_read(link, 71);
     link.io.try_push_back(rssi_op(a, 72)).unwrap();
@@ -1726,4 +1724,157 @@ fn cancel_connect_drain_timeout_fails_parked_reconnect_and_quarantines_until_ter
     assert!(state.admit_new_link("peer-9").is_err());
     assert_eq!(state.route_link_terminal("peer-9"), None);
     assert!(state.admit_new_link("peer-9").is_ok());
+}
+
+#[test]
+fn fail_closed_after_panic_settles_disconnecting_retiring_and_cancelling_connect_links() {
+    for (idx, phase) in [
+        (
+            1,
+            ConnectionPhase::Disconnecting {
+                command: CommandId { value: 21 },
+                pending_connect: false,
+            },
+        ),
+        (2, ConnectionPhase::Retiring),
+        (
+            3,
+            ConnectionPhase::CancellingConnect {
+                pending_reconnect: None,
+            },
+        ),
+    ] {
+        let mut state = State::new(Duration::from_secs(30));
+        let conn_id = ConnectionId { value: idx };
+        let peer_name = format!("panic-peer-{idx}");
+        let mut conn = Connection::new(
+            conn_id,
+            PeripheralId { value: idx },
+            peer_name.clone(),
+            CommandId { value: 10 + idx },
+        );
+        conn.connect_command = None;
+        conn.phase = phase;
+        state.insert_connection(conn);
+
+        let mut events = Vec::new();
+        fail_closed_after_panic(
+            &mut state,
+            "didDisconnectPeripheral:",
+            Some(&peer_name),
+            &mut events,
+        );
+        assert!(
+            state.connection(conn_id).is_none(),
+            "phase {idx} must be quarantined"
+        );
+        assert!(state.is_quarantined(&peer_name));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, BleEvent::BackendError { .. }))
+        );
+        match phase {
+            ConnectionPhase::Disconnecting { command, .. } => {
+                assert!(events.iter().any(|e| matches!(
+                    e,
+                    BleEvent::CommandCompleted { command_id, error: Some(_) } if *command_id == command
+                )));
+                assert!(events.iter().any(|e| matches!(
+                    e,
+                    BleEvent::ConnectionStateChanged {
+                        connection_id,
+                        result: ConnectionStateResult::Err { .. },
+                        ..
+                    } if *connection_id == conn_id
+                )));
+            }
+            ConnectionPhase::Retiring => {
+                assert!(events.iter().any(|e| matches!(
+                    e,
+                    BleEvent::ConnectionStateChanged {
+                        connection_id,
+                        result: ConnectionStateResult::Err { .. },
+                        ..
+                    } if *connection_id == conn_id
+                )));
+            }
+            ConnectionPhase::CancellingConnect { .. } => {}
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn push_connect_failure_during_pending_disconnect_emits_single_state_change() {
+    let conn_id = ConnectionId { value: 44 };
+    let connect_cmd = CommandId { value: 440 };
+    let disconnect_cmd = CommandId { value: 441 };
+    let mut conn = Connection::new(
+        conn_id,
+        PeripheralId { value: 44 },
+        "peer-44".to_owned(),
+        connect_cmd,
+    );
+    conn.phase = ConnectionPhase::Disconnecting {
+        command: disconnect_cmd,
+        pending_connect: true,
+    };
+    let mut events = Vec::new();
+    crate::connection::push_connect_failure(
+        &conn,
+        crate::mapper::connection_error(None, "connect failed"),
+        &mut events,
+    );
+    let state_changes: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, BleEvent::ConnectionStateChanged { .. }))
+        .collect();
+    assert_eq!(
+        state_changes.len(),
+        1,
+        "must not emit duplicate ConnectionStateChanged: {events:?}"
+    );
+    assert!(matches!(
+        state_changes[0],
+        BleEvent::ConnectionStateChanged {
+            command_id: Some(cmd),
+            result: ConnectionStateResult::Ok { state: ConnectionState::Disconnected },
+            ..
+        } if *cmd == disconnect_cmd
+    ));
+}
+
+#[test]
+fn promote_pending_reconnect_fails_cleanly_during_manager_recovery() {
+    let mut state = State::new(Duration::from_secs(30));
+    state.recovery = crate::model::Recovery::Lost;
+    let pending = PendingReconnect {
+        connection_id: ConnectionId { value: 88 },
+        peripheral_id: PeripheralId { value: 88 },
+        connect_command: CommandId { value: 880 },
+    };
+    let mut events = Vec::new();
+    crate::connection::promote_pending_reconnect(
+        &mut state,
+        pending,
+        "peer-88".to_owned(),
+        &mut events,
+    );
+    assert!(
+        state.connection(pending.connection_id).is_none(),
+        "must not insert a zombie connection while manager recovery is active"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        BleEvent::ConnectionStateChanged {
+            command_id: Some(cmd),
+            connection_id,
+            result: ConnectionStateResult::Err { .. },
+        } if *cmd == pending.connect_command && *connection_id == pending.connection_id
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        BleEvent::CommandCompleted { command_id, error: Some(_) } if *command_id == pending.connect_command
+    )));
 }

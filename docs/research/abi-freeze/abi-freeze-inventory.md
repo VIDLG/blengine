@@ -228,7 +228,7 @@ backend_unavailable
 not_supported
 ```
 
-### `<path>.<code>` — ble_failure / gate_failure，path ∈ `bleng.operation`、`bleng.assembly`、`bleng.cleanup`、`provider`（18）
+### `<path>.<code>` — ble_failure / gate_failure，path ∈ `ble`、`bleng.operation`、`bleng.assembly`、`bleng.cleanup`、`provider`（18）
 
 ```text
 permission
@@ -251,14 +251,16 @@ invalid_configuration
 contract_violation
 ```
 
-### `原样` — Central / FFI / 观测通道与输入校验直接产生，不经前缀组合（33）
+### `原样` — Central / FFI / 观测通道与输入校验直接产生，不经前缀组合（42）
 
 ```text
+invalid_timeout
+invalid_mtu
+invalid_phy
 provider
 delivery.busy
 delivery.owner_retired
 delivery.unavailable
-invalid_timeout
 adapter.owner_retired
 adapter.observation_unavailable
 companion.presence_owner_retired
@@ -287,6 +289,13 @@ central.resources_not_zero
 central.startup_cleanup_failed
 central.retirement_cleanup_failed
 central.platform_failure
+delivery.unexpected_started
+invalid_id
+invalid_platform_id
+invalid_peripheral_key
+invalid_scan_options
+scan.start_not_observed
+notification.subscription_unknown
 ```
 
 新增 `code` 是允许的（追加）；重命名或删除需要解冻评审。

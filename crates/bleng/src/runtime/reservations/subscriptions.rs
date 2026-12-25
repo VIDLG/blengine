@@ -201,6 +201,7 @@ impl SubscriptionReservations {
         command_id: CommandId,
         result: &Result<(), CommandDispatchError>,
         connection_id: ConnectionId,
+        connect_cmd: CommandId,
         last_failed_disconnect: Option<CommandId>,
     ) -> Option<DispatchResolution> {
         for (subscription_id, route) in &mut self.subscriptions {
@@ -209,6 +210,7 @@ impl SubscriptionReservations {
                 result,
                 connection_id,
                 *subscription_id,
+                connect_cmd,
                 last_failed_disconnect,
             ) {
                 let subscription_id = *subscription_id;

@@ -112,6 +112,9 @@ applies to any future repeated plan: pick a counter that only grows, not a value
 3. Run `pixi run just tauri::scenes` and `pixi run just desktop::desktop-e2e` — both pick the
    plan up by existing, because both derive their list from the file names.
 
+Keep scenario policy on the plan and its `catalog.py` row; shared helpers (`plan_schema.py`, the
+drivers) stay scenario-agnostic.
+
 A plan that needs a **new** coordination marker is a different, larger change: add the entry to
 `tests/scenes/spec/handoffs.json` (name, `acked`), have the fixture handle it, then reference it through
 `handoffs.Marker`. `just tauri::gate` fails until all consumers agree, and a plan that uses a new

@@ -141,6 +141,15 @@ impl Central {
         kind: DeviceQueryKind,
         service_uuids: Vec<BluetoothUuid>,
     ) -> Result<Arc<CentralDeviceQuery>, BlengFfiError> {
+        if service_uuids.len() > bleng_core::MAX_SERVICE_UUIDS {
+            return Err(BlengFfiError::from(OperationFailure::input(
+                "invalid_id",
+                format!(
+                    "service_uuids exceeds {} entries",
+                    bleng_core::MAX_SERVICE_UUIDS
+                ),
+            )));
+        }
         let canonical = service_uuids
             .iter()
             .map(|uuid| {
@@ -160,10 +169,20 @@ impl Central {
         self: Arc<Self>,
         platform_id: String,
     ) -> Result<Arc<CentralPlatformAdoption>, BlengFfiError> {
-        if platform_id.trim().is_empty() {
+        let trimmed = platform_id.trim();
+        if trimmed.is_empty() {
             return Err(BlengFfiError::from(OperationFailure::input(
                 "invalid_platform_id",
                 "the platform identity is empty",
+            )));
+        }
+        if trimmed.len() > bleng_core::MAX_PLATFORM_ID_BYTES {
+            return Err(BlengFfiError::from(OperationFailure::input(
+                "invalid_platform_id",
+                format!(
+                    "the platform identity exceeds {} UTF-8 bytes",
+                    bleng_core::MAX_PLATFORM_ID_BYTES
+                ),
             )));
         }
         let owner_id = self.owner_id();

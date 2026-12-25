@@ -492,8 +492,63 @@ class InProcessHandoffTests(SceneSemanticsMixin, unittest.TestCase):
     def test_parse_background_payload_rejects_bool_and_non_finite_seconds(self):
         from tools.platform.handoff_bridge import parse_background_payload
 
-        self.assertEqual(parse_background_payload('{"seconds": true}').seconds, 3.0)
-        self.assertEqual(parse_background_payload('{"seconds": false}').seconds, 3.0)
-        self.assertEqual(parse_background_payload('{"seconds": 1e400}').seconds, 3.0)
-        self.assertEqual(parse_background_payload('{"seconds": -5}').seconds, 3.0)
+        for bad in (
+            '{"seconds": true}',
+            '{"seconds": false}',
+            '{"seconds": 1e400}',
+            '{"seconds": -5}',
+            '{"seconds": "bad"}',
+            '{"after_dwell": "publish"}',
+            "{not-json",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_background_payload(bad)
+        self.assertEqual(parse_background_payload("ready\n").seconds, 3.0)
         self.assertEqual(parse_background_payload('{"seconds": 7.5}').seconds, 7.5)
+
+    def test_android_sequenced_ipc_keeps_stderr_isolated_and_rejects_unexpected_req(
+        self,
+    ):
+        plan = build_harness_plan(
+            "offline",
+            [handoff_step("drop")],
+            run_id=self.run_id,
+            sequenced_handoffs=True,
+        )
+        merge_flags: list[bool] = []
+        poll_count = 0
+
+        def shell(serial, app_id, command, *, merge_stderr=True, **_):
+            nonlocal poll_count
+            if command.startswith(("ls ", "cat ")):
+                merge_flags.append(merge_stderr)
+            if command.startswith("ls "):
+                poll_count += 1
+                if poll_count == 1:
+                    return f"001-drop.req {android_ipc._RECEIPT_SENTINEL}"
+                return f"002-resume.req {android_ipc._RECEIPT_SENTINEL}"
+            if command.startswith("cat 'handoff/"):
+                return json.dumps({"run_id": self.run_id})
+            if command.startswith("cat "):
+                return json.dumps({"run_id": self.run_id, "verdict": "passed"})
+            return ""
+
+        actions: list[str] = []
+        with (
+            patch.object(android_ipc, "_can_run_as", return_value=True),
+            patch.object(android_ipc, "_adb", return_value=""),
+            patch.object(android_ipc, "_app_shell", side_effect=shell),
+            self.assertRaisesRegex(
+                RuntimeError, "unexpected sequenced Android handoff: 002-resume.req"
+            ),
+        ):
+            android_ipc.run_harness_plan(
+                serial="test-phone",
+                plan=plan,
+                timeout=5,
+                on_handoff=actions.append,
+                launch=False,
+            )
+        self.assertEqual(actions, ["drop"])
+        self.assertTrue(merge_flags)
+        self.assertEqual(set(merge_flags), {False})

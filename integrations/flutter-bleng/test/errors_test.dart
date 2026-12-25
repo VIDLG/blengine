@@ -147,6 +147,21 @@ void main() {
       },
     );
 
+    test(
+      'paused stream completes close cleanly without hanging on resume',
+      () async {
+        subscription.pause();
+        pulls.single.complete(2);
+        await Future<void>.delayed(Duration.zero);
+        expect(received, isEmpty);
+        final done = subscription.asFuture<void>();
+        subscription.resume();
+        await done;
+        expect(received, [2]);
+        expect(detaches, 0);
+      },
+    );
+
     for (final fails in [false, true]) {
       test(
         'cancel detaches once and ignores a late ${fails ? 'error' : 'event'}',
@@ -234,6 +249,18 @@ void main() {
         expect(projected.domain, FailureDomain.lifecycle);
         expect(projected.code, expectedCode);
       }
+    });
+
+    test('includes non-zero resource counts in ResourcesNotZero message', () {
+      final projected = toCentralFailure(
+        ffi.ResourcesNotZeroCentralFfiException(<ffi.ForeignResourceCount>[
+          ffi.ForeignResourceCount(name: 'connections', count: 2),
+          ffi.ForeignResourceCount(name: 'scans', count: 1),
+        ]),
+      );
+      expect(projected.code, 'central.resources_not_zero');
+      expect(projected.message, contains('connections=2'));
+      expect(projected.message, contains('scans=1'));
     });
 
     test('projects unexpected exceptions to bridge_failure', () {

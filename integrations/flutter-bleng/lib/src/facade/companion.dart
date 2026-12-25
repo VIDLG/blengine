@@ -28,57 +28,46 @@ final class BlengCompanionPresenceEnded extends BlengCompanionPresenceEvent {
 
 /// Companion presence observation pull cursor and [Stream] view.
 class BlengCompanionPresence {
-  BlengCompanionPresence(this._presence);
+  BlengCompanionPresence(
+    ffi.CentralCompanionPresenceObservationInterface presence,
+  ) : _cursor = SinglePullCursor<ffi.ForeignCompanionPresenceObservation,
+            BlengCompanionPresenceEvent, BlengCompanionPresenceEnded>(
+          busyMessage: 'another companion presence pull is pending',
+          bridgeMessage: 'Native adapter bridge failed.',
+          detachedEvent: () => const BlengCompanionPresenceEnded(
+            BlengEnd(reason: BlengEndReason.detached),
+          ),
+          pullRaw: (timeoutMs) =>
+              presence.nextObservation(timeoutMs: timeoutMs),
+          decode: (obs) {
+            if (obs is ffi.PresenceForeignCompanionPresenceObservation) {
+              return BlengCompanionPresenceChanged(obs.presence);
+            }
+            if (obs is ffi.EndedForeignCompanionPresenceObservation) {
+              return BlengCompanionPresenceEnded(toStreamEnd(obs.reason));
+            }
+            throw BlengOperationException(adapterBridgeFailure());
+          },
+          detachNative: presence.detach,
+        );
 
-  final ffi.CentralCompanionPresenceObservationInterface _presence;
-  final _guard = LanePullGuard('another companion presence pull is pending');
+  final SinglePullCursor<ffi.ForeignCompanionPresenceObservation,
+      BlengCompanionPresenceEvent, BlengCompanionPresenceEnded> _cursor;
 
   /// Pulls the next companion presence transition or terminal event within [timeout].
   Future<BlengCompanionPresenceEvent> nextEvent([
     Duration timeout = defaultOperationTimeout,
-  ]) async {
-    final timeoutMs = durationToTimeoutMs(timeout);
-    _guard.acquire();
-    try {
-      final obs = await _presence.nextObservation(timeoutMs: timeoutMs);
-      if (obs is ffi.PresenceForeignCompanionPresenceObservation) {
-        return BlengCompanionPresenceChanged(obs.presence);
-      }
-      if (obs is ffi.EndedForeignCompanionPresenceObservation) {
-        return BlengCompanionPresenceEnded(toStreamEnd(obs.reason));
-      }
-      throw BlengOperationException(adapterBridgeFailure());
-    } on BlengOperationException {
-      rethrow;
-    } catch (error) {
-      throw BlengOperationException(
-        toFfiFailure(error, 'Native adapter bridge failed.'),
-      );
-    } finally {
-      _guard.release();
-    }
-  }
+  ]) =>
+      _cursor.nextEvent(timeout);
 
   /// Exposes this observation cursor as a Dart [Stream].
   Stream<BlengCompanionPresenceEvent> events({
     Duration pollTimeout = defaultStreamPollTimeout,
   }) =>
-      pullLaneStream<BlengCompanionPresenceEvent>(
-        guard: _guard,
-        nextEvent: nextEvent,
-        isTerminal: (event) => event is BlengCompanionPresenceEnded,
-        onDetach: detach,
-        pollTimeout: pollTimeout,
-      );
+      _cursor.events(pollTimeout: pollTimeout);
 
   /// Detaches this local observation cursor.
-  void detach() {
-    try {
-      _presence.detach();
-    } catch (_) {
-      // Detach is observation-only; nothing native to tear down.
-    }
-  }
+  void detach() => _cursor.detach();
 }
 
 BlengCompanionPresence submitCompanionPresence(LaneOwner owner) {

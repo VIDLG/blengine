@@ -113,9 +113,11 @@ impl SubscriptionReservation {
         result: &Result<(), CommandDispatchError>,
         connection_id: ConnectionId,
         subscription_id: SubscriptionId,
+        connect_cmd: CommandId,
         last_failed_disconnect: Option<CommandId>,
     ) -> Option<(DispatchResolution, SubscriptionDisposition)> {
         let is_disabling = matches!(self.phase, SubscriptionPhase::Disabling(_));
+        let session_id = self.session_id;
         let progress = self
             .progress_mut()
             .filter(|progress| progress.owns_command(command_id))?;
@@ -126,18 +128,20 @@ impl SubscriptionReservation {
             ));
         }
 
-        let resolution = progress.resolve_rejected_dispatch(DispatchAction::NoAction, |event| {
+        let action_if_no_conflict = if !is_disabling
+            && progress.has_discarded_notification(connection_id, session_id, subscription_id)
+        {
+            DispatchAction::FaultRuntime(ReconciliationFault::DispatchEvidenceConflict)
+        } else {
+            DispatchAction::NoAction
+        };
+        let resolution = progress.resolve_rejected_dispatch(action_if_no_conflict, |event| {
             // Unlike ordinary I/O, subscription rejection also permits commanded loss and
             // session invalidation (Service Changed racing the dispatch).
             if is_connection_lost(event, connection_id)
-                || matches!(
-                    event,
-                    BleEvent::ConnectionStateChanged {
-                        command_id: Some(id),
-                        connection_id: link,
-                        result: bleng_core::ConnectionStateResult::Err { .. },
-                    } if *link == connection_id && last_failed_disconnect == Some(*id)
-                )
+                || super::is_failed_disconnect_loss(event, connection_id, last_failed_disconnect)
+                || super::is_connect_loss(event, connection_id, connect_cmd)
+                || super::is_connect_terminal(event, connect_cmd)
                 // A sibling value following invalidation says nothing about this dispatch.
                 // When disabling an already-active subscription, an in-flight value for this
                 // subscription also predates the rejected disable and does not contradict it;

@@ -173,24 +173,52 @@ class NativeBlengBridgeModule(private val context: ReactApplicationContext) :
             return false
         }
         var supersededToken: Long? = null
+        var lateInvalidatedToken: Long? = null
         val heldToken: Long = synchronized(lifecycleLock) {
             if (invalidated.get()) {
-                Log.w(TAG, "hold skipped reason=invalidated ownerId=$ownerId")
-                return false
+                // JS may have created a Central concurrently with `invalidate()`. Retain and
+                // schedule off-thread retirement immediately so its Android process lease cannot
+                // outlive Hermes teardown and race a successor ReactHost.
+                val token = try {
+                    CentralLifetime.hold(raw)
+                } catch (error: Throwable) {
+                    Log.e(TAG, "late hold failed ownerId=$ownerId ${error.javaClass.simpleName}", error)
+                    -1L
+                }
+                if (token > 0) {
+                    lateInvalidatedToken = token
+                    activeRetirements += 1
+                }
+                -1L
+            } else {
+                // Non-blocking O(1) Rust map lookup + Arc clone; calling under `lifecycleLock`
+                // eliminates the race between `hold()` and `invalidate()`.
+                val token = try {
+                    CentralLifetime.hold(raw)
+                } catch (error: Throwable) {
+                    Log.e(TAG, "hold failed ownerId=$ownerId ${error.javaClass.simpleName}", error)
+                    return false
+                }
+                if (token <= 0) {
+                    Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
+                    return false
+                }
+                val prev = retainedTokens.put(raw, token)
+                if (prev != null && prev > 0 && prev != token) {
+                    supersededToken = prev
+                    activeRetirements += 1
+                }
+                token
             }
-            // Non-blocking O(1) Rust map lookup + Arc clone; calling under `lifecycleLock`
-            // eliminates the race between `hold()` and `invalidate()`.
-            val token = CentralLifetime.hold(raw)
-            if (token <= 0) {
-                Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
-                return false
-            }
-            val prev = retainedTokens.put(raw, token)
-            if (prev != null && prev > 0 && prev != token) {
-                supersededToken = prev
-                activeRetirements += 1
-            }
-            token
+        }
+        lateInvalidatedToken?.let { token ->
+            Log.w(TAG, "hold retiring late owner after invalidate ownerId=$ownerId token=$token")
+            submitTrackedRetire(token, "post-invalidate")
+            return false
+        }
+        if (heldToken <= 0) {
+            Log.w(TAG, "hold skipped reason=invalidated ownerId=$ownerId")
+            return false
         }
         supersededToken?.let { prev ->
             submitTrackedRetire(prev, "replaced")

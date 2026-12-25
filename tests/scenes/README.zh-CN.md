@@ -36,3 +36,4 @@ sequenceDiagram
 
 - **`radio-*` 前缀区分硬件依赖**：带 `radio-*` 前缀的计划必须运行在真实蓝牙控制器与物理 nRF52840 外设上（严禁出现 `FakePeripheral` 等虚拟名称）；其余计划全部基于无硬件 `in-memory` 模拟后端运行。
 - **精简六步原语**：`wait`、`tap`、`type`、`read`、`sleep`、`handoff`——无隐式循环语法（`recovery-ten.json` 等多轮恢复场景显式展开每轮步骤并等待单调递增计数器 `link-ends`，防止误匹配上一轮残留状态）。
+- **场景策略留在计划与目录行中**：场景策略写在计划数据和 [`tools/scenes/catalog.py`](../../tools/scenes/catalog.py) 对应行里；`plan_schema.py` 与各驱动等通用 helper 保持与具体场景无关。

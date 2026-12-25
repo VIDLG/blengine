@@ -123,12 +123,16 @@ class ConsumerPathTests(unittest.TestCase):
     def test_guest_packs_both_local_projections(self) -> None:
         guest = PROJECT_ROOT / SOURCES["@blengine/tauri-bleng"]
         package = json.loads((guest / "package.json").read_text("utf-8"))
-        entry = (guest / package["types"]).read_text("utf-8")
+        ts_sources = "\n".join(
+            (guest / rel).read_text("utf-8")
+            for rel in package["files"]
+            if rel.endswith(".ts")
+        )
         for module in ("core-types", "shared-js"):
             with self.subTest(module=module):
                 self.assertIn(f"{module}.ts", package["files"])
-                self.assertIn(f'from "./{module}"', entry)
-        self.assertNotIn("@blengine/bleng-core", entry)
+                self.assertIn(f'from "./{module}"', ts_sources)
+        self.assertNotIn("@blengine/bleng-core", ts_sources)
 
 
 class ProgramTests(unittest.TestCase):

@@ -104,7 +104,8 @@ class AndroidBluetoothPermissionScope:
                 "type": type(error).__name__,
                 "message": str(error),
             }
-        self.document["status"] = "failed"
+        if self.document["status"] != "quarantined":
+            self.document["status"] = "failed"
         if remembered is not error:
             error = remembered
         if publish:
@@ -190,7 +191,8 @@ class AndroidBluetoothPermissionScope:
                 "type": type(self.sticky_error).__name__,
                 "message": str(self.sticky_error),
             }
-            self.document["status"] = "failed"
+            if self.document["status"] != "quarantined":
+                self.document["status"] = "failed"
 
         if self.baseline is None:
             if self.sticky_error is None:

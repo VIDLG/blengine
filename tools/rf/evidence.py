@@ -68,6 +68,7 @@ from tools.rf.spec import (  # noqa: F401 - canonical re-exports for RF callers
     select_order,
     select_tier,
 )
+from tools.scenes import receipts
 from tools.scenes.receipts import is_zero_shutdown_resources
 
 SCOPE = "bleng-rf-mobile-scene-v2"
@@ -103,6 +104,15 @@ DRIVER_KINDS_BY_TARGET: dict[tuple[str, str], frozenset[str]] = {
     ("tauri", "android"): frozenset({TAURI_ANDROID_DRIVER_KIND}),
     ("flutter", "ios"): frozenset({FLUTTER_INPROC_IOS_DRIVER_KIND}),
     ("flutter", "android"): frozenset({FLUTTER_INPROC_ANDROID_DRIVER_KIND}),
+}
+
+RECEIPT_DRIVER_BY_TARGET: dict[tuple[str, str], str] = {
+    ("rn", "ios"): receipts.REACT_NATIVE.driver_for("ios"),
+    ("rn", "android"): receipts.REACT_NATIVE.driver_for("android"),
+    ("tauri", "ios"): receipts.TAURI.driver_name,
+    ("tauri", "android"): receipts.TAURI.driver_name,
+    ("flutter", "ios"): receipts.FLUTTER.driver_for("ios"),
+    ("flutter", "android"): receipts.FLUTTER.driver_for("android"),
 }
 
 
@@ -513,7 +523,14 @@ def _verify_scene_bundle_detail(
         driver_record.get("kind") == driver_kind,
         "driver record kind mismatch",
     )
-    _require(driver_record.get("app_id") == app_id, "driver app_id mismatch")
+    _require(
+        driver_record.get("session_id") == f"{driver_kind}:{run_id}",
+        "driver record session_id mismatch",
+    )
+    _require(
+        driver_record.get("app_id") == app_id,
+        "driver app_id mismatch",
+    )
     _require(
         "device" not in driver_record,
         "driver record must not leak raw device identifier",
@@ -541,11 +558,172 @@ def _verify_scene_bundle_detail(
         ),
         "driver record phases missing, mismatched, or not all passed",
     )
-    if surface == "tauri":
+    expected_receipt_driver = RECEIPT_DRIVER_BY_TARGET[(surface, platform)]
+    _require(
+        driver_record.get("driver") == expected_receipt_driver,
+        f"driver record receipt driver mismatch: expected {expected_receipt_driver!r}",
+    )
+    if surface == "tauri" or driver_record.get("resources") is not None:
         _require(
             is_zero_shutdown_resources(driver_record.get("resources")),
-            "Tauri driver record missing or nonzero shutdown resources",
+            f"{surface} driver record missing or nonzero shutdown resources",
         )
+    driver_root = (scene_dir / artifacts["driver_record"]["path"]).parent
+    scene_root_resolved = scene_dir.resolve()
+
+    def _verify_pinned_driver_file(
+        rel_name: Any, digest: Any, label: str
+    ) -> dict[str, Any]:
+        _require(
+            isinstance(rel_name, str) and isinstance(digest, str),
+            f"invalid pinned {label} descriptor",
+        )
+        evidence_files.safe_name(rel_name, require=_require)
+        candidate = driver_root / rel_name
+        if not candidate.resolve().is_relative_to(scene_root_resolved):
+            raise ScanEvidenceError(f"{label} escapes scene directory: {rel_name}")
+        raw = checked_bytes(candidate, digest, limit=MAX_JSON_BYTES)
+        try:
+            parsed = evidence_io.strict_json(raw)
+        except (UnicodeDecodeError, ValueError) as error:
+            raise ScanEvidenceError(f"{label} JSON invalid: {error}") from error
+        _require(isinstance(parsed, dict), f"{label} must be a JSON object")
+        _forbid_raw_identity_keys(parsed, label)
+        return parsed
+
+    scene_artifact = driver_record.get("scene_artifact")
+    _require(
+        isinstance(scene_artifact, dict),
+        "driver record missing required scene_artifact",
+    )
+    scene_doc = _verify_pinned_driver_file(
+        scene_artifact.get("path"),
+        scene_artifact.get("sha256"),
+        "driver scene artifact",
+    )
+    _require(
+        scene_doc.get("status") == "passed",
+        "driver scene artifact status must be 'passed'",
+    )
+    _require(
+        scene_doc.get("failure") is None,
+        "driver scene artifact must not carry a failure",
+    )
+    _require(
+        scene_doc.get("run_id") == run_id,
+        "driver scene artifact run_id mismatch",
+    )
+    _require(
+        scene_doc.get("plan") == scene.name,
+        "driver scene artifact plan mismatch",
+    )
+    if surface == "tauri" or scene_doc.get("resources") is not None:
+        _require(
+            is_zero_shutdown_resources(scene_doc.get("resources")),
+            f"{surface} driver scene artifact missing or nonzero shutdown resources",
+        )
+    scene_receipt = scene_doc.get("receipt")
+    _require(
+        isinstance(scene_receipt, dict)
+        and scene_receipt.get("driver") == expected_receipt_driver
+        and scene_receipt.get("verdict") == "passed"
+        and scene_receipt.get("failure") is None
+        and scene_receipt.get("run_id") == run_id
+        and scene_receipt.get("scene") == scene.name,
+        "driver scene artifact missing passed matching receipt",
+    )
+    if surface == "tauri" or scene_receipt.get("resources") is not None:
+        _require(
+            is_zero_shutdown_resources(scene_receipt.get("resources")),
+            f"{surface} scene receipt missing or nonzero shutdown resources",
+        )
+    seen_phase_results: set[str] = {str(scene_artifact.get("path"))}
+    seen_phase_receipts: set[str] = set()
+    for phase in phases:
+        _require(
+            "result_sha256" in phase and phase.get("result") is not None,
+            f"phase {phase.get('name')!r} missing pinned result artifact",
+        )
+        phase_result_rel = phase.get("result")
+        _require(
+            isinstance(phase_result_rel, str)
+            and phase_result_rel not in seen_phase_results,
+            f"phase {phase.get('name')!r} duplicates result artifact {phase_result_rel!r}",
+        )
+        seen_phase_results.add(phase_result_rel)
+        phase_doc = _verify_pinned_driver_file(
+            phase_result_rel,
+            phase.get("result_sha256"),
+            f"phase result {phase.get('name')!r}",
+        )
+        _require(
+            phase_doc.get("status") == "passed",
+            f"phase result {phase.get('name')!r} status must be 'passed'",
+        )
+        _require(
+            phase_doc.get("failure") is None,
+            f"phase result {phase.get('name')!r} must not carry a failure",
+        )
+        _require(
+            phase_doc.get("run_id") == run_id,
+            f"phase result {phase.get('name')!r} run_id mismatch",
+        )
+        _require(
+            phase_doc.get("plan") == scene.name,
+            f"phase result {phase.get('name')!r} plan mismatch",
+        )
+        if surface == "tauri" or phase_doc.get("resources") is not None:
+            _require(
+                is_zero_shutdown_resources(phase_doc.get("resources")),
+                f"{surface} phase result {phase.get('name')!r} missing or nonzero shutdown resources",
+            )
+        _require(
+            "receipt_sha256" in phase and phase.get("receipt") is not None,
+            f"phase {phase.get('name')!r} missing pinned receipt artifact",
+        )
+        phase_receipt_rel = phase.get("receipt")
+        _require(
+            isinstance(phase_receipt_rel, str)
+            and phase_receipt_rel not in seen_phase_receipts,
+            f"phase {phase.get('name')!r} duplicates receipt artifact {phase_receipt_rel!r}",
+        )
+        seen_phase_receipts.add(phase_receipt_rel)
+        receipt_doc = _verify_pinned_driver_file(
+            phase_receipt_rel,
+            phase.get("receipt_sha256"),
+            f"phase receipt {phase.get('name')!r}",
+        )
+        _require(
+            receipt_doc.get("driver") == expected_receipt_driver,
+            f"phase receipt {phase.get('name')!r} driver mismatch",
+        )
+        _require(
+            receipt_doc.get("verdict") == "passed",
+            f"phase receipt {phase.get('name')!r} verdict must be 'passed'",
+        )
+        _require(
+            receipt_doc.get("failure") is None,
+            f"phase receipt {phase.get('name')!r} must not carry a failure",
+        )
+        _require(
+            receipt_doc.get("run_id") == run_id,
+            f"phase receipt {phase.get('name')!r} run_id mismatch",
+        )
+        _require(
+            receipt_doc.get("scene") == scene.name,
+            f"phase receipt {phase.get('name')!r} scene mismatch",
+        )
+        try:
+            exact_match(phase_doc.get("receipt"), receipt_doc)
+        except evidence_io.EvidenceError as error:
+            raise ScanEvidenceError(
+                f"phase result {phase.get('name')!r} embedded receipt disagrees with pinned receipt: {error}"
+            ) from error
+        if surface == "tauri" or receipt_doc.get("resources") is not None:
+            _require(
+                is_zero_shutdown_resources(receipt_doc.get("resources")),
+                f"{surface} phase receipt {phase.get('name')!r} missing or nonzero shutdown resources",
+            )
 
     fixture_doc = loaded["fixture"]
     _forbid_raw_identity_keys(fixture_doc, "fixture record")
@@ -580,6 +758,50 @@ def _verify_scene_bundle_detail(
         == expected_host_actions,
         f"scene {scene.name} fixture host_actions mismatch",
     )
+    for action_entry in host_actions:
+        name = action_entry["action"]
+        if isinstance(name, str) and name.startswith("hold-"):
+            _require(
+                type(action_entry.get("seq")) is int and action_entry["seq"] > 0,
+                f"scene {scene.name} host_action {name!r} missing positive seq",
+            )
+        else:
+            event_payload = action_entry.get("event")
+            _require(
+                isinstance(event_payload, dict)
+                and isinstance(event_payload.get("event"), str)
+                and bool(event_payload["event"])
+                and event_payload["event"] not in {"error", "finished"},
+                f"scene {scene.name} host_action {name!r} missing valid wire event proof",
+            )
+            ev_kind = event_payload["event"]
+            if name == "publish":
+                _require(
+                    ev_kind == "ack" and event_payload.get("op") == "publish",
+                    f"scene {scene.name} host_action 'publish' requires ack/publish wire proof",
+                )
+            elif name == "drop":
+                _require(
+                    ev_kind == "peer-disconnected",
+                    f"scene {scene.name} host_action 'drop' requires peer-disconnected wire proof",
+                )
+            elif name == "withdraw":
+                _require(
+                    ev_kind == "advertising-updated",
+                    f"scene {scene.name} host_action 'withdraw' requires advertising-updated wire proof",
+                )
+            elif name == "resume":
+                _require(
+                    ev_kind == "advertising-updated"
+                    or (
+                        ev_kind == "state"
+                        and type(event_payload.get("mode")) is int
+                        and event_payload["mode"] == 1
+                        and type(event_payload.get("active_connections")) is int
+                        and event_payload["active_connections"] == 0
+                    ),
+                    f"scene {scene.name} host_action 'resume' requires advertising-updated or idle-advertising state wire proof",
+                )
     if scene.kind in FAULT_KINDS:
         expected_op, expected_role, expected_decision = FAULT_SPECS[scene.kind]
         hold = driver_record.get("peer_hold")
@@ -601,6 +823,19 @@ def _verify_scene_bundle_detail(
             type(seq) is int and seq > 0,
             f"fault scene {scene.name} peer_hold seq must be a positive int",
         )
+        arm_ack = hold.get("arm_ack")
+        _require(
+            isinstance(arm_ack, dict)
+            and arm_ack.get("event") == "ack"
+            and arm_ack.get("op") == "arm-fault",
+            f"fault scene {scene.name} missing or invalid peer_hold arm_ack",
+        )
+        for action_entry in host_actions:
+            if action_entry["action"].startswith("hold-"):
+                _require(
+                    action_entry.get("seq") == seq,
+                    f"fault scene {scene.name} host_action {action_entry['action']!r} seq mismatch",
+                )
         held = hold.get("held")
         _require(
             isinstance(held, dict)
@@ -789,6 +1024,18 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
         _require(rel not in seen_paths, f"duplicate child path in session: {rel}")
         seen_paths.add(rel)
         child_dir = session_dir / rel
+        # Guard every intermediate path component against symlink traversal out of session_dir.
+        walk = session_dir
+        for part in Path(rel).parts:
+            walk = walk / part
+            _require(
+                not walk.is_symlink(),
+                f"session child path traverses symlink: {rel}",
+            )
+        _require(
+            child_dir.resolve().is_relative_to(session_dir.resolve()),
+            f"session child path escapes session directory: {rel}",
+        )
         verified, child_fixture = _verify_scene_bundle_detail(
             child_dir, expected_bundle_sha256=pin
         )
@@ -808,7 +1055,7 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
             verified["device_sha256"] == doc["device_sha256"],
             "child device_sha256 mismatch",
         )
-        _require(verified["session_id"] == session_id, "child session_id mismatch")
+        _require(verified.get("session_id") == session_id, "child session_id mismatch")
         run_id = _non_empty_str(verified.get("run_id"), "child run_id")
         _require(child.get("run_id") == run_id, "child entry run_id mismatch")
         _require(child.get("verdict") == "passed", "child entry verdict is not passed")

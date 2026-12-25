@@ -49,6 +49,17 @@ class PatchTests(unittest.TestCase):
         with self.assertRaises(ios_rust_backend.PatchError):
             ios_rust_backend.apply(TEMPLATE.replace("LSRequiresIPhoneOS", "Other"))
 
+    def test_spaced_product_name_is_reported_missing_and_patched(self) -> None:
+        already_wired = ios_rust_backend.apply(TEMPLATE) + (
+            "    settings:\n      PRODUCT_NAME: BLEngine Workbench\n"
+        )
+        self.assertEqual(
+            ios_rust_backend.missing(already_wired), ["product name (no spaces)"]
+        )
+        patched = ios_rust_backend.apply(already_wired)
+        self.assertEqual(ios_rust_backend.missing(patched), [])
+        self.assertIn("      PRODUCT_NAME: BLEngineWorkbench\n", patched)
+
 
 if __name__ == "__main__":
     unittest.main()

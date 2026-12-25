@@ -14,20 +14,16 @@
 //! only behind the off-by-default `in-memory-backend` feature, and callers that want to inject it
 //! directly pass it through `Bleng::open`.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bleng_backend_kit::notifications::{self, PendingAccess};
-use bleng_backend_kit::shared::{CompletedHistory, EventSink, Shared};
+use bleng_backend_kit::shared::Shared;
 use bleng_core::{
-    AdapterSnapshot, AdapterState, AdoptPlatformCommand, AdvertisementObservation,
-    AuthorizationState, BackendCapabilities, BackendError, BackendEventIngressHandle, BleBackend,
-    BleCommand, BleErrorCategory, BleEvent, BleEventError, BlePhy, BluetoothUuid, BondState,
-    CancelOperationRequest, CancelOutcome, CharacteristicProperties, CommandDispatchError,
-    ConnectCommand, ConnectionId, ConnectionState, ConnectionStateResult, CreateBondCommand,
-    DeviceQueryKind, DeviceRecord, DisconnectCommand, DiscoverGattCommand, GattCharacteristic,
-    GattCharacteristicId, GattDatabase, GattDescriptor, GattDescriptorId, GattService,
-    GattServiceId, GattSessionId, InitializeCommand, MtuCommand, MtuInfo, NotificationAction,
+    AdoptPlatformCommand, AdvertisementObservation, BackendCapabilities, BackendError,
+    BackendEventIngressHandle, BleBackend, BleCommand, BleErrorCategory, BleEvent, BlePhy,
+    BondState, CancelOperationRequest, CancelOutcome, CommandDispatchError, ConnectCommand,
+    ConnectionState, ConnectionStateResult, CreateBondCommand, DeviceQueryKind, DisconnectCommand,
+    DiscoverGattCommand, InitializeCommand, MtuCommand, MtuInfo, NotificationAction,
     NotificationMode, NotificationModeRequest, NotificationState, PeripheralId, PhyCommand,
     PhyInfo, PhyMask, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
     ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand,
@@ -35,200 +31,16 @@ use bleng_core::{
     StartScanCommand, StopScanCommand, WriteCharacteristicCommand, WriteDescriptorCommand,
 };
 
-const FAKE_SERVICE_UUID: &str = "fff0";
-const FAKE_CHARACTERISTIC_UUID: &str = "fff1";
-/// The characteristic's own CCCD: reading it shows what the peer currently accepts.
-const FAKE_CCCD_UUID: &str = "2902";
-const FAKE_PERIPHERAL_ID: u64 = 1;
-/// A peripheral whose link drops immediately after the connect confirms, so a
-/// passive (unrequested) end can be exercised without a radio.
-const FAKE_FLAKY_PERIPHERAL_ID: u64 = 99;
-/// A peripheral whose connect is never answered. It exists so cancellation can be
-/// exercised for real: the command stays open until `cancel_operation` (or the
-/// caller's timeout) ends it, like a peer that walked away mid-connect.
-pub const BLOCKED_PERIPHERAL_ID: u64 = 98;
-/// A second *connectable* peer. It is advertised only when a scan asks for its service,
-/// so a lease can hold two links without changing what an unfiltered scan reports.
-pub const SECOND_PERIPHERAL_ID: u64 = 97;
-/// A peer that refuses the connect: the platform answers the connect command with a failure
-/// instead of a link. Advertised only when a scan asks for its service.
-pub const REFUSING_PERIPHERAL_ID: u64 = 96;
-/// Service that selects the blocked peer. Unfiltered scans never see it, so every
-/// existing `count: 1` assertion still holds. Custom 128-bit UUIDs, like the DK fixtures.
-const BLOCKED_SERVICE_UUID: &str = "fd980000-0000-4000-8000-000000000000";
-/// Service that selects the second connectable peer.
-const SECOND_SERVICE_UUID: &str = "fd990000-0000-4000-8000-000000000000";
-/// Service that selects the peer which drops its own link right after the connect confirms.
-/// Like the two above, it is advertised only when a scan asks for it.
-const FLAKY_SERVICE_UUID: &str = "fd9a0000-0000-4000-8000-000000000000";
-/// Service that selects the peer that refuses to connect.
-const REFUSING_SERVICE_UUID: &str = "fd9b0000-0000-4000-8000-000000000000";
-const FAKE_SERVICE_ID: u64 = 1;
-const FAKE_CHARACTERISTIC_ID: u64 = 2;
-const FAKE_DESCRIPTOR_ID: u64 = 3;
-const FAKE_INITIAL_VALUE: &[u8] = b"hello";
-const CCCD_NONE: &[u8] = &[0, 0];
-const CCCD_NOTIFICATION: &[u8] = &[1, 0];
-const CCCD_INDICATION: &[u8] = &[2, 0];
-const FAKE_RSSI: i16 = -50;
-/// The fake link's ceiling for MTU negotiation.
-const FAKE_MAX_MTU: u16 = 517;
-
-struct FakeLinkState {
-    peripheral_id: u64,
-    mtu: u16,
-    phy: PhyInfo,
-    gatt_session: Option<GattSessionId>,
-    subscription: Option<bleng_core::SubscriptionId>,
-    gatt_values: HashMap<u64, Vec<u8>>,
-    descriptor_values: HashMap<u64, Vec<u8>>,
-}
-
-impl FakeLinkState {
-    fn new(peripheral_id: u64) -> Self {
-        Self {
-            peripheral_id,
-            mtu: FAKE_MAX_MTU,
-            phy: PhyInfo {
-                tx_phy: BlePhy::Le1m,
-                rx_phy: BlePhy::Le1m,
-            },
-            gatt_session: None,
-            subscription: None,
-            gatt_values: HashMap::new(),
-            descriptor_values: HashMap::new(),
-        }
-    }
-
-    fn clear_subscription(&mut self) {
-        if self.subscription.take().is_some() {
-            self.descriptor_values
-                .insert(FAKE_DESCRIPTOR_ID, CCCD_NONE.to_vec());
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum BlockedOp {
-    Connect(ConnectionId),
-    Read(ReadCharacteristicCommand),
-}
-
-impl BlockedOp {
-    fn connection_id(self) -> ConnectionId {
-        match self {
-            Self::Connect(id) => id,
-            Self::Read(command) => command.connection_id,
-        }
-    }
-}
-
-#[derive(Default)]
-struct FakeState {
-    ingress: Option<Arc<BackendEventIngressHandle>>,
-    initialized: bool,
-    disposed: bool,
-    links: HashMap<u64, FakeLinkState>,
-    bonded: HashSet<u64>,
-    adapter_powered: bool,
-    /// Connect or read commands held open until cancelled or disconnected.
-    blocked: HashMap<u64, BlockedOp>,
-    hold_next_read: bool,
-    /// Bounded history of recently emitted `CommandCompleted` IDs for `CancelOutcome::AlreadyTerminal`.
-    completed: CompletedHistory,
-}
-
-impl EventSink for FakeState {
-    fn ingress(&self) -> Option<Arc<BackendEventIngressHandle>> {
-        self.ingress.clone()
-    }
-
-    fn observe_emitted(&mut self, events: &[BleEvent]) {
-        self.completed.observe_events(events);
-    }
-}
-
-impl FakeState {
-    fn adapter_snapshot(&self) -> AdapterSnapshot {
-        AdapterSnapshot {
-            state: if self.adapter_powered {
-                AdapterState::PoweredOn
-            } else {
-                AdapterState::PoweredOff
-            },
-            scan_authorization: AuthorizationState::Authorized,
-            connection_authorization: AuthorizationState::Authorized,
-            name: Some("Fake Adapter".to_owned()),
-        }
-    }
-
-    fn inventory_records(&self) -> Vec<DeviceRecord> {
-        let connected_peripherals: HashSet<u64> =
-            self.links.values().map(|link| link.peripheral_id).collect();
-        let mut records = vec![DeviceRecord {
-            key: FAKE_PERIPHERAL_ID.to_string(),
-            platform_id: Some("fake-platform-peer".to_owned()),
-            local_name: Some("FakePeripheral".to_owned()),
-            connected: connected_peripherals.contains(&FAKE_PERIPHERAL_ID),
-            bonded: self.bonded.contains(&FAKE_PERIPHERAL_ID),
-        }];
-        if connected_peripherals.contains(&SECOND_PERIPHERAL_ID)
-            || self.bonded.contains(&SECOND_PERIPHERAL_ID)
-        {
-            records.push(DeviceRecord {
-                key: SECOND_PERIPHERAL_ID.to_string(),
-                platform_id: Some("fake-second-platform-peer".to_owned()),
-                local_name: Some("FakeSecondPeer".to_owned()),
-                connected: connected_peripherals.contains(&SECOND_PERIPHERAL_ID),
-                bonded: self.bonded.contains(&SECOND_PERIPHERAL_ID),
-            });
-        }
-        records
-    }
-
-    fn require_characteristic(
-        &self,
-        connection_id: ConnectionId,
-        session: GattSessionId,
-        characteristic: GattCharacteristicId,
-        operation: &str,
-    ) -> Result<&FakeLinkState, CommandDispatchError> {
-        let link = self.require_gatt_session(connection_id, session, operation)?;
-        if characteristic.value != FAKE_CHARACTERISTIC_ID {
-            return Err(bleng_backend_kit::invalid_state(
-                "characteristic was not discovered",
-            ));
-        }
-        Ok(link)
-    }
-
-    fn require_open(&self) -> Result<(), CommandDispatchError> {
-        if self.disposed {
-            Err(CommandDispatchError::Closed)
-        } else {
-            Ok(())
-        }
-    }
-
-    fn require_gatt_session(
-        &self,
-        connection_id: ConnectionId,
-        gatt_session_id: GattSessionId,
-        operation: &str,
-    ) -> Result<&FakeLinkState, CommandDispatchError> {
-        let Some(link) = self.links.get(&connection_id.value) else {
-            return Err(bleng_backend_kit::invalid_state(
-                "connection lifecycle is not connected",
-            ));
-        };
-        if link.gatt_session != Some(gatt_session_id) {
-            return Err(bleng_backend_kit::invalid_state(&format!(
-                "the GATT session is not the current one for {operation}"
-            )));
-        }
-        Ok(link)
-    }
-}
+pub use crate::model::{BLOCKED_PERIPHERAL_ID, REFUSING_PERIPHERAL_ID, SECOND_PERIPHERAL_ID};
+use crate::model::{
+    BLOCKED_SERVICE_UUID, BlockedOp, CCCD_NONE, FAKE_FLAKY_PERIPHERAL_ID, FAKE_MAX_MTU,
+    FAKE_SERVICE_UUID, FLAKY_SERVICE_UUID, FakeLinkState, FakeState, REFUSING_SERVICE_UUID,
+    SECOND_SERVICE_UUID, gatt_database, uuid,
+};
+#[cfg(test)]
+use crate::model::{
+    FAKE_CHARACTERISTIC_ID, FAKE_DESCRIPTOR_ID, FAKE_INITIAL_VALUE, FAKE_PERIPHERAL_ID,
+};
 
 /// The single in-memory backend. Construction is infallible.
 ///
@@ -251,49 +63,12 @@ impl FakeBackend {
         }
     }
 
-    /// Parks the next `read_characteristic` command in `blocked` until `cancel_operation` or
-    /// disposal releases it.
+    /// Parks the next `read_characteristic` command in `blocked` until `cancel_operation`,
+    /// GATT invalidation, disconnection, or disposal releases it.
     pub fn hold_next_read(&self) {
         self.shared.act(|state, _events| {
             state.hold_next_read = true;
         });
-    }
-
-    fn gatt_database(&self, connection_id: u64, gatt_session_id: u64) -> GattDatabase {
-        GattDatabase {
-            connection_id: ConnectionId {
-                value: connection_id,
-            },
-            gatt_session_id: GattSessionId {
-                value: gatt_session_id,
-            },
-            services: vec![GattService {
-                id: GattServiceId {
-                    value: FAKE_SERVICE_ID,
-                },
-                uuid: uuid(FAKE_SERVICE_UUID),
-                primary: true,
-                characteristics: vec![GattCharacteristic {
-                    id: GattCharacteristicId {
-                        value: FAKE_CHARACTERISTIC_ID,
-                    },
-                    uuid: uuid(FAKE_CHARACTERISTIC_UUID),
-                    properties: CharacteristicProperties {
-                        readable: true,
-                        writable_with_response: true,
-                        writable_without_response: true,
-                        notifiable: true,
-                        indicatable: true,
-                    },
-                    descriptors: vec![GattDescriptor {
-                        id: GattDescriptorId {
-                            value: FAKE_DESCRIPTOR_ID,
-                        },
-                        uuid: uuid(FAKE_CCCD_UUID),
-                    }],
-                }],
-            }],
-        }
     }
 }
 
@@ -303,14 +78,8 @@ impl Default for FakeBackend {
     }
 }
 
-fn uuid(value: &str) -> BluetoothUuid {
-    BluetoothUuid::canonicalize(value).expect("the fake UUIDs are fixed, canonicalizable constants")
-}
-
 fn unsupported(operation: &str) -> CommandDispatchError {
-    CommandDispatchError::NotSupported {
-        detail: format!("the fake backend does not implement {operation}"),
-    }
+    bleng_backend_kit::not_supported(&format!("the fake backend does not implement {operation}"))
 }
 
 impl FakeBackend {
@@ -323,10 +92,10 @@ impl FakeBackend {
                 command_id: Some(command.command_id),
                 snapshot: state.adapter_snapshot(),
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -346,10 +115,10 @@ impl FakeBackend {
                 command_id: command.command_id,
                 devices,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -367,20 +136,18 @@ impl FakeBackend {
                     command_id: command.command_id,
                     peripheral_id: PeripheralId { value: id },
                 });
-                events.push(BleEvent::CommandCompleted {
-                    command_id: command.command_id,
-                    error: None,
-                });
+                events.push(bleng_backend_kit::command_completed(
+                    command.command_id,
+                    None,
+                ));
             } else {
-                events.push(BleEvent::CommandCompleted {
-                    command_id: command.command_id,
-                    error: Some(BleEventError {
-                        category: BleErrorCategory::NotFound,
-                        message: "the fake backend never allocated this platform identity"
-                            .to_owned(),
-                        platform_details: None,
-                    }),
-                });
+                events.push(bleng_backend_kit::command_completed(
+                    command.command_id,
+                    Some(bleng_backend_kit::event_error(
+                        BleErrorCategory::NotFound,
+                        "the fake backend never allocated this platform identity",
+                    )),
+                ));
             }
             Ok(())
         })
@@ -397,7 +164,7 @@ impl FakeBackend {
             let advertisement = AdvertisementObservation {
                 scan_session_id: scan_id,
                 peripheral_id: PeripheralId {
-                    value: FAKE_PERIPHERAL_ID,
+                    value: crate::model::FAKE_PERIPHERAL_ID,
                 },
                 local_name: Some("FakePeripheral".to_owned()),
                 advertised_services: vec![uuid(FAKE_SERVICE_UUID)],
@@ -446,10 +213,10 @@ impl FakeBackend {
                     events.push(BleEvent::AdvertisementObserved { advertisement });
                 }
             }
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -465,10 +232,10 @@ impl FakeBackend {
                     },
                 },
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -477,9 +244,19 @@ impl FakeBackend {
         self.shared.act(|state, events| {
             state.require_open()?;
             if command.auto_connect {
-                return Err(CommandDispatchError::NotSupported {
-                    detail: "the dev fake cannot model a standing auto-connect link".to_owned(),
-                });
+                return Err(bleng_backend_kit::not_supported(
+                    "the dev fake cannot model a standing auto-connect link",
+                ));
+            }
+            if state.links.contains_key(&command.connection_id.value)
+                || state
+                    .blocked
+                    .values()
+                    .any(|op| matches!(op, BlockedOp::Connect(id) if *id == command.connection_id))
+            {
+                return Err(bleng_backend_kit::invalid_state(
+                    "connection id is already active",
+                ));
             }
             if command.peripheral_id.value == BLOCKED_PERIPHERAL_ID {
                 state.blocked.insert(
@@ -496,22 +273,15 @@ impl FakeBackend {
                 return Ok(());
             }
             if command.peripheral_id.value == REFUSING_PERIPHERAL_ID {
-                let error = BleEventError {
-                    category: BleErrorCategory::Connection,
-                    message: "the peer refused the connection".to_owned(),
-                    platform_details: None,
-                };
-                events.push(BleEvent::ConnectionStateChanged {
-                    command_id: Some(command.command_id),
-                    connection_id: command.connection_id,
-                    result: ConnectionStateResult::Err {
-                        error: error.clone(),
-                    },
-                });
-                events.push(BleEvent::CommandCompleted {
-                    command_id: command.command_id,
-                    error: Some(error),
-                });
+                bleng_backend_kit::push_connect_failed(
+                    events,
+                    command.command_id,
+                    command.connection_id,
+                    bleng_backend_kit::event_error(
+                        BleErrorCategory::Connection,
+                        "the peer refused the connection",
+                    ),
+                );
                 return Ok(());
             }
             if command.peripheral_id.value != FAKE_FLAKY_PERIPHERAL_ID {
@@ -527,10 +297,10 @@ impl FakeBackend {
                     result: ConnectionStateResult::Ok { state: link_state },
                 });
             }
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             if command.peripheral_id.value == FAKE_FLAKY_PERIPHERAL_ID {
                 events.push(BleEvent::ConnectionStateChanged {
                     command_id: None,
@@ -557,51 +327,55 @@ impl FakeBackend {
                 .collect();
             for (cmd, op) in pending_cmds {
                 state.blocked.remove(&cmd);
-                let message = match op {
-                    BlockedOp::Connect(_) => "the pending connect was cancelled by disconnect",
-                    BlockedOp::Read(_) => "the held read was aborted by disconnect",
+                let (category, message) = match op {
+                    BlockedOp::Connect(_) => (
+                        BleErrorCategory::Cancelled,
+                        "the pending connect was cancelled by disconnect",
+                    ),
+                    BlockedOp::Read(_) => (
+                        BleErrorCategory::OperationAborted,
+                        "the held read was aborted by disconnect",
+                    ),
                 };
-                events.push(BleEvent::CommandCompleted {
-                    command_id: bleng_core::CommandId { value: cmd },
-                    error: Some(BleEventError {
-                        category: BleErrorCategory::Cancelled,
-                        message: message.to_owned(),
-                        platform_details: None,
-                    }),
-                });
+                events.push(bleng_backend_kit::command_completed(
+                    bleng_core::CommandId { value: cmd },
+                    Some(bleng_backend_kit::event_error(category, message)),
+                ));
             }
-            events.push(BleEvent::ConnectionStateChanged {
-                command_id: Some(command.command_id),
-                connection_id: command.connection_id,
-                result: ConnectionStateResult::Ok {
-                    state: ConnectionState::Disconnected,
-                },
-            });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            bleng_backend_kit::push_disconnect_succeeded(
+                events,
+                command.command_id,
+                command.connection_id,
+            );
             Ok(())
         })
     }
 
     fn discover_gatt(&self, command: DiscoverGattCommand) -> Result<(), CommandDispatchError> {
-        let database =
-            self.gatt_database(command.connection_id.value, command.gatt_session_id.value);
+        let database = gatt_database(command.connection_id.value, command.gatt_session_id.value);
         self.shared.act(|state, events| {
             state.require_open()?;
-            if let Some(link) = state.links.get_mut(&command.connection_id.value) {
+            let prev_session = {
+                let link = state.require_link_mut(command.connection_id)?;
                 link.clear_subscription();
-                link.gatt_session = Some(command.gatt_session_id);
+                link.gatt_session.replace(command.gatt_session_id)
+            };
+            if let Some(prev) = prev_session {
+                state.retire_held_reads(
+                    command.connection_id,
+                    Some(prev),
+                    "the held read was aborted by GATT rediscovery",
+                    events,
+                );
             }
             events.push(BleEvent::GattDiscovered {
                 command_id: command.command_id,
                 database,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -635,7 +409,7 @@ impl FakeBackend {
                 .gatt_values
                 .get(&command.characteristic_id.value)
                 .cloned()
-                .unwrap_or_else(|| FAKE_INITIAL_VALUE.to_vec());
+                .unwrap_or_else(|| crate::model::FAKE_INITIAL_VALUE.to_vec());
             events.push(BleEvent::CharacteristicRead {
                 command_id: command.command_id,
                 connection_id: command.connection_id,
@@ -643,10 +417,10 @@ impl FakeBackend {
                 characteristic_id: command.characteristic_id,
                 value,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -673,10 +447,10 @@ impl FakeBackend {
                 gatt_session_id: command.gatt_session_id,
                 characteristic_id: command.characteristic_id,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -684,15 +458,16 @@ impl FakeBackend {
     fn read_descriptor(&self, command: ReadDescriptorCommand) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            state.require_gatt_session(
+            let link = state.require_descriptor(
                 command.connection_id,
                 command.gatt_session_id,
+                command.characteristic_id,
+                command.descriptor_id,
                 "read descriptor",
             )?;
-            let value = state
-                .links
-                .get(&command.connection_id.value)
-                .and_then(|link| link.descriptor_values.get(&command.descriptor_id.value))
+            let value = link
+                .descriptor_values
+                .get(&command.descriptor_id.value)
                 .cloned()
                 .unwrap_or_else(|| CCCD_NONE.to_vec());
             events.push(BleEvent::DescriptorRead {
@@ -703,10 +478,10 @@ impl FakeBackend {
                 descriptor_id: command.descriptor_id,
                 value,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -717,9 +492,11 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            state.require_gatt_session(
+            state.require_descriptor(
                 command.connection_id,
                 command.gatt_session_id,
+                command.characteristic_id,
+                command.descriptor_id,
                 "write descriptor",
             )?;
             if let Some(link) = state.links.get_mut(&command.connection_id.value) {
@@ -733,10 +510,10 @@ impl FakeBackend {
                 characteristic_id: command.characteristic_id,
                 descriptor_id: command.descriptor_id,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -783,12 +560,12 @@ impl FakeBackend {
                         NotificationModeRequest::RequireIndication => NotificationMode::Indication,
                     };
                     let value = match actual_mode {
-                        NotificationMode::Notification => CCCD_NOTIFICATION,
-                        NotificationMode::Indication => CCCD_INDICATION,
+                        NotificationMode::Notification => crate::model::CCCD_NOTIFICATION,
+                        NotificationMode::Indication => crate::model::CCCD_INDICATION,
                     };
                     link.subscription = Some(command.subscription_id);
                     link.descriptor_values
-                        .insert(FAKE_DESCRIPTOR_ID, value.to_vec());
+                        .insert(crate::model::FAKE_DESCRIPTOR_ID, value.to_vec());
                     events.push(BleEvent::NotificationStateChanged {
                         command_id: command.command_id,
                         connection_id: command.connection_id,
@@ -799,10 +576,10 @@ impl FakeBackend {
                             actual_mode: Some(actual_mode),
                         },
                     });
-                    events.push(BleEvent::CommandCompleted {
-                        command_id: command.command_id,
-                        error: None,
-                    });
+                    events.push(bleng_backend_kit::command_completed(
+                        command.command_id,
+                        None,
+                    ));
                     events.push(BleEvent::NotificationReceived {
                         connection_id: command.connection_id,
                         gatt_session_id: command.gatt_session_id,
@@ -824,10 +601,10 @@ impl FakeBackend {
                     });
                 }
             }
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -835,15 +612,16 @@ impl FakeBackend {
     fn read_rssi(&self, command: ReadRssiCommand) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
+            state.require_link(command.connection_id)?;
             events.push(BleEvent::RssiRead {
                 command_id: command.command_id,
                 connection_id: command.connection_id,
-                rssi: FAKE_RSSI,
+                rssi: crate::model::FAKE_RSSI,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -851,18 +629,14 @@ impl FakeBackend {
     fn mtu(&self, command: MtuCommand) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
+            let link = state.require_link_mut(command.connection_id)?;
             let mtu = match command.request {
                 Some(requested) => {
                     let negotiated = requested.min(FAKE_MAX_MTU);
-                    if let Some(link) = state.links.get_mut(&command.connection_id.value) {
-                        link.mtu = negotiated;
-                    }
+                    link.mtu = negotiated;
                     negotiated
                 }
-                None => state
-                    .links
-                    .get(&command.connection_id.value)
-                    .map_or(FAKE_MAX_MTU, |link| link.mtu),
+                None => link.mtu,
             };
             events.push(BleEvent::MtuRead {
                 command_id: command.command_id,
@@ -873,10 +647,10 @@ impl FakeBackend {
                     maximum_write_without_response: Some(mtu.saturating_sub(3)),
                 },
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -893,35 +667,27 @@ impl FakeBackend {
         }
         self.shared.act(|state, events| {
             state.require_open()?;
-            let default_phy = PhyInfo {
-                tx_phy: BlePhy::Le1m,
-                rx_phy: BlePhy::Le1m,
-            };
+            let link = state.require_link_mut(command.connection_id)?;
             let info = match command.request {
                 Some(pref) => {
                     let negotiated = PhyInfo {
                         tx_phy: negotiate(pref.tx),
                         rx_phy: negotiate(pref.rx),
                     };
-                    if let Some(link) = state.links.get_mut(&command.connection_id.value) {
-                        link.phy = negotiated;
-                    }
+                    link.phy = negotiated;
                     negotiated
                 }
-                None => state
-                    .links
-                    .get(&command.connection_id.value)
-                    .map_or(default_phy, |link| link.phy),
+                None => link.phy,
             };
             events.push(BleEvent::PhyRead {
                 command_id: command.command_id,
                 connection_id: command.connection_id,
                 info,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -932,11 +698,12 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
+            state.require_link(command.connection_id)?;
             let _ = command.priority;
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -944,10 +711,7 @@ impl FakeBackend {
     fn create_bond(&self, command: CreateBondCommand) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            let peripheral_id = state
-                .links
-                .get(&command.connection_id.value)
-                .map_or(FAKE_PERIPHERAL_ID, |link| link.peripheral_id);
+            let peripheral_id = state.require_link(command.connection_id)?.peripheral_id;
             state.bonded.insert(peripheral_id);
             for bond_state in [BondState::Bonding, BondState::Bonded] {
                 events.push(BleEvent::BondStateChanged {
@@ -956,10 +720,10 @@ impl FakeBackend {
                     state: bond_state,
                 });
             }
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -967,20 +731,17 @@ impl FakeBackend {
     fn remove_bond(&self, command: RemoveBondCommand) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            let peripheral_id = state
-                .links
-                .get(&command.connection_id.value)
-                .map_or(FAKE_PERIPHERAL_ID, |link| link.peripheral_id);
+            let peripheral_id = state.require_link(command.connection_id)?.peripheral_id;
             state.bonded.remove(&peripheral_id);
             events.push(BleEvent::BondStateChanged {
                 command_id: Some(command.command_id),
                 connection_id: command.connection_id,
                 state: BondState::None,
             });
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -991,24 +752,27 @@ impl FakeBackend {
     ) -> Result<(), CommandDispatchError> {
         self.shared.act(|state, events| {
             state.require_open()?;
-            if let Some(session) =
-                state
-                    .links
-                    .get_mut(&command.connection_id.value)
-                    .and_then(|link| {
-                        link.clear_subscription();
-                        link.gatt_session.take()
-                    })
-            {
+            let session = {
+                let link = state.require_link_mut(command.connection_id)?;
+                link.clear_subscription();
+                link.gatt_session.take()
+            };
+            if let Some(session) = session {
+                state.retire_held_reads(
+                    command.connection_id,
+                    Some(session),
+                    "the held read was aborted by GATT cache refresh",
+                    events,
+                );
                 events.push(BleEvent::GattInvalidated {
                     connection_id: command.connection_id,
                     gatt_session_id: session,
                 });
             }
-            events.push(BleEvent::CommandCompleted {
-                command_id: command.command_id,
-                error: None,
-            });
+            events.push(bleng_backend_kit::command_completed(
+                command.command_id,
+                None,
+            ));
             Ok(())
         })
     }
@@ -1083,24 +847,19 @@ impl BleBackend for FakeBackend {
                 BlockedOp::Connect(_) => "the peer never answered; the connect was cancelled",
                 BlockedOp::Read(_) => "the held read was cancelled",
             };
-            let error = BleEventError {
-                category: BleErrorCategory::Cancelled,
-                message: message.to_owned(),
-                platform_details: None,
-            };
-            if let BlockedOp::Connect(connection_id) = op {
-                events.push(BleEvent::ConnectionStateChanged {
-                    command_id: Some(request.target_command_id),
+            let error = bleng_backend_kit::event_error(BleErrorCategory::Cancelled, message);
+            match op {
+                BlockedOp::Connect(connection_id) => bleng_backend_kit::push_connect_failed(
+                    events,
+                    request.target_command_id,
                     connection_id,
-                    result: ConnectionStateResult::Err {
-                        error: error.clone(),
-                    },
-                });
+                    error,
+                ),
+                BlockedOp::Read(_) => events.push(bleng_backend_kit::command_completed(
+                    request.target_command_id,
+                    Some(error),
+                )),
             }
-            events.push(BleEvent::CommandCompleted {
-                command_id: request.target_command_id,
-                error: Some(error),
-            });
             Ok(CancelOutcome::Requested)
         })
     }

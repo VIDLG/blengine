@@ -187,6 +187,7 @@ impl WaiterSender {
 /// the matching actor reservation remains alive after this entry is retired.
 struct WaiterEntry {
     fails_on_disconnect: bool,
+    is_teardown: bool,
     result_tx: WaiterSender,
     deferred_result: Option<WaiterOutcome>,
 }
@@ -209,13 +210,38 @@ impl WaiterRegistry {
         fails_on_disconnect: bool,
         result_tx: WaiterSender,
     ) -> Result<(), WaiterError> {
+        self.register_sender_inner(command_id, fails_on_disconnect, false, result_tx)
+    }
+
+    pub(crate) fn register_teardown_sender(
+        &mut self,
+        command_id: CommandId,
+        fails_on_disconnect: bool,
+        result_tx: WaiterSender,
+    ) -> Result<(), WaiterError> {
+        self.register_sender_inner(command_id, fails_on_disconnect, true, result_tx)
+    }
+
+    fn register_sender_inner(
+        &mut self,
+        command_id: CommandId,
+        fails_on_disconnect: bool,
+        is_teardown: bool,
+        result_tx: WaiterSender,
+    ) -> Result<(), WaiterError> {
         let error = if let Some(reason) = self.closed {
             Some(reason.into())
         } else if command_id.value == 0 || self.pending.contains_key(&command_id) {
             Some(WaiterError::InvalidCommandId)
         } else {
             self.pending.retain(|_, entry| !entry.result_tx.is_closed());
-            (self.pending.len() >= MAX_PENDING).then_some(WaiterError::CapacityExceeded)
+            let ordinary_pending = self
+                .pending
+                .values()
+                .filter(|entry| !entry.is_teardown)
+                .count();
+            (!is_teardown && ordinary_pending >= MAX_PENDING)
+                .then_some(WaiterError::CapacityExceeded)
         };
         if let Some(error) = error {
             return Err(error);
@@ -224,6 +250,7 @@ impl WaiterRegistry {
             command_id,
             WaiterEntry {
                 fails_on_disconnect,
+                is_teardown,
                 result_tx,
                 deferred_result: None,
             },

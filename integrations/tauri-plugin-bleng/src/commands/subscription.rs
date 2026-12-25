@@ -2,9 +2,9 @@ use super::*;
 
 /// Submits an enable-subscription. The confirmed mode is [`wait_subscription_enabled`]; values and
 /// the subscription's end are pulled with [`subscription_next`].
-#[tauri::command]
-pub async fn begin_subscription(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn begin_subscription_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     connection: String,
     session: String,
     characteristic: String,
@@ -15,7 +15,7 @@ pub async fn begin_subscription(
     let session_id = id_arg(&session, "session")?;
     let characteristic_id = id_arg(&characteristic, "characteristic")?;
     let bleng = state.owner()?;
-    let reservation = state.reserve_submission(&bleng)?;
+    let reservation = state.reserve_submission_for_webview(&bleng, owner_webview)?;
     let handoff = bleng
         .begin_enable_notifications_lane(
             ConnectionId {
@@ -40,27 +40,42 @@ pub async fn begin_subscription(
     Ok(OperationView { operation })
 }
 
+#[cfg(test)]
+pub async fn begin_subscription(
+    state: State<'_, Arc<HostState>>,
+    connection: String,
+    session: String,
+    characteristic: String,
+    mode: NotificationModeRequest,
+) -> CommandResult<OperationView> {
+    begin_subscription_for_webview(&state, None, connection, session, characteristic, mode).await
+}
+
 /// Consumes an enable-subscription: the platform's mode, plus the lane registered with the
 /// submission, so a value the peer sent while this wait was pending is already readable.
-#[tauri::command]
-pub async fn wait_subscription_enabled(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn wait_subscription_enabled_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<SubscriptionView> {
     if state.is_retired() {
         return Err(Failure::shutting_down());
     }
-    let wait_guard = state.begin_wait(operation)?;
-    let SubscriptionEnable {
-        command,
-        delivery,
-        target,
-    } = wait_guard
-        .clone_submitted()
-        .into_enable_subscription()
-        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_subscription_enabled"))?;
     let budget = timeout_of(timeout_ms)?;
+    let (
+        wait_guard,
+        SubscriptionEnable {
+            command,
+            delivery,
+            target,
+        },
+    ) = state.begin_wait_matching_for_webview(
+        operation,
+        owner_webview,
+        "wait_subscription_enabled",
+        Submitted::into_enable_subscription,
+    )?;
     wait_guard
         .wait_and_install(command, budget, move |state, subscription| {
             let id = subscription.subscription.value;
@@ -78,6 +93,15 @@ pub async fn wait_subscription_enabled(
             view
         })
         .await
+}
+
+#[cfg(test)]
+pub async fn wait_subscription_enabled(
+    state: State<'_, Arc<HostState>>,
+    operation: u64,
+    timeout_ms: Option<u64>,
+) -> CommandResult<SubscriptionView> {
+    wait_subscription_enabled_for_webview(&state, None, operation, timeout_ms).await
 }
 
 pub(crate) fn subscription_pull_failure(
@@ -176,9 +200,9 @@ pub async fn detach_subscription(
 }
 
 /// Submits a disable for a subscription this window opened.
-#[tauri::command]
-pub async fn begin_disable_subscription(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn begin_disable_subscription_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     subscription: String,
 ) -> CommandResult<OperationView> {
     let bleng = state.owner()?;
@@ -187,7 +211,7 @@ pub async fn begin_disable_subscription(
         .subscription(subscription)
         .ok_or_else(|| Failure::no_subscription(subscription))?;
     let target = entry.target;
-    let reservation = state.reserve_submission(&bleng)?;
+    let reservation = state.reserve_submission_for_webview(&bleng, owner_webview)?;
     let command = match bleng.begin_disable_notifications(
         ConnectionId {
             value: target.connection,
@@ -210,4 +234,12 @@ pub async fn begin_disable_subscription(
         subscription,
     })?;
     Ok(OperationView { operation })
+}
+
+#[cfg(test)]
+pub async fn begin_disable_subscription(
+    state: State<'_, Arc<HostState>>,
+    subscription: String,
+) -> CommandResult<OperationView> {
+    begin_disable_subscription_for_webview(&state, None, subscription).await
 }

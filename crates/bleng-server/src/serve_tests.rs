@@ -2874,7 +2874,7 @@ async fn reattach_before_hello_blocks_scan_events_done_and_send_to_lease() {
         lease.hello_completed = true;
         lease.observing = true;
         lease.owner = true;
-        let (active, _, _, _) =
+        let (active, _controls) =
             ActiveScan::new(scan_session, id.clone(), lease_id, lease.public_label());
         state.scan = Some(active);
     }
@@ -2991,11 +2991,13 @@ async fn scan_start_lost_race_stops_losing_scan_even_if_dispatch_dropped() {
     backend.arm_hold_scan_start();
     let slot = OperationSlot::new();
     let mut start_fut = Box::pin(daemon.scan_start(
-        &slot,
-        &id,
-        lease_id,
-        session_token,
-        &tx,
+        scan::ScanClient {
+            slot: &slot,
+            current: &id,
+            lease_id,
+            session_token,
+            tx: &tx,
+        },
         Some(30_000),
         ScanOptions::default(),
     ));
@@ -3009,7 +3011,7 @@ async fn scan_start_lost_race_stops_losing_scan_even_if_dispatch_dropped() {
     // Simulate another lease winning the race and filling `tx` so `send_frame(Busy).await` blocks.
     {
         let mut state = daemon.lock_state();
-        let (active, _, _, _) = ActiveScan::new(
+        let (active, _controls) = ActiveScan::new(
             ScanSessionId { value: 999 },
             "other".to_owned(),
             999,
@@ -3154,11 +3156,13 @@ async fn orphan_scan_guard_drop_outside_tokio_runtime_does_not_panic() {
     let mut start_fut = Box::pin(async move {
         daemon_for_fut
             .scan_start(
-                &slot,
-                &id_for_fut,
-                lease_id,
-                session_token,
-                &tx,
+                scan::ScanClient {
+                    slot: &slot,
+                    current: &id_for_fut,
+                    lease_id,
+                    session_token,
+                    tx: &tx,
+                },
                 Some(30_000),
                 ScanOptions::default(),
             )
@@ -3207,11 +3211,13 @@ async fn dropping_scan_start_after_backend_completion_still_reaps_physical_scan(
     let mut start_fut = Box::pin(async move {
         daemon_for_fut
             .scan_start(
-                &slot,
-                &id_for_fut,
-                lease_id,
-                session_token,
-                &tx,
+                scan::ScanClient {
+                    slot: &slot,
+                    current: &id_for_fut,
+                    lease_id,
+                    session_token,
+                    tx: &tx,
+                },
                 Some(30_000),
                 ScanOptions::default(),
             )
@@ -3393,4 +3399,320 @@ async fn spawn_tracked_after_abort_refuses_new_tasks_and_allows_backend_disposal
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(backend.dispose_count(), 1);
+}
+
+#[tokio::test]
+async fn probe_owner_times_out_when_listener_stalls_without_reply() {
+    let socket = socket_path("probe-timeout");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let accept_task = tokio::spawn(async move {
+        let _accepted = listener.accept().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let started = tokio::time::Instant::now();
+    let probed = super::probe_owner(&socket).await;
+    assert_eq!(probed, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "probe_owner must stay bounded even when peer never replies"
+    );
+
+    accept_task.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn serve_once_with_shutdown_unlinks_socket_and_disposes_backend_on_signal() {
+    let socket = socket_path("once-shutdown");
+    let backend = ControllableFakeBackend::new();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn({
+        let socket = socket.clone();
+        let backend = Arc::clone(&backend);
+        async move {
+            super::serve_once_with_shutdown(
+                OwnerSource::backend(backend as Arc<dyn BleBackend>, "fake"),
+                &socket,
+                ServeOptions {
+                    grace: Duration::from_millis(200),
+                    queue_capacity: 16,
+                    verbose: false,
+                },
+                async move {
+                    let _ = stop_rx.await;
+                },
+            )
+            .await
+        }
+    });
+
+    wait_for_socket(&socket).await;
+    let _ = stop_tx.send(());
+    server.await.expect("join").expect("clean shutdown");
+    assert!(!socket.exists(), "socket must be unlinked on shutdown");
+    assert_eq!(backend.dispose_count(), 1);
+}
+
+#[tokio::test]
+async fn daemon_wide_auto_connect_cap_prevents_multi_lease_waiter_exhaustion() {
+    let socket = socket_path("auto-global-limit");
+    let backend = ControllableFakeBackend::new();
+    let server_backend = Arc::clone(&backend);
+    let server_socket = socket.clone();
+    let server = tokio::spawn(async move {
+        serve_with(
+            OwnerSource::backend(server_backend, "fake"),
+            &server_socket,
+            ServeOptions {
+                grace: Duration::from_millis(200),
+                queue_capacity: 16,
+                verbose: false,
+            },
+        )
+        .await
+    });
+    wait_for_socket(&socket).await;
+
+    let mut client_a = Conn::open(&socket).await;
+    let mut client_b = Conn::open(&socket).await;
+    let mut client_c = Conn::open(&socket).await;
+    client_a.hello(None).await;
+    client_b.hello(None).await;
+    client_c.hello(None).await;
+
+    // Two clients fill MAX_TOTAL_AUTO_CONNECTS (16 + 16 = 32).
+    for n in 1..=MAX_AUTO_CONNECTS_PER_LEASE {
+        client_a
+            .send(&ClientRequest::Connect {
+                request_id: Some(format!("a-{n}")),
+                peripheral: n.to_string(),
+                auto_connect: true,
+                timeout_ms: None,
+            })
+            .await;
+    }
+    for n in 1..=MAX_AUTO_CONNECTS_PER_LEASE {
+        client_b
+            .send(&ClientRequest::Connect {
+                request_id: Some(format!("b-{n}")),
+                peripheral: (100 + n).to_string(),
+                auto_connect: true,
+                timeout_ms: None,
+            })
+            .await;
+    }
+    // Fence both clients so all 32 auto-connects are registered before client_c tries #33.
+    client_a
+        .send(&ClientRequest::QueryDevices {
+            kind: crate::protocol::DeviceQueryKind::Connected,
+            services: Vec::new(),
+        })
+        .await;
+    assert!(matches!(client_a.recv().await, ServerFrame::Devices { .. }));
+    client_b
+        .send(&ClientRequest::QueryDevices {
+            kind: crate::protocol::DeviceQueryKind::Connected,
+            services: Vec::new(),
+        })
+        .await;
+    assert!(matches!(client_b.recv().await, ServerFrame::Devices { .. }));
+
+    // Client C's 1st auto-connect exceeds daemon-wide MAX_TOTAL_AUTO_CONNECTS (32), while
+    // ordinary foreground requests still succeed cleanly.
+    client_c
+        .send(&ClientRequest::Connect {
+            request_id: Some("c-1".into()),
+            peripheral: "301".into(),
+            auto_connect: true,
+            timeout_ms: None,
+        })
+        .await;
+    let frame = client_c.recv().await;
+    assert!(
+        matches!(
+            frame,
+            ServerFrame::Error {
+                category: ErrorCategory::Request,
+                request_id: Some(ref id),
+                ..
+            } if id == "c-1"
+        ),
+        "expected daemon-wide auto_connect cap rejection, got {frame:?}"
+    );
+    client_c
+        .send(&ClientRequest::QueryDevices {
+            kind: crate::protocol::DeviceQueryKind::Connected,
+            services: Vec::new(),
+        })
+        .await;
+    assert!(matches!(client_c.recv().await, ServerFrame::Devices { .. }));
+
+    assert_eq!(
+        backend
+            .auto_submissions
+            .load(std::sync::atomic::Ordering::Relaxed),
+        MAX_TOTAL_AUTO_CONNECTS
+    );
+
+    for client in [&mut client_a, &mut client_b, &mut client_c] {
+        client.send(&ClientRequest::Quit).await;
+        assert_eq!(client.recv().await, ServerFrame::Bye);
+    }
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
+}
+
+#[tokio::test]
+async fn scan_stop_returns_stop_requested_when_auto_stop_is_already_draining() {
+    let backend = ControllableFakeBackend::new();
+    let daemon = Daemon::new(
+        OwnerSource::backend(Arc::clone(&backend) as Arc<dyn BleBackend>, "fake"),
+        ServeOptions {
+            grace: Duration::from_millis(200),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (tx, mut rx) = mpsc::channel(16);
+    let (id, lease_id, session_token, _close) = daemon.open_lease(&tx).expect("open lease");
+    {
+        let mut state = daemon.lock_state();
+        state.leases.get_mut(&id).expect("lease").hello_completed = true;
+    }
+
+    let slot = OperationSlot::new();
+    let control = daemon
+        .scan_start(
+            scan::ScanClient {
+                slot: &slot,
+                current: &id,
+                lease_id,
+                session_token,
+                tx: &tx,
+            },
+            Some(30_000),
+            ScanOptions::default(),
+        )
+        .await;
+    assert!(matches!(control, Control::Continue));
+    let started_session = match rx.recv().await {
+        Some(ServerFrame::ScanStarted { session }) => session,
+        other => panic!("expected ScanStarted, got {other:?}"),
+    };
+
+    // Simulate `run_scan` entering its bounded-window auto-stop drain loop right as the owner
+    // sends `ScanStop`.
+    {
+        let state = daemon.lock_state();
+        state
+            .scan
+            .as_ref()
+            .expect("active scan")
+            .stopping
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    let stop_control = daemon.scan_stop(&slot, &id, lease_id, &tx).await;
+    assert!(matches!(stop_control, Control::Continue));
+    assert_eq!(
+        rx.recv().await,
+        Some(ServerFrame::StopRequested {
+            session: started_session,
+        })
+    );
+
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn probe_owner_drains_bye_so_daemon_releases_lease_immediately() {
+    let socket = socket_path("probe-clean-quit");
+    let backend = Arc::new(bleng_backend_in_memory::FakeBackend::new());
+    let daemon = Daemon::new(
+        OwnerSource::backend(backend, "fake"),
+        ServeOptions {
+            grace: Duration::from_secs(10),
+            queue_capacity: 16,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+
+    let (_guard, _uds) = unix::start_uds(Arc::clone(&daemon), &socket)
+        .await
+        .expect("start uds");
+
+    let answer = unix::probe_owner(&socket).await;
+    assert!(answer.is_some(), "probe_owner must identify live daemon");
+
+    // Clean Quit must remove the lease immediately instead of holding it in the 10s grace window.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if daemon.lock_state().leases.is_empty() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "probe_owner must not leave a grace lease behind"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    daemon.shutdown_host().await.expect("clean shutdown");
+}
+
+#[tokio::test]
+async fn probe_owner_preserves_received_hello_when_bye_drain_is_slow() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::UnixListener;
+    use tokio_util::codec::Framed;
+
+    let socket = socket_path("probe-slow-bye");
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).expect("bind test uds");
+
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut framed = Framed::new(stream, crate::frame::ServerCodec::new());
+        let _hello = framed.next().await;
+        // Reply after 350ms (within the 500ms probe window), then stall without sending Bye
+        // so the 200ms Bye drain extends past 500ms total wall time.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        framed
+            .send(ServerFrame::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                contract_version: bleng_core::BLENG_CONTRACT_VERSION,
+                client_id: "slow-bye-peer".to_owned(),
+                platform: bleng_core::Platform::Test,
+                adapter: bleng_core::AdapterSnapshot {
+                    state: bleng_core::AdapterState::PoweredOn,
+                    scan_authorization: bleng_core::AuthorizationState::Authorized,
+                    connection_authorization: bleng_core::AuthorizationState::Authorized,
+                    name: None,
+                },
+                scan: ScanState::Idle,
+                connections: Vec::new(),
+                subscriptions: Vec::new(),
+            })
+            .await
+            .expect("send hello");
+        let _quit = framed.next().await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    });
+
+    let answer = unix::probe_owner(&socket).await;
+    assert!(
+        answer
+            .as_deref()
+            .is_some_and(|text| text.contains("slow-bye-peer")),
+        "slow Bye drain must not discard an already-received Hello: {answer:?}"
+    );
+
+    let _ = peer.await;
+    let _ = std::fs::remove_file(&socket);
 }

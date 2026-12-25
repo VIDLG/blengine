@@ -5,18 +5,29 @@
 
 use super::*;
 
+pub(super) struct ScanClient<'a> {
+    pub(super) slot: &'a OperationSlot,
+    pub(super) current: &'a str,
+    pub(super) lease_id: u64,
+    pub(super) session_token: u64,
+    pub(super) tx: &'a mpsc::Sender<ServerFrame>,
+}
+
 impl Daemon {
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn scan_start(
         self: &Arc<Self>,
-        slot: &OperationSlot,
-        current: &str,
-        lease_id: u64,
-        session_token: u64,
-        tx: &mpsc::Sender<ServerFrame>,
+        client: ScanClient<'_>,
         millis: Option<u64>,
         options: ScanOptions,
     ) -> Control {
+        let daemon = self;
+        let ScanClient {
+            slot,
+            current,
+            lease_id,
+            session_token,
+            tx,
+        } = client;
         if let Some(ms) = millis
             && (ms == 0 || ms > MAX_SCAN_MILLIS)
         {
@@ -28,24 +39,24 @@ impl Daemon {
             return Control::Continue;
         }
         let busy = {
-            let state = self.lock_state();
+            let state = daemon.lock_state();
             state.scan.as_ref().map(|active| active.owner_label.clone())
         };
         if let Some(owner) = busy {
-            self.log("scan.busy", &format!("id={current} owner={owner}"));
+            daemon.log("scan.busy", &format!("id={current} owner={owner}"));
             send_frame(tx, &ServerFrame::Busy { owner }).await;
             return Control::Continue;
         }
 
         let filter_count = filter_predicate_count(&options);
-        let handoff = match self.bleng.begin_scan_lane(options) {
+        let handoff = match daemon.bleng.begin_scan_lane(options) {
             Ok(handoff) => handoff,
             Err(error) => {
                 send_host_error(tx, error).await;
                 return Control::Continue;
             }
         };
-        let started = self
+        let started = daemon
             .wait_operation_with_reaper(
                 slot,
                 Arc::clone(&handoff.operation),
@@ -65,11 +76,7 @@ impl Daemon {
         };
 
         enum StartOutcome {
-            Won {
-                stop_requested: Arc<std::sync::atomic::AtomicBool>,
-                stop_trigger: Arc<tokio::sync::Notify>,
-                done_tx: tokio::sync::watch::Sender<bool>,
-            },
+            Won(super::ActiveScanControls),
             WonOverflowed,
             WonClosed,
             Lost(String),
@@ -77,7 +84,7 @@ impl Daemon {
         }
         let outcome =
             {
-                let mut state = self.lock_state();
+                let mut state = daemon.lock_state();
                 if let Some(active) = &state.scan {
                     StartOutcome::Lost(active.owner_label.clone())
                 } else if let Some(lease) = state.leases.get_mut(current).filter(|lease| {
@@ -91,14 +98,10 @@ impl Daemon {
                             let owner_label = lease.public_label();
                             lease.observing = true;
                             lease.owner = true;
-                            let (active, stop_requested, stop_trigger, done_tx) =
+                            let (active, controls) =
                                 ActiveScan::new(session, current.to_owned(), lease_id, owner_label);
                             state.scan = Some(active);
-                            StartOutcome::Won {
-                                stop_requested,
-                                stop_trigger,
-                                done_tx,
-                            }
+                            StartOutcome::Won(controls)
                         }
                         Err(mpsc::error::TrySendError::Full(_)) => StartOutcome::WonOverflowed,
                         Err(mpsc::error::TrySendError::Closed(_)) => StartOutcome::WonClosed,
@@ -110,63 +113,53 @@ impl Daemon {
 
         match outcome {
             StartOutcome::LeaseGone => {
-                let daemon = Arc::clone(self);
-                self.spawn_tracked(async move {
-                    daemon.stop_scan_best_effort(session).await;
+                let daemon = Arc::clone(daemon);
+                daemon.spawn_tracked({
+                    let daemon = Arc::clone(&daemon);
+                    async move {
+                        daemon.stop_scan_best_effort(session).await;
+                    }
                 });
                 return Control::Close;
             }
             StartOutcome::WonClosed => {
                 // The client's writer closed while `begin_scan_lane` waited; stop the physical
                 // scan in a tracked task and treat as abrupt transport drop (preserving grace).
-                let daemon = Arc::clone(self);
-                self.spawn_tracked(async move {
-                    daemon.stop_scan_best_effort(session).await;
+                let bg = Arc::clone(daemon);
+                daemon.spawn_tracked(async move {
+                    bg.stop_scan_best_effort(session).await;
                 });
                 return Control::Abrupt;
             }
             StartOutcome::WonOverflowed => {
-                let daemon = Arc::clone(self);
+                let bg = Arc::clone(daemon);
                 let owner = current.to_owned();
-                self.spawn_tracked(async move {
-                    daemon.stop_scan_best_effort(session).await;
-                    daemon.handle_overflow(vec![(owner, lease_id)]).await;
+                daemon.spawn_tracked(async move {
+                    bg.stop_scan_best_effort(session).await;
+                    bg.handle_overflow(vec![(owner, lease_id)]).await;
                 });
                 return Control::Close;
             }
             StartOutcome::Lost(owner) => {
                 // Another client won the race; stop the scan we just started before awaiting
                 // `Busy` delivery so dropping `dispatch` cannot orphan the physical scan.
-                let daemon = Arc::clone(self);
-                self.spawn_tracked(async move {
-                    daemon.stop_scan_best_effort(session).await;
+                let bg = Arc::clone(daemon);
+                daemon.spawn_tracked(async move {
+                    bg.stop_scan_best_effort(session).await;
                 });
                 send_frame(tx, &ServerFrame::Busy { owner }).await;
             }
-            StartOutcome::Won {
-                stop_requested,
-                stop_trigger,
-                done_tx,
-            } => {
-                self.log(
+            StartOutcome::Won(controls) => {
+                daemon.log(
                     "scan.start",
                     &format!(
                         "id={current} session={} window_ms={millis:?} filters={filter_count}",
                         session.value
                     ),
                 );
-                let daemon = Arc::clone(self);
-                self.spawn_tracked(async move {
-                    daemon
-                        .run_scan(
-                            handoff,
-                            session,
-                            millis,
-                            stop_requested,
-                            stop_trigger,
-                            done_tx,
-                        )
-                        .await;
+                let bg = Arc::clone(daemon);
+                daemon.spawn_tracked(async move {
+                    bg.run_scan(handoff, session, millis, controls).await;
                 });
             }
         }
@@ -217,7 +210,10 @@ impl Daemon {
         tx: &mpsc::Sender<ServerFrame>,
     ) -> Control {
         enum Outcome {
-            Stop(ScanSessionId),
+            Stop {
+                session: ScanSessionId,
+                stopping: Arc<std::sync::atomic::AtomicBool>,
+            },
             NotOwner,
             Idle,
         }
@@ -225,14 +221,31 @@ impl Daemon {
             let state = self.lock_state();
             match &state.scan {
                 Some(active) if active.owner == current && active.owner_lease_id == lease_id => {
-                    Outcome::Stop(active.session)
+                    Outcome::Stop {
+                        session: active.session,
+                        stopping: Arc::clone(&active.stopping),
+                    }
                 }
                 Some(_) => Outcome::NotOwner,
                 None => Outcome::Idle,
             }
         };
         match outcome {
-            Outcome::Stop(session) => {
+            Outcome::Stop { session, stopping } => {
+                if stopping.load(std::sync::atomic::Ordering::Acquire) {
+                    self.log(
+                        "scan.stop",
+                        &format!("id={current} session={} (already-stopping)", session.value),
+                    );
+                    send_frame(
+                        tx,
+                        &ServerFrame::StopRequested {
+                            session: session.value.to_string(),
+                        },
+                    )
+                    .await;
+                    return Control::Continue;
+                }
                 match slot
                     .wait(
                         self,
@@ -254,6 +267,26 @@ impl Daemon {
                         )
                         .await
                     }
+                    Err(BlengError::Busy { .. })
+                        if stopping.load(std::sync::atomic::Ordering::Acquire) =>
+                    {
+                        self.log(
+                            "scan.stop",
+                            &format!("id={current} session={} (raced-auto-stop)", session.value),
+                        );
+                        send_frame(
+                            tx,
+                            &ServerFrame::StopRequested {
+                                session: session.value.to_string(),
+                            },
+                        )
+                        .await
+                    }
+                    Err(BlengError::NotReady {
+                        reason: bleng::BlengNotReadyReason::ScanNotActive,
+                    }) => {
+                        send_request_error(tx, "no active scan").await;
+                    }
                     Err(error) => send_host_error(tx, error).await,
                 }
             }
@@ -273,10 +306,14 @@ impl Daemon {
         handoff: ScanHandoff,
         session: ScanSessionId,
         millis: Option<u64>,
-        stop_requested: Arc<std::sync::atomic::AtomicBool>,
-        stop_trigger: Arc<tokio::sync::Notify>,
-        done_tx: tokio::sync::watch::Sender<bool>,
+        controls: super::ActiveScanControls,
     ) {
+        let super::ActiveScanControls {
+            stop_requested,
+            stopping,
+            stop_trigger,
+            done_tx,
+        } = controls;
         let deadline = millis.and_then(|value| {
             tokio::time::Instant::now().checked_add(Duration::from_millis(value))
         });
@@ -335,6 +372,7 @@ impl Daemon {
             }
         }
         if !stopped && !self.is_shutting_down() {
+            stopping.store(true, std::sync::atomic::Ordering::Release);
             // Ensure the physical scan has actually ended before publishing `ScanDone` and
             // clearing `state.scan`. If a concurrent `ScanStop` holds the stop slot (`ScanBusy`),
             // wait on `wait_native_ended()` (which works even after `ScanDelivery` overflow) and
@@ -352,10 +390,12 @@ impl Daemon {
                     .max(1);
                 let stop_result = match self.bleng.begin_stop_scan(session) {
                     Ok(op) => {
+                        // Await `op.wait()` rather than breaking early on `wait_native_ended()` so
+                        // `StopReservation` retires on `CommandCompleted` before `ScanDone` lets
+                        // callers start the next scan.
                         tokio::select! {
                             biased;
                             () = self.wait_shutdown() => break,
-                            () = handoff.delivery.wait_native_ended() => break,
                             res = op.wait(remaining_ms) => res,
                         }
                     }
@@ -373,7 +413,7 @@ impl Daemon {
                             }
                         }
                     }
-                    Err(BlengError::Busy { .. }) => {
+                    Err(BlengError::Busy { .. } | BlengError::ResourceExhausted { .. }) => {
                         let retry_wait = remaining.min(Duration::from_millis(50));
                         tokio::select! {
                             biased;
@@ -516,67 +556,5 @@ impl Daemon {
     pub(super) fn finish_scan(self: &Arc<Self>, session: ScanSessionId) -> Vec<(String, u64)> {
         let mut state = self.lock_state();
         Self::complete_scan_locked(&mut state, session)
-    }
-
-    /// Removes overflowed leases fail-closed: their connection is signalled to
-    /// end and, if a removed lease owned the scan, that session is returned so the
-    /// caller stops it on the native host before `ScanDone` is published.
-    pub(super) fn evict(self: &Arc<Self>, ids: Vec<(String, u64)>) -> Vec<ScanSessionId> {
-        let mut sessions = Vec::new();
-        let mut teardowns = Vec::new();
-        {
-            let mut state = self.lock_state();
-            for (id, lease_id) in ids {
-                let matches_lease = state
-                    .leases
-                    .get(&id)
-                    .is_some_and(|lease| lease.lease_id == lease_id);
-                if !matches_lease {
-                    continue;
-                }
-                if let Some(lease) = state.leases.remove(&id) {
-                    lease.close.signal();
-                    let owned_session = state
-                        .scan
-                        .as_ref()
-                        .filter(|active| active.owner_lease_id == lease.lease_id)
-                        .map(|active| active.session);
-                    if let Some(session) = owned_session {
-                        sessions.push(session);
-                    }
-                    teardowns.push(Teardown::from(lease));
-                }
-            }
-        }
-        for teardown in teardowns {
-            self.spawn_teardown(teardown);
-        }
-        sessions
-    }
-
-    pub(super) async fn handle_overflow(self: &Arc<Self>, overflowed: Vec<(String, u64)>) {
-        let _ = self.handle_overflow_for_scan(overflowed, None).await;
-    }
-
-    /// Processes overflowed leases. When called from `run_scan` for `current_scan`, returns `true`
-    /// if the scan's own owner was evicted instead of awaiting `stop_scan_and_wait(current_scan)`
-    /// (which would wait on `run_scan` itself).
-    async fn handle_overflow_for_scan(
-        self: &Arc<Self>,
-        overflowed: Vec<(String, u64)>,
-        current_scan: Option<ScanSessionId>,
-    ) -> bool {
-        if overflowed.is_empty() || self.is_shutting_down() {
-            return false;
-        }
-        let mut stop_current = false;
-        for session in self.evict(overflowed) {
-            if current_scan == Some(session) {
-                stop_current = true;
-            } else {
-                self.stop_scan_and_wait(session).await;
-            }
-        }
-        stop_current
     }
 }

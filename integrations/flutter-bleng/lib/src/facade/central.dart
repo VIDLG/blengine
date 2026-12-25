@@ -73,11 +73,24 @@ class BlengStartupCleanupException extends BlengOperationException {
   final Future<void> Function() close;
 }
 
+bool _bindingsInitialized = false;
+
+void _ensureNativeBindingsInitialized() {
+  if (_bindingsInitialized) {
+    return;
+  }
+  core.ensureInitialized();
+  ffi.ensureInitialized();
+  _bindingsInitialized = true;
+}
+
 ffi.CentralInterface _defaultCentralFactory() {
   if (io.Platform.isIOS || io.Platform.isMacOS) {
+    _ensureNativeBindingsInitialized();
     return ffi.Central.nativeApple();
   }
   if (io.Platform.isAndroid) {
+    _ensureNativeBindingsInitialized();
     return ffi.Central.nativeAndroid();
   }
   throw BlengOperationException(
@@ -123,12 +136,16 @@ Future<BlengCentral> createBlengCentralForTesting({
     // outlives engine detachment.
     await lifecycle.hold(central.ownerId());
     held = true;
+    // The native lifecycle plugin now owns process-level teardown on Hot Restart / detach.
+    // Detach the Dart NativeFinalizer immediately so GC of the BlengCentral wrapper while child
+    // capabilities (scans, connections, GATT sessions) stay referenced cannot kill a live owner.
+    _detachOwnerFinalizer(finalizerToken);
+    finalizerToken = null;
     final started = await central.start();
     return BlengCentral._(
       central,
       started.adapterSnapshot,
       lifecycle,
-      finalizerToken,
     );
   } catch (error) {
     final failure = error is BlengOperationException
@@ -190,13 +207,11 @@ class BlengCentral {
     this._central,
     this.adapter,
     this._lifecycle,
-    this._finalizerToken,
   );
 
   final core.AdapterSnapshot adapter;
   final BlengLifecycleBridge _lifecycle;
   ffi.CentralInterface? _central;
-  _OwnerFinalizerToken? _finalizerToken;
   Future<void>? _closing;
   bool _closingRequested = false;
 
@@ -247,11 +262,9 @@ class BlengCentral {
     final pending = _shutdownCentral(
       central,
       _lifecycle,
-      finalizerToken: _finalizerToken,
     ).then((receipt) {
       if (receipt.closed) {
         _central = null;
-        _finalizerToken = null;
       } else {
         _closing = null;
       }

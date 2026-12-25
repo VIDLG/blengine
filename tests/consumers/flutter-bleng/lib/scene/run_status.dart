@@ -48,16 +48,17 @@ const List<String> runStatusKeys = <String>[
 const String runStatusNone = 'none';
 const String runStatusUnknown = 'unknown';
 
-final RegExp _platformIdentityRe = RegExp(r'\[([^/\]\s:]+)/([^\]\s:]+)');
+final RegExp _platformIdentityRe = RegExp(r'\[([^/\]\s:]+)/([^\]\s:]+)(?:[^\]]*)\]$');
 final RegExp _domainIdentityRe = RegExp(r'^([a-z]+)/([a-z0-9_.]+)');
 
 String failureIdentity(String text) {
-  if (text.trim().isEmpty) return runStatusNone;
-  final platform = _platformIdentityRe.firstMatch(text);
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return runStatusNone;
+  final platform = _platformIdentityRe.firstMatch(trimmed);
   if (platform != null && platform.group(1) != null && platform.group(2) != null) {
     return '${platform.group(1)!.toLowerCase()}/${platform.group(2)!}';
   }
-  final domain = _domainIdentityRe.firstMatch(text);
+  final domain = _domainIdentityRe.firstMatch(trimmed);
   if (domain != null && domain.group(1) != null && domain.group(2) != null) {
     return '${domain.group(1)!}/${domain.group(2)!}';
   }

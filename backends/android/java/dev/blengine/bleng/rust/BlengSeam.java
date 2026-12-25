@@ -70,6 +70,8 @@ public final class BlengSeam {
     private static final Object SCAN_LOCK = new Object();
     private static BluetoothLeScanner scanner;
     private static ForwardingCallback callback;
+    /** Monotonic watermark preventing a stale `startScan` from stopping a newer backend's scan. */
+    private static long latestScanClient = 0L;
 
     private static final Object BOND_LOCK = new Object();
     private static BroadcastReceiver bondReceiver;
@@ -257,6 +259,10 @@ public final class BlengSeam {
         }
         ForwardingCallback previous;
         synchronized (SCAN_LOCK) {
+            if (client <= latestScanClient) {
+                throw new IllegalStateException("stale scan client");
+            }
+            latestScanClient = client;
             previous = callback;
         }
         if (previous != null) {
@@ -291,6 +297,9 @@ public final class BlengSeam {
         }
         ForwardingCallback forwarding = new ForwardingCallback(client);
         synchronized (SCAN_LOCK) {
+            if (client < latestScanClient) {
+                throw new IllegalStateException("stale scan client");
+            }
             scanner = started;
             callback = forwarding;
         }
@@ -307,12 +316,12 @@ public final class BlengSeam {
         }
         boolean superseded;
         synchronized (SCAN_LOCK) {
-            superseded = callback != forwarding;
+            superseded = callback != forwarding && !forwarding.stoppedByFailure;
         }
         if (superseded) {
             try {
                 started.stopScan(forwarding);
-            } catch (IllegalStateException | SecurityException error) {
+            } catch (RuntimeException error) {
                 Log.w(TAG, "startScan superseded stopScan: " + error);
             }
         }
@@ -336,7 +345,7 @@ public final class BlengSeam {
         }
         try {
             stopped.stopScan(forwarding);
-        } catch (IllegalStateException | SecurityException error) {
+        } catch (RuntimeException error) {
             Log.w(TAG, "stopScan: " + error);
         }
     }
@@ -356,7 +365,7 @@ public final class BlengSeam {
         }
         try {
             stopped.stopScan(forwarding);
-        } catch (IllegalStateException | SecurityException error) {
+        } catch (RuntimeException error) {
             Log.w(TAG, "stopAnyScan: " + error);
         }
     }
@@ -389,9 +398,7 @@ public final class BlengSeam {
         byte[] manufacturer = manufacturerEntries(record);
         byte[] serviceData = serviceDataEntries(record);
         final int flags =
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                        ? FLAG_CONNECTABLE_KNOWN | (result.isConnectable() ? FLAG_CONNECTABLE : 0)
-                        : 0;
+                FLAG_CONNECTABLE_KNOWN | (result.isConnectable() ? FLAG_CONNECTABLE : 0);
         return blob("advertisement", out -> {
             out.writeByte(address.length);
             out.write(address, 0, address.length);
@@ -472,6 +479,7 @@ public final class BlengSeam {
 
     private static final class ForwardingCallback extends ScanCallback {
         private final long client;
+        private volatile boolean stoppedByFailure;
 
         ForwardingCallback(long client) {
             this.client = client;
@@ -506,8 +514,11 @@ public final class BlengSeam {
 
         @Override
         public void onScanFailed(int errorCode) {
-            if (!isActive()) {
-                return;
+            synchronized (SCAN_LOCK) {
+                if (callback != this) {
+                    return;
+                }
+                stoppedByFailure = true;
             }
             // A scan-manager error may leave a successful registration in mLeScanClients.
             try {
@@ -775,8 +786,12 @@ public final class BlengSeam {
             if (characteristic == null) {
                 return false;
             }
-            return gatt.writeCharacteristic(characteristic, value, writeType)
-                    == BluetoothStatusCodes.SUCCESS;
+            int status = gatt.writeCharacteristic(characteristic, value, writeType);
+            if (status == BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION) {
+                throw new SecurityException(
+                        "writeCharacteristic: missing BLUETOOTH_CONNECT permission");
+            }
+            return status == BluetoothStatusCodes.SUCCESS;
         }
         // On API < 33, `BluetoothGatt` mutates `characteristic.mValue` inside `onNotify` on
         // `gattCallbackHandler`. Run legacy `setValue` + `writeCharacteristic` on the same
@@ -855,7 +870,12 @@ public final class BlengSeam {
             if (target == null) {
                 return false;
             }
-            return gatt.writeDescriptor(target, value) == BluetoothStatusCodes.SUCCESS;
+            int status = gatt.writeDescriptor(target, value);
+            if (status == BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION) {
+                throw new SecurityException(
+                        "writeDescriptor: missing BLUETOOTH_CONNECT permission");
+            }
+            return status == BluetoothStatusCodes.SUCCESS;
         }
         return runOnGattHandlerSync(
                 () -> {
@@ -872,14 +892,28 @@ public final class BlengSeam {
                 });
     }
 
+    private static List<BluetoothGattDescriptor> validDescriptors(
+            BluetoothGattCharacteristic characteristic) {
+        List<BluetoothGattDescriptor> raw = characteristic.getDescriptors();
+        List<BluetoothGattDescriptor> valid = new ArrayList<>();
+        if (raw != null) {
+            for (BluetoothGattDescriptor item : raw) {
+                if (item != null && item.getUuid() != null) {
+                    valid.add(item);
+                }
+            }
+        }
+        return valid;
+    }
+
     private static BluetoothGattDescriptor descriptor(
             long connection, BluetoothGatt gatt, int instance, int index) {
         BluetoothGattCharacteristic characteristic = characteristic(connection, instance);
         if (characteristic == null) {
             return null;
         }
-        List<BluetoothGattDescriptor> list = characteristic.getDescriptors();
-        if (list == null || index < 0 || index >= list.size()) {
+        List<BluetoothGattDescriptor> list = validDescriptors(characteristic);
+        if (index < 0 || index >= list.size()) {
             return null;
         }
         return list.get(index);
@@ -909,7 +943,13 @@ public final class BlengSeam {
                 invalidateTopologyCache(connection, false);
             }
             return refreshed;
-        } catch (IllegalAccessException | java.lang.reflect.InvocationTargetException error) {
+        } catch (java.lang.reflect.InvocationTargetException error) {
+            if (error.getCause() instanceof SecurityException) {
+                throw (SecurityException) error.getCause();
+            }
+            Log.w(TAG, "refresh: " + error);
+            return false;
+        } catch (IllegalAccessException error) {
             Log.w(TAG, "refresh: " + error);
             return false;
         }
@@ -977,9 +1017,6 @@ public final class BlengSeam {
     @SuppressWarnings("deprecation")
     private static void rememberCompanionDevices(
             Context context, java.util.Map<String, DeviceRow> rows) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return;
-        }
         CompanionDeviceManager companion = context.getSystemService(CompanionDeviceManager.class);
         if (companion == null) {
             return;
@@ -1126,19 +1163,28 @@ public final class BlengSeam {
     }
 
     private static void pruneLatestBondTokensLocked() {
-        if (latestBondTokens.size() <= MAX_BOND_TOKEN_ENTRIES) {
-            return;
-        }
-        java.util.Iterator<Map.Entry<String, Long>> it = latestBondTokens.entrySet().iterator();
-        while (latestBondTokens.size() > MAX_BOND_TOKEN_ENTRIES && it.hasNext()) {
-            Map.Entry<String, Long> entry = it.next();
-            if (pendingPins.containsKey(entry.getKey())) {
-                continue;
+        while (latestBondTokens.size() > MAX_BOND_TOKEN_ENTRIES) {
+            // Always evict the lowest inactive token so `evictedBondTokenWatermark` never
+            // jumps ahead of a newer concurrent in-flight bond request for another peer.
+            String oldestKey = null;
+            long oldestToken = Long.MAX_VALUE;
+            for (Map.Entry<String, Long> entry : latestBondTokens.entrySet()) {
+                if (pendingPins.containsKey(entry.getKey())) {
+                    continue;
+                }
+                long value = entry.getValue();
+                if (oldestKey == null || value < oldestToken) {
+                    oldestKey = entry.getKey();
+                    oldestToken = value;
+                }
             }
-            if (entry.getValue() > evictedBondTokenWatermark) {
-                evictedBondTokenWatermark = entry.getValue();
+            if (oldestKey == null) {
+                break;
             }
-            it.remove();
+            latestBondTokens.remove(oldestKey);
+            if (oldestToken > evictedBondTokenWatermark) {
+                evictedBondTokenWatermark = oldestToken;
+            }
         }
     }
 
@@ -1193,7 +1239,12 @@ public final class BlengSeam {
                     clearPendingPin(normalized, token);
                 }
                 return started;
-            } catch (IllegalArgumentException | SecurityException refused) {
+            } catch (SecurityException refused) {
+                if (normalized != null) {
+                    clearPendingPin(normalized, token);
+                }
+                throw refused;
+            } catch (IllegalArgumentException refused) {
                 if (normalized != null) {
                     clearPendingPin(normalized, token);
                 }
@@ -1231,7 +1282,15 @@ public final class BlengSeam {
             BluetoothDevice device = value.getRemoteDevice(address);
             java.lang.reflect.Method method = device.getClass().getMethod("removeBond");
             return Boolean.TRUE.equals(method.invoke(device));
-        } catch (ReflectiveOperationException | IllegalArgumentException | SecurityException refused) {
+        } catch (java.lang.reflect.InvocationTargetException refused) {
+            if (refused.getCause() instanceof SecurityException) {
+                throw (SecurityException) refused.getCause();
+            }
+            Log.w(TAG, "removeBond: " + refused);
+            return false;
+        } catch (SecurityException refused) {
+            throw refused;
+        } catch (ReflectiveOperationException | IllegalArgumentException refused) {
             Log.w(TAG, "removeBond: " + refused);
             return false;
         }
@@ -1442,16 +1501,8 @@ public final class BlengSeam {
                             writeUuid(out, characteristic.getUuid());
                             out.writeShort(characteristic.getProperties());
                             out.writeInt(characteristic.getInstanceId());
-                            List<BluetoothGattDescriptor> rawDescriptors =
-                                    characteristic.getDescriptors();
-                            List<BluetoothGattDescriptor> descriptors = new ArrayList<>();
-                            if (rawDescriptors != null) {
-                                for (BluetoothGattDescriptor descriptor : rawDescriptors) {
-                                    if (descriptor != null && descriptor.getUuid() != null) {
-                                        descriptors.add(descriptor);
-                                    }
-                                }
-                            }
+                            List<BluetoothGattDescriptor> descriptors =
+                                    validDescriptors(characteristic);
                             out.writeShort(descriptors.size());
                             for (BluetoothGattDescriptor descriptor : descriptors) {
                                 writeUuid(out, descriptor.getUuid());
@@ -1477,10 +1528,7 @@ public final class BlengSeam {
         if (characteristic == null) {
             return -1;
         }
-        List<BluetoothGattDescriptor> list = characteristic.getDescriptors();
-        if (list == null) {
-            return -1;
-        }
+        List<BluetoothGattDescriptor> list = validDescriptors(characteristic);
         for (int index = 0; index < list.size(); index++) {
             if (list.get(index) == descriptor) {
                 return index;

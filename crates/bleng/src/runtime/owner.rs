@@ -5,7 +5,10 @@ use std::{
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU8, AtomicUsize, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -53,9 +56,88 @@ pub(crate) enum TaskFailure {
     WorkerStopped,
 }
 
+const TASK_RUNNING: u8 = 0;
+const TASK_FINISHED: u8 = 1;
+const TASK_ABORTED: u8 = 2;
+
+/// Tracks private-runtime tasks aborted by a dropped caller future until their destructors
+/// (such as `PullGuard`) finish unwinding on `bleng-owner`.
+pub(crate) struct AbortedTasks {
+    pending: AtomicUsize,
+    drained: watch::Sender<u64>,
+}
+
+impl AbortedTasks {
+    fn new() -> Self {
+        let (drained, _) = watch::channel(0);
+        Self {
+            pending: AtomicUsize::new(0),
+            drained,
+        }
+    }
+
+    fn mark_aborted(&self, state: &AtomicU8) {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        if state
+            .compare_exchange(
+                TASK_RUNNING,
+                TASK_ABORTED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            self.finish_aborted();
+        }
+    }
+
+    fn mark_finished(&self, state: &AtomicU8) {
+        if state.swap(TASK_FINISHED, Ordering::AcqRel) == TASK_ABORTED {
+            self.finish_aborted();
+        }
+    }
+
+    fn finish_aborted(&self) {
+        self.pending.fetch_sub(1, Ordering::AcqRel);
+        self.drained.send_modify(|seq| *seq = seq.wrapping_add(1));
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire) > 0
+    }
+
+    pub(crate) async fn wait_drained(&self) {
+        if !self.has_pending() {
+            return;
+        }
+        let mut rx = self.drained.subscribe();
+        while self.has_pending() {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+struct RunTaskAbortGuard {
+    aborted_tasks: Arc<AbortedTasks>,
+    state: Arc<AtomicU8>,
+    armed: bool,
+}
+
+impl Drop for RunTaskAbortGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.aborted_tasks.mark_aborted(&self.state);
+        }
+    }
+}
+
 struct FaultOnTaskDrop<F: Future> {
     future: Option<Pin<Box<F>>>,
     lifecycle: Arc<RuntimeLifecycle>,
+    aborted_tasks: Arc<AbortedTasks>,
+    task_state: Arc<AtomicU8>,
 }
 
 impl<F: Future> FaultOnTaskDrop<F> {
@@ -84,6 +166,7 @@ impl<F: Future> FaultOnTaskDrop<F> {
 impl<F: Future> Drop for FaultOnTaskDrop<F> {
     fn drop(&mut self) {
         let _ = self.drop_future_catching_panic();
+        self.aborted_tasks.mark_finished(&self.task_state);
     }
 }
 
@@ -155,6 +238,7 @@ pub(crate) struct RuntimeOwner {
     lifecycle: Arc<RuntimeLifecycle>,
     observations: Arc<ObservationRouter>,
     capabilities: Arc<OnceLock<BackendCapabilities>>,
+    aborted_tasks: Arc<AbortedTasks>,
     shutdown_result_rx: watch::Receiver<Option<Result<(), CleanupError>>>,
 }
 
@@ -224,6 +308,7 @@ impl RuntimeOwner {
                 lifecycle,
                 observations,
                 capabilities,
+                aborted_tasks: Arc::new(AbortedTasks::new()),
                 shutdown_result_rx,
             },
             coordinator_abort,
@@ -344,14 +429,26 @@ impl RuntimeOwner {
         }
     }
 
+    pub(crate) fn aborted_tasks(&self) -> Arc<AbortedTasks> {
+        Arc::clone(&self.aborted_tasks)
+    }
+
     pub(crate) async fn run_task<T: Send + 'static>(
         self: &Arc<Self>,
         future: impl Future<Output = T> + Send + 'static,
     ) -> Result<T, TaskFailure> {
         let owner = Arc::clone(self);
+        let task_state = Arc::new(AtomicU8::new(TASK_RUNNING));
+        let mut abort_guard = RunTaskAbortGuard {
+            aborted_tasks: Arc::clone(&self.aborted_tasks),
+            state: Arc::clone(&task_state),
+            armed: true,
+        };
         let mut guarded = FaultOnTaskDrop {
             future: Some(Box::pin(future)),
             lifecycle: Arc::clone(&self.lifecycle),
+            aborted_tasks: Arc::clone(&self.aborted_tasks),
+            task_state,
         };
         let join_outcome = AbortOnDropHandle::new(owner.handle().spawn(async move {
             let task_outcome = std::future::poll_fn(|cx| guarded.poll_catching_panic(cx)).await;
@@ -362,6 +459,7 @@ impl RuntimeOwner {
             task_outcome
         }))
         .await;
+        abort_guard.armed = false;
         drop(owner);
         match join_outcome {
             Ok(task_outcome) => task_outcome,

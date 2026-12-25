@@ -7,7 +7,7 @@ pub(crate) async fn shutdown_signal() {
     use std::os::fd::{AsFd, AsRawFd};
     use std::os::unix::net::UnixStream;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use tokio::io::Interest;
     use tokio::io::unix::AsyncFd;
 
@@ -18,13 +18,80 @@ pub(crate) async fn shutdown_signal() {
 
     static SIGNAL_PIPE: OnceLock<Result<(UnixStream, UnixStream), ()>> = OnceLock::new();
     static SIGNAL_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+    static SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" {
         fn signal(sig: c_int, handler: usize) -> usize;
         fn write(fd: c_int, buf: *const u8, count: usize) -> isize;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "visionos",
+            target_os = "freebsd"
+        ))]
+        fn __error() -> *mut c_int;
+        #[cfg(any(target_os = "openbsd", target_os = "netbsd", target_os = "android"))]
+        fn __errno() -> *mut c_int;
+        #[cfg(any(target_os = "linux", target_os = "dragonfly"))]
+        fn __errno_location() -> *mut c_int;
+        #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+        fn ___errno() -> *mut c_int;
+    }
+
+    #[inline]
+    unsafe fn errno_ptr() -> Option<*mut c_int> {
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "visionos",
+            target_os = "freebsd"
+        ))]
+        {
+            Some(unsafe { __error() })
+        }
+        #[cfg(any(target_os = "openbsd", target_os = "netbsd", target_os = "android"))]
+        {
+            Some(unsafe { __errno() })
+        }
+        #[cfg(any(target_os = "linux", target_os = "dragonfly"))]
+        {
+            Some(unsafe { __errno_location() })
+        }
+        #[cfg(any(target_os = "solaris", target_os = "illumos"))]
+        {
+            Some(unsafe { ___errno() })
+        }
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "visionos",
+            target_os = "freebsd",
+            target_os = "dragonfly",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "android",
+            target_os = "linux",
+            target_os = "solaris",
+            target_os = "illumos"
+        )))]
+        {
+            None
+        }
     }
 
     extern "C" fn on_signal(sig: c_int) {
+        // Save and restore `errno` around async-signal-safe syscalls so the interrupted thread
+        // never observes a clobbered errno.
+        let errno_slot = unsafe { errno_ptr() };
+        let saved_errno = errno_slot.map(|ptr| unsafe { *ptr });
+
+        SIGNAL_RECEIVED.store(true, Ordering::Release);
         // Restore default disposition immediately so a second SIGINT/SIGTERM
         // force-terminates if graceful shutdown hangs.
         // SAFETY: `signal` and `write` are POSIX async-signal-safe; the socket fd is
@@ -40,17 +107,21 @@ pub(crate) async fn shutdown_signal() {
                 let _ = write(fd, &byte, 1);
             }
         }
+        if let (Some(ptr), Some(saved)) = (errno_slot, saved_errno) {
+            unsafe {
+                *ptr = saved;
+            }
+        }
     }
 
     struct SignalGuard {
         prev_int: usize,
         prev_term: usize,
-        received_signal: bool,
     }
 
     impl Drop for SignalGuard {
         fn drop(&mut self) {
-            if self.received_signal {
+            if SIGNAL_RECEIVED.load(Ordering::Acquire) {
                 // Keep default disposition active while graceful shutdown unwinds so a second
                 // signal terminates immediately.
                 unsafe {
@@ -84,6 +155,7 @@ pub(crate) async fn shutdown_signal() {
     // Drain any bytes left over from an earlier invocation before arming handlers.
     let mut drain = [0u8; 16];
     while (&*reader).read(&mut drain).is_ok_and(|n| n > 0) {}
+    SIGNAL_RECEIVED.store(false, Ordering::Release);
 
     SIGNAL_WRITE_FD.store(writer.as_raw_fd(), Ordering::Release);
     // SAFETY: `reader` is stored in a process-lifetime `OnceLock`, so its file descriptor stays
@@ -95,14 +167,19 @@ pub(crate) async fn shutdown_signal() {
         return;
     };
 
-    // SAFETY: `on_signal` is async-signal-safe and restores default dispositions on delivery.
-    let mut guard = unsafe {
+    // SAFETY: `on_signal` is async-signal-safe, preserves `errno`, and restores default
+    // dispositions on delivery. If `SIGINT` arrived between installing `SIGINT` and `SIGTERM`,
+    // re-apply `SIG_DFL` to both so the second install never leaves `SIGTERM` re-armed.
+    let _guard = unsafe {
         let prev_int = signal(SIGINT, on_signal as *const () as usize);
         let prev_term = signal(SIGTERM, on_signal as *const () as usize);
+        if SIGNAL_RECEIVED.load(Ordering::Acquire) {
+            signal(SIGINT, SIG_DFL);
+            signal(SIGTERM, SIG_DFL);
+        }
         SignalGuard {
             prev_int,
             prev_term,
-            received_signal: false,
         }
     };
 
@@ -112,10 +189,7 @@ pub(crate) async fn shutdown_signal() {
         };
         let mut buf = [0u8; 16];
         match (&*reader).read(&mut buf) {
-            Ok(n) if n > 0 => {
-                guard.received_signal = true;
-                return;
-            }
+            Ok(n) if n > 0 => return,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 ready.clear_ready();
             }

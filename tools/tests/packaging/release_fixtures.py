@@ -20,7 +20,22 @@ def write_release_apple(directory: Path) -> Path:
     source = write_swift_package(directory, slices=tuple(slices))
     libraries = []
     for identifier, (platform, architectures) in slices.items():
+        headers = (
+            source
+            / "BlengFfiNative.xcframework"
+            / identifier
+            / "Headers"
+            / "BlengFfiNative"
+        )
+        headers.mkdir(parents=True, exist_ok=True)
+        (headers / "module.modulemap").write_text(
+            'module bleng_coreFFI {\n    header "bleng_coreFFI.h"\n}\n',
+            encoding="utf-8",
+        )
+        (headers / "bleng_coreFFI.h").write_text("// core\n", encoding="utf-8")
+        (headers / "bleng_ffiFFI.h").write_text("// ffi\n", encoding="utf-8")
         library = {
+            "HeadersPath": "Headers",
             "LibraryIdentifier": identifier,
             "LibraryPath": "libfake.a",
             "SupportedPlatform": platform,
@@ -69,6 +84,7 @@ def write_aar(
                 + bytes(9)
                 + b"\x03\x00"
                 + machine.to_bytes(2, "little")
+                + bytes(44)
             )
             archive.writestr(f"jni/{abi}/libbleng_ffi.so", header)
 

@@ -56,13 +56,14 @@ use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString,
 };
 
-use crate::backend::Controller;
 use crate::connection::{self, ConnectTransition};
 use crate::discovery::{self, DiscoveryReply};
 use crate::gatt;
 use crate::mapper;
 use crate::model::State;
-use crate::shared::{fail_closed_after_panic, identifier_of, matches_options};
+use crate::recovery::Controller;
+use crate::shared::{identifier_of, matches_options};
+use crate::watchdog::fail_closed_after_panic;
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -564,38 +565,40 @@ impl Delegate {
         body: impl FnOnce(),
     ) {
         let _queue_guard = DelegateQueueGuard::enter_ptr(self.ivars().as_ptr());
-        let Err(payload) = panic::catch_unwind(AssertUnwindSafe(body)) else {
-            return;
-        };
-        let recovery = panic::catch_unwind(AssertUnwindSafe(|| {
-            let message = payload
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("non-string panic payload");
-            tracing::error!(
-                target: "bleng_backend_apple::delegate",
-                callback,
-                panic = message,
-                "a CoreBluetooth delegate callback panicked; the backend contained it and fails closed"
-            );
-            self.act(|state, events| {
-                let identifier = peripheral.map(identifier_of);
-                fail_closed_after_panic(state, callback, identifier.as_deref(), events);
-            });
-        }));
-        if let Err(second) = recovery {
-            // Never drop a payload whose destructor could unwind here.
-            std::mem::forget(second);
-            let _ = panic::catch_unwind(|| {
+        objc2::rc::autoreleasepool(|_| {
+            let Err(payload) = panic::catch_unwind(AssertUnwindSafe(body)) else {
+                return;
+            };
+            let recovery = panic::catch_unwind(AssertUnwindSafe(|| {
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("non-string panic payload");
                 tracing::error!(
                     target: "bleng_backend_apple::delegate",
                     callback,
-                    "failing closed after a contained delegate panic panicked too; the callback was dropped"
+                    panic = message,
+                    "a CoreBluetooth delegate callback panicked; the backend contained it and fails closed"
                 );
-            });
-        }
-        std::mem::forget(payload);
+                self.act(|state, events| {
+                    let identifier = peripheral.map(identifier_of);
+                    fail_closed_after_panic(state, callback, identifier.as_deref(), events);
+                });
+            }));
+            if let Err(second) = recovery {
+                // Never drop a payload whose destructor could unwind here.
+                std::mem::forget(second);
+                let _ = panic::catch_unwind(|| {
+                    tracing::error!(
+                        target: "bleng_backend_apple::delegate",
+                        callback,
+                        "failing closed after a contained delegate panic panicked too; the callback was dropped"
+                    );
+                });
+            }
+            std::mem::forget(payload);
+        });
     }
 
     /// Runs a peripheral-scoped callback for the connection that owns `peripheral`, if any, under

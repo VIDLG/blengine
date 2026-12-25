@@ -20,11 +20,10 @@ import { BlengOperationError } from '../operation'
 import {
   adapterBridgeFailure,
   centralClosedFailure,
-  resolveTimeoutMs,
   toFfiFailure,
   toStreamEnd,
 } from './errors'
-import { pullLaneEvents } from './events'
+import { SinglePullCursor } from './events'
 
 /**
  * Adapter observation lane over the generated `CentralAdapterObservation` proxy.
@@ -52,34 +51,29 @@ export function beginAdapterObservation(owner: LaneOwner): BlengAdapterObservati
 }
 
 class CentralAdapterObservationFacade implements BlengAdapterObservation {
-  constructor(private readonly observation: CentralAdapterObservationLike) {}
+  private readonly cursor: SinglePullCursor<ForeignAdapterObservation, BlengAdapterEvent>
 
-  async nextEvent(timeoutMs?: number): Promise<BlengAdapterEvent> {
-    const budget = resolveTimeoutMs(timeoutMs)
-    try {
-      return toAdapterEvent(await this.observation.nextObservation(budget))
-    } catch (error) {
-      if (error instanceof BlengOperationError) {
-        throw error
-      }
-      throw new BlengOperationError(toFfiFailure(error, 'Native adapter bridge failed.'))
-    }
+  constructor(observation: CentralAdapterObservationLike) {
+    this.cursor = new SinglePullCursor<ForeignAdapterObservation, BlengAdapterEvent>({
+      busyMessage: 'another adapter observation pull is pending',
+      bridgeMessage: 'Native adapter bridge failed.',
+      detachedEvent: () => ({ kind: 'ended', ended: { reason: 'detached' } }),
+      pullRaw: (budget) => observation.nextObservation(budget),
+      decode: toAdapterEvent,
+      detachNative: () => observation.detach(),
+    })
+  }
+
+  nextEvent(timeoutMs?: number): Promise<BlengAdapterEvent> {
+    return this.cursor.nextEvent(timeoutMs)
   }
 
   events(options?: BlengEventsOptions): AsyncIterable<BlengAdapterEvent> {
-    return pullLaneEvents(
-      (timeoutMs) => this.nextEvent(timeoutMs),
-      () => this.detach(),
-      options,
-    )
+    return this.cursor.events(options)
   }
 
   detach(): void {
-    try {
-      this.observation.detach()
-    } catch {
-      // Detach is observation-only; nothing native to tear down.
-    }
+    this.cursor.detach()
   }
 }
 

@@ -241,6 +241,12 @@ def release_app(
     finally:
         cleanup = lease.finish_observation(primary_error, finalize_owned=lambda: None)
         receipt["lease_cleanup_errors"] = cleanup
+        if cleanup:
+            receipt["status"] = "failed"
+            if receipt["error"] is None:
+                receipt["error"] = (
+                    f"FormalAppCleanupError: cleanup lease did not release: {cleanup}"
+                )
         (output / "cleanup.json").write_text(
             json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )

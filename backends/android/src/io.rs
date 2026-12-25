@@ -417,8 +417,8 @@ pub(crate) fn on_dispatch_failed(
     let timers = state.timers.clone();
     if let Some(link) = state.links.get_mut(&connection)
         && link
-            .orphan
-            .as_ref()
+            .orphans
+            .io()
             .is_some_and(|op| op.command_id() == command)
     {
         // The operation was already retired by `onServiceChanged`/`refreshGatt`, and JNI failed
@@ -447,7 +447,12 @@ pub(crate) fn cancel_queued(
     target: CommandId,
     events: &mut Vec<BleEvent>,
 ) -> (CancelOutcome, Vec<NativeAction>) {
-    if state.init_command == Some(target) {
+    if state.init_command == Some(target)
+        || state
+            .scan_start
+            .as_ref()
+            .is_some_and(|pending| pending.command == target)
+    {
         return (CancelOutcome::NotCancellable, Vec::new());
     }
     if state
@@ -483,7 +488,7 @@ pub(crate) fn cancel_queued(
     for link in state.links.values() {
         let is_disconnect = matches!(
             link.phase,
-            LinkPhase::Disconnecting { command, .. } if command == target
+            LinkPhase::Disconnecting { command } if command == target
         );
         if link
             .io
@@ -492,6 +497,8 @@ pub(crate) fn cancel_queued(
             || link
                 .pending_discovery
                 .is_some_and(|pending| pending.command == target)
+            || link.refreshing_gatt == Some(target)
+            || link.pending_priority == Some(target)
             || link.connect_command == Some(target)
             || is_disconnect
         {
@@ -532,7 +539,7 @@ fn finish_active_io(
 ) -> Vec<NativeAction> {
     let timers = state.timers.clone();
     if let Some(link) = state.links.get_mut(&connection)
-        && link.orphan.as_ref().is_some_and(|op| op.key() == key)
+        && link.orphans.io().is_some_and(|op| op.key() == key)
     {
         link.clear_orphan_io(connection, timers.as_ref());
         return vec![NativeAction::DriveIo(connection)];

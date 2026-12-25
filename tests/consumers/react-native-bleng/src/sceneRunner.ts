@@ -104,6 +104,12 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
+function monotonicMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
 function defaultBridge(): SceneBridge | undefined {
   const mod = NativeModules?.BlengSceneBridge as SceneBridge | undefined
   if (
@@ -183,12 +189,49 @@ function readAdvanceCounter(key: string): number {
   return Number.isFinite(n) ? n : 0
 }
 
+const MAX_STEP_TIMEOUT_MS = 86_400_000
+const MAX_STEP_TIMEOUT_SECS = MAX_STEP_TIMEOUT_MS / 1000
+const MAX_TAP_ATTEMPTS = 10_000
+
+function normalizeTimeoutMs(raw: number): number {
+  if (!Number.isFinite(raw) || raw >= MAX_STEP_TIMEOUT_MS) {
+    return MAX_STEP_TIMEOUT_MS
+  }
+  const ms = Math.ceil(raw)
+  return ms < 1 ? 1 : ms
+}
+
+function normalizeDurationSecsToMs(secs: number): number {
+  if (!Number.isFinite(secs) || secs >= MAX_STEP_TIMEOUT_SECS) {
+    return MAX_STEP_TIMEOUT_MS
+  }
+  return normalizeTimeoutMs(secs * 1000)
+}
+
+function normalizeDurationSecs(raw: unknown, fallbackSecs: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return fallbackSecs
+  }
+  return raw >= MAX_STEP_TIMEOUT_SECS ? MAX_STEP_TIMEOUT_SECS : raw
+}
+
+function normalizeMaxTaps(raw: unknown, fallback: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return fallback
+  }
+  if (raw >= MAX_TAP_ATTEMPTS) {
+    return MAX_TAP_ATTEMPTS
+  }
+  const taps = Math.ceil(raw)
+  return taps < 1 ? 1 : taps
+}
+
 function stepTimeoutMs(step: HarnessStep, defaultMs: number): number {
   if (typeof step.timeout_ms === 'number' && Number.isFinite(step.timeout_ms) && step.timeout_ms > 0) {
-    return step.timeout_ms
+    return normalizeTimeoutMs(step.timeout_ms)
   }
   if (typeof step.timeout === 'number' && Number.isFinite(step.timeout) && step.timeout > 0) {
-    return step.timeout * 1000
+    return normalizeDurationSecsToMs(step.timeout)
   }
   return defaultMs
 }
@@ -213,9 +256,9 @@ async function performHandoff(
   if (!acked) return
 
   const ackName = sequenced ? `${HANDOFF_DIR}/${padSeq(seq)}-${action}.ack` : `${HANDOFF_DIR}/${action}-applied`
-  const deadline = Date.now() + timeoutMs
+  const deadline = monotonicMs() + timeoutMs
   try {
-    while (Date.now() < deadline) {
+    while (monotonicMs() < deadline) {
       if (await bridge.exists(ackName)) return
       await sleep(POLL_MS)
     }
@@ -233,17 +276,27 @@ export async function executeHarnessPlan(
 ): Promise<SceneReceipt> {
   const platformOS = options?.platformOS ?? Platform.OS
   const startedAt = Date.now()
+  const runStartMono = monotonicMs()
   const records: StepRecord[] = []
   const observations: Record<string, string> = {}
   let failure: string | null = null
-  const defaultTimeout = plan.step_timeout_ms ?? DEFAULT_STEP_TIMEOUT_MS
+  const rawDefaultTimeout = plan.step_timeout_ms
+  const defaultTimeout =
+    typeof rawDefaultTimeout === 'number' &&
+    Number.isFinite(rawDefaultTimeout) &&
+    rawDefaultTimeout > 0
+      ? normalizeTimeoutMs(rawDefaultTimeout)
+      : DEFAULT_STEP_TIMEOUT_MS
   const sequenced = plan.sequenced_handoffs === true
   let handoffSeq = 0
   let inBackground = false
 
   await bridge.deletePath(HANDOFF_DIR)
   if (options?.resetBeforeRun !== false) {
-    await resetHarnessSurface()
+    const resetOk = await resetHarnessSurface()
+    if (!resetOk) {
+      failure = 'harness surface reset failed or timed out before scene start'
+    }
   }
 
   let probe: DualProbe | SystemProbe | undefined
@@ -257,7 +310,7 @@ export async function executeHarnessPlan(
   let index = 0
   while (failure === null && index < plan.steps.length) {
     const step = plan.steps[index]
-    const stepStart = Date.now()
+    const stepStart = monotonicMs()
     const timeoutMs = stepTimeoutMs(step, defaultTimeout)
     try {
       switch (step.op) {
@@ -273,7 +326,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { phase: step.phase, ...observed },
           })
           index += 1
@@ -289,7 +342,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { answered: false, reason: 'inproc-js' },
           })
           index += 1
@@ -311,7 +364,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { active: true },
           })
           index += 1
@@ -333,7 +386,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { handoff: action },
           })
           index += 1
@@ -341,7 +394,7 @@ export async function executeHarnessPlan(
         }
 
         case 'background': {
-          const seconds = typeof step.for === 'number' && step.for > 0 ? step.for : 3
+          const seconds = normalizeDurationSecs(step.for, 3)
           // Coalesce immediately following managed host handoffs (currently `publish`) + optional
           // `activate` into one compound host request on both iOS and Android. Any non-managed
           // handoff or payload-carrying handoff stops lookahead so nothing is silently dropped.
@@ -361,11 +414,7 @@ export async function executeHarnessPlan(
               ) {
                 afterDwell.push(next.action)
                 coalescedIndices.push(lookahead)
-                if (typeof next.timeout_ms === 'number') {
-                  maxCoalescedTimeoutMs = Math.max(maxCoalescedTimeoutMs, next.timeout_ms)
-                } else if (typeof next.timeout === 'number') {
-                  maxCoalescedTimeoutMs = Math.max(maxCoalescedTimeoutMs, Math.round(next.timeout * 1000))
-                }
+                maxCoalescedTimeoutMs = Math.max(maxCoalescedTimeoutMs, stepTimeoutMs(next, 0))
                 lookahead += 1
                 continue
               }
@@ -382,10 +431,14 @@ export async function executeHarnessPlan(
           const payload: Record<string, unknown> = { seconds }
           if (plan.run_id) payload.run_id = plan.run_id
           if (afterDwell.length > 0) payload.after_dwell = afterDwell
-          const bgTimeout = Math.max(timeoutMs, maxCoalescedTimeoutMs, (seconds + 45) * 1000)
+          const bgTimeout = Math.max(
+            timeoutMs,
+            maxCoalescedTimeoutMs,
+            normalizeDurationSecsToMs(seconds + 45),
+          )
           await performHandoff(bridge, handoffSeq, 'background', payload, bgTimeout, sequenced)
           inBackground = !afterDwell.includes('activate')
-          const elapsed = Date.now() - stepStart
+          const elapsed = Math.round(monotonicMs() - stepStart)
           records.push({
             index,
             op: step.op,
@@ -416,10 +469,10 @@ export async function executeHarnessPlan(
 
         case 'tap': {
           const id = step.id ?? ''
-          const deadline = Date.now() + timeoutMs
+          const deadline = monotonicMs() + timeoutMs
           let tapped = false
           let lastReason = `node ${id} absent`
-          while (Date.now() < deadline) {
+          while (monotonicMs() < deadline) {
             const node = getHarnessNode(id)
             if (node?.press) {
               const isDisabled = node.disabled ? node.disabled() : false
@@ -440,7 +493,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { tapped: id },
           })
           await sleep(1)
@@ -451,11 +504,13 @@ export async function executeHarnessPlan(
         case 'setText': {
           const id = step.id ?? ''
           const value = step.text ?? ''
-          const deadline = Date.now() + timeoutMs
+          const deadline = monotonicMs() + timeoutMs
           let applied = false
-          while (Date.now() < deadline) {
+          let hasTextReader = false
+          while (monotonicMs() < deadline) {
             const node = getHarnessNode(id)
             if (node?.setText) {
+              hasTextReader = typeof node.text === 'function'
               node.setText(value)
               applied = true
               break
@@ -465,15 +520,33 @@ export async function executeHarnessPlan(
           if (!applied) {
             throw new Error(`setText ${id} failed: input absent after ${timeoutMs}ms`)
           }
+          // Wait for React to commit the updated text into the synchronous layout registry
+          // so an immediately following `tap` never invokes a stale render closure.
+          if (hasTextReader) {
+            let committed = false
+            const commitDeadline = Math.min(deadline, monotonicMs() + 2_000)
+            while (monotonicMs() < commitDeadline) {
+              const current = getHarnessNode(id)
+              if (current?.text && current.text() === value) {
+                committed = true
+                break
+              }
+              await sleep(5)
+            }
+            if (!committed) {
+              throw new Error(`setText ${id} failed: updated value did not commit within 2000ms`)
+            }
+          } else {
+            await sleep(1)
+          }
           records.push({
             index,
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { typed: id, value },
           })
-          await sleep(1)
           index += 1
           break
         }
@@ -481,9 +554,9 @@ export async function executeHarnessPlan(
         case 'read': {
           const id = step.id ?? ''
           const alias = step.as ?? id
-          const deadline = Date.now() + timeoutMs
+          const deadline = monotonicMs() + timeoutMs
           let text: string | undefined
-          while (Date.now() < deadline) {
+          while (monotonicMs() < deadline) {
             const node = getHarnessNode(id)
             if (node?.text) {
               text = node.text()
@@ -500,7 +573,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { text, ...(id ? { [id]: text } : {}) },
           })
           index += 1
@@ -508,10 +581,10 @@ export async function executeHarnessPlan(
         }
 
         case 'wait': {
-          const deadline = Date.now() + timeoutMs
+          const deadline = monotonicMs() + timeoutMs
           let matched = false
           let lastObserved = ''
-          while (Date.now() < deadline) {
+          while (monotonicMs() < deadline) {
             const check = checkCondition(step)
             lastObserved = check.observed
             if (check.matched) {
@@ -530,7 +603,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { text: lastObserved, ...(step.id ? { [step.id]: lastObserved } : {}) },
           })
           index += 1
@@ -540,10 +613,10 @@ export async function executeHarnessPlan(
         case 'waitAny': {
           const candidates = step.any ?? []
           if (candidates.length === 0) throw new Error('waitAny requires non-empty any list')
-          const deadline = Date.now() + timeoutMs
+          const deadline = monotonicMs() + timeoutMs
           let matchedBranch = -1
           let lastObserved = ''
-          while (Date.now() < deadline) {
+          while (monotonicMs() < deadline) {
             for (let branch = 0; branch < candidates.length; branch += 1) {
               const check = checkCondition(candidates[branch])
               lastObserved = check.observed
@@ -563,7 +636,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { waitAny: String(matchedBranch), text: lastObserved },
           })
           index += 1
@@ -574,15 +647,15 @@ export async function executeHarnessPlan(
           const id = step.id ?? ''
           const until = step.until
           if (!until) throw new Error('tapUntil requires an until condition')
-          const maxTaps = typeof step.maxTaps === 'number' && step.maxTaps > 0 ? step.maxTaps : 40
+          const maxTaps = normalizeMaxTaps(step.maxTaps, 40)
           const advanceKey = step.advance
-          const deadline = Date.now() + timeoutMs
+          const deadline = monotonicMs() + timeoutMs
           let matched = false
           let lastObserved = ''
           let taps = 0
           const initialAdvance = advanceKey ? readAdvanceCounter(advanceKey) : 0
 
-          while (Date.now() < deadline) {
+          while (monotonicMs() < deadline) {
             if (!advanceKey || readAdvanceCounter(advanceKey) > initialAdvance) {
               const check = checkCondition(until)
               lastObserved = check.observed
@@ -593,8 +666,8 @@ export async function executeHarnessPlan(
             }
             if (taps >= maxTaps) {
               // Give the final tap a brief grace window to settle (matching Tauri `scene.rs`).
-              const finalGrace = Math.min(deadline, Date.now() + 1_500)
-              while (Date.now() < finalGrace) {
+              const finalGrace = Math.min(deadline, monotonicMs() + 1_500)
+              while (monotonicMs() < finalGrace) {
                 if (!advanceKey || readAdvanceCounter(advanceKey) > initialAdvance) {
                   const check = checkCondition(until)
                   lastObserved = check.observed
@@ -613,8 +686,8 @@ export async function executeHarnessPlan(
               button.press()
               taps += 1
               // Wait briefly for the triggered action to settle or advance its counter.
-              const settleDeadline = Math.min(deadline, Date.now() + (advanceKey ? 15_000 : 120))
-              while (Date.now() < settleDeadline) {
+              const settleDeadline = Math.min(deadline, monotonicMs() + (advanceKey ? 15_000 : 120))
+              while (monotonicMs() < settleDeadline) {
                 await sleep(POLL_MS)
                 if (advanceKey) {
                   if (readAdvanceCounter(advanceKey) > beforeTap) break
@@ -636,7 +709,7 @@ export async function executeHarnessPlan(
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: {
               ...(until.id ? { [until.id]: `exists label=${lastObserved}` } : {}),
               taps,
@@ -648,12 +721,12 @@ export async function executeHarnessPlan(
         }
 
         case 'still': {
-          const seconds = typeof step.for === 'number' && step.for > 0 ? step.for : 1
-          const waitDeadline = Date.now() + timeoutMs
+          const seconds = normalizeDurationSecs(step.for, 1)
+          const waitDeadline = monotonicMs() + timeoutMs
           let lastObserved = ''
           // First wait until the condition holds, then require it to stay true continuously for `for` seconds.
           let entered = false
-          while (Date.now() < waitDeadline) {
+          while (monotonicMs() < waitDeadline) {
             const check = checkCondition(step)
             lastObserved = check.observed
             if (check.matched) {
@@ -667,9 +740,9 @@ export async function executeHarnessPlan(
               `still ${step.id ?? ''} never matched within ${timeoutMs}ms (last=${lastObserved})`,
             )
           }
-          const holdStart = Date.now()
-          const holdDeadline = holdStart + seconds * 1000
-          while (Date.now() < holdDeadline) {
+          const holdStart = monotonicMs()
+          const holdDeadline = holdStart + normalizeDurationSecsToMs(seconds)
+          while (monotonicMs() < holdDeadline) {
             const check = checkCondition(step)
             lastObserved = check.observed
             if (!check.matched) {
@@ -688,13 +761,13 @@ export async function executeHarnessPlan(
               )
             }
           }
-          const heldSecs = ((Date.now() - holdStart) / 1000).toFixed(2)
+          const heldSecs = ((monotonicMs() - holdStart) / 1000).toFixed(2)
           records.push({
             index,
             op: step.op,
             step,
             ok: true,
-            elapsed_ms: Date.now() - stepStart,
+            elapsed_ms: Math.round(monotonicMs() - stepStart),
             observed: { still: `${heldSecs}s`, text: lastObserved },
           })
           index += 1
@@ -712,7 +785,7 @@ export async function executeHarnessPlan(
         op: step.op,
         step,
         ok: false,
-        elapsed_ms: Date.now() - stepStart,
+        elapsed_ms: Math.round(monotonicMs() - stepStart),
         failure: message,
         ...(step.op === 'dualProbe' || step.op === 'systemProbe' ? {
           observed: {
@@ -732,11 +805,11 @@ export async function executeHarnessPlan(
     }
   }
 
-  const durationMs = Date.now() - startedAt
+  const durationMs = Math.round(monotonicMs() - runStartMono)
   return {
     schema_version: 1,
     driver: driverName(platformOS),
-    scene: plan.scene,
+    scene: typeof plan.scene === 'string' ? plan.scene : 'unknown',
     ...(plan.run_id ? { run_id: plan.run_id } : {}),
     verdict: failure === null ? 'passed' : 'failed',
     steps: records,
@@ -777,12 +850,13 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
     return true
   }
 
-  const planError = async (failure: string, plan?: HarnessPlan): Promise<void> => {
+  const planError = async (failure: string, plan?: Partial<HarnessPlan>): Promise<void> => {
+    const scene = typeof plan?.scene === 'string' ? plan.scene : 'unknown'
     const receipt: SceneReceipt = {
       schema_version: 1,
       driver: driverName(),
-      scene: plan?.scene ?? 'unknown',
-      ...(plan?.run_id ? { run_id: plan.run_id } : {}),
+      scene,
+      ...(typeof plan?.run_id === 'string' && plan.run_id.length > 0 ? { run_id: plan.run_id } : {}),
       verdict: 'plan-error',
       steps: [],
       observations: {},
@@ -790,7 +864,7 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
       started_at_ms: Date.now(),
       duration_ms: 0,
     }
-    await bridge.writeText(receiptFileName(plan?.run_id), `${JSON.stringify(receipt, null, 2)}\n`)
+    await bridge.writeText(receiptFileName(typeof plan?.run_id === 'string' ? plan.run_id : undefined), `${JSON.stringify(receipt, null, 2)}\n`)
   }
 
   const tick = async (): Promise<void> => {
@@ -807,7 +881,7 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
           // On iOS, `devicectl device copy to` writes non-atomically. Give an in-flight copy
           // a brief grace window across watcher ticks before declaring a plan error and
           // deleting the file.
-          const now = Date.now()
+          const now = monotonicMs()
           if (parseFailureSince === null) {
             parseFailureSince = now
             return
@@ -821,7 +895,61 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
           await planError(`invalid plan JSON: ${message}`)
           return
         }
-        const runId = plan.run_id
+        if (!plan || typeof plan !== 'object' || Array.isArray(plan)) {
+          await bridge.deletePath(PLAN_NAME).catch(() => {})
+          await planError('invalid plan: root must be a JSON object')
+          return
+        }
+        const rawRunId = plan.run_id
+        if (
+          rawRunId !== undefined &&
+          rawRunId !== null &&
+          (typeof rawRunId !== 'string' ||
+            rawRunId.length === 0 ||
+            rawRunId.startsWith('.') ||
+            rawRunId.endsWith('.') ||
+            rawRunId.includes('..') ||
+            !/^[A-Za-z0-9._-]+$/.test(rawRunId))
+        ) {
+          await bridge.deletePath(PLAN_NAME).catch(() => {})
+          await planError(
+            'invalid plan: run_id must be a safe non-empty filename token',
+            typeof plan.scene === 'string' ? { scene: plan.scene } : undefined,
+          )
+          return
+        }
+        const runId = typeof rawRunId === 'string' ? rawRunId : undefined
+        // Check read-only duplicate suppression before planError so retried copies or colliding
+        // malformed plans never clobber an already sealed receipt or loop endlessly.
+        if (runId && (seenRunIds.has(runId) || await bridge.exists(receiptFileName(runId)))) {
+          await removeCurrentPlan(runId)
+          return
+        }
+        if (plan.scene !== undefined && plan.scene !== null && typeof plan.scene !== 'string') {
+          if (runId) {
+            await planError('invalid plan: scene must be a string', { run_id: runId })
+            rememberRunId(runId)
+            await removeCurrentPlan(runId)
+          } else {
+            await bridge.deletePath(PLAN_NAME).catch(() => {})
+            await planError('invalid plan: scene must be a string')
+          }
+          return
+        }
+        const stepsMalformed =
+          !Array.isArray(plan.steps) ||
+          plan.steps.some(step => !step || typeof step !== 'object' || Array.isArray(step))
+        if (stepsMalformed) {
+          if (runId) {
+            await planError('invalid plan: steps must be an array of step objects', plan)
+            rememberRunId(runId)
+            await removeCurrentPlan(runId)
+          } else {
+            await bridge.deletePath(PLAN_NAME).catch(() => {})
+            await planError('invalid plan: steps must be an array of step objects', plan)
+          }
+          return
+        }
         const consumeFirst = plan.scene === 'ios-system-loss'
         if (runId) {
           let duplicate: boolean
@@ -844,11 +972,16 @@ export function startSceneWatcher(bridgeOverride?: SceneBridge): () => void {
           // Legacy unscoped plans have no run_id for deduplication; unlink before running.
           await bridge.deletePath(PLAN_NAME).catch(() => {})
         }
-        const receipt = await executeHarnessPlan(plan, bridge)
-        await bridge.writeText(
-          receiptFileName(plan.run_id),
-          `${JSON.stringify(receipt, null, 2)}\n`,
-        )
+        try {
+          const receipt = await executeHarnessPlan(plan, bridge)
+          await bridge.writeText(
+            receiptFileName(plan.run_id),
+            `${JSON.stringify(receipt, null, 2)}\n`,
+          )
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          await planError(`scene execution failed: ${message}`, plan)
+        }
         // For ordinary run-scoped plans, avoid unlinking during a devicectl copy.
         if (runId && !consumeFirst) await removeCurrentPlan(runId)
       } else {

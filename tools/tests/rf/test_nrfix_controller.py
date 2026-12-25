@@ -120,14 +120,24 @@ class NrfixControllerTests(unittest.TestCase):
             "mode": 0,
             "active_connections": 0,
             "active_fault_rules": 0,
+            "resyncs": 0,
         }
         self.assertEqual(require_clean_close(clean, "dk-a"), clean)
         for bad in (
             None,
             "bad",
-            {"mode": 1, "active_connections": 0, "active_fault_rules": 0},
-            {"mode": 0, "active_connections": 1, "active_fault_rules": 0},
-            {"mode": 0, "active_connections": 0, "active_fault_rules": 1},
+            {"mode": 0, "active_connections": 0, "active_fault_rules": 0},
+            {"mode": 0, "active_connections": 0, "active_fault_rules": 0, "resyncs": 1},
+            {
+                "event": "finished",
+                "mode": 0,
+                "active_connections": 0,
+                "active_fault_rules": 0,
+                "resyncs": 0,
+            },
+            {"mode": 1, "active_connections": 0, "active_fault_rules": 0, "resyncs": 0},
+            {"mode": 0, "active_connections": 1, "active_fault_rules": 0, "resyncs": 0},
+            {"mode": 0, "active_connections": 0, "active_fault_rules": 1, "resyncs": 0},
         ):
             with self.subTest(bad=bad), self.assertRaises(NativeFixtureError):
                 require_clean_close(bad, "dk-a")
@@ -365,7 +375,7 @@ class NrfixControllerTests(unittest.TestCase):
             "        emit({'event': 'peer-disconnected', 'conn_id': req['conn_id'], 'reason': req['reason']})\n"
             "    elif op == 'finish':\n"
             "        emit({'event': 'finished'})\n"
-            "        emit({'mode': 0, 'active_connections': 0, 'active_fault_rules': 0})\n"
+            "        emit({'mode': 0, 'active_connections': 0, 'active_fault_rules': 0, 'resyncs': 0})\n"
             "        break\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -572,6 +582,73 @@ class FixtureProfileTests(unittest.TestCase):
             controller.close()
         self.assertEqual(stopped, [(proc, 3)])
         self.assertTrue(controller._closed)
+
+    def test_resolve_fault_does_not_double_drain_and_finish_respects_short_deadline(
+        self,
+    ) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cli_path = root / "nrfix"
+        manifest_path = root / "manifest.json"
+        cli_path.write_bytes(b"cli")
+        manifest_path.write_text("{}\n", encoding="utf-8")
+        controller = nrfix_controller.NrfixGattController(
+            nrfix_controller.GattOwnerSpec(
+                cli=cli_path,
+                cli_sha256=hashlib.sha256(cli_path.read_bytes()).hexdigest(),
+                manifest=manifest_path,
+                manifest_sha256=hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+                port="/dev/null",
+                probe_serial="0",
+                seconds=10,
+            )
+        )
+
+        # resolve_fault must pass drain=False to _send_and_wait_ack_and_event so no event
+        # arriving between the pre-drain check and _send is dropped into _pending_events.
+        calls: list[dict] = []
+
+        def fake_send_and_wait(cmd, **kwargs):
+            calls.append({"cmd": cmd, **kwargs})
+            return {"event": "fault-completed", "seq": 1, "outcome": 1}
+
+        with patch.object(
+            controller, "_send_and_wait_ack_and_event", side_effect=fake_send_and_wait
+        ):
+            result = controller.resolve_fault(1, decision="commit", timeout=2.0)
+        self.assertEqual(result["outcome"], 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0]["drain"], False)
+
+        # finish() must bound proc.wait() by remaining deadline without clamping up to 1.0s.
+        wait_timeouts: list[float] = []
+
+        class _FinishedProc:
+            stdin = None
+            stdout = None
+            stderr = None
+
+            def poll(self):
+                return None
+
+            def wait(self, *, timeout: float) -> int:
+                wait_timeouts.append(timeout)
+                return 0
+
+        controller.process = _FinishedProc()  # type: ignore[assignment]
+        controller._events.put(("line", '{"event":"finished"}\n'))
+        controller._events.put(
+            (
+                "line",
+                '{"mode":0,"active_connections":0,"active_fault_rules":0,"resyncs":0}\n',
+            )
+        )
+        with (
+            patch.object(controller, "_send"),
+            patch.object(controller, "close"),
+        ):
+            controller.finish(timeout=0.05)
+        self.assertEqual(len(wait_timeouts), 1)
+        self.assertLessEqual(wait_timeouts[0], 0.05)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ export const CUD_UUID = '00002901-0000-1000-8000-00805f9b34fb'
 /** Observation timeout default restored on every new session. */
 export const DEFAULT_OBSERVATION_TIMEOUT_TEXT = '5000'
 
-/** Default hex write payload restored on every new session. */
+/** Default write payload restored on every new session. */
 export const DEFAULT_WRITE_TEXT = '01'
 
 /** MTU requested by the link-facts probe. */
@@ -97,20 +97,6 @@ export function formatBinaryBytes(bytes: Uint8Array): string {
 /** Format raw bytes as lowercase hex without separators (e.g. `0100`). */
 export function formatPlainHex(bytes: Uint8Array): string {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
-/** Parse whitespace/colon/dash-separated hex bytes (or empty string -> 0 bytes). */
-export function parseHexPayload(text: string): Uint8Array | undefined {
-  const cleaned = text.replace(/[\s:-]+/g, '').trim()
-  if (cleaned === '') return new Uint8Array(0)
-  if (cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleaned)) {
-    return undefined
-  }
-  const out = new Uint8Array(cleaned.length / 2)
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16)
-  }
-  return out
 }
 
 export interface AdvertisementSummaryInput {

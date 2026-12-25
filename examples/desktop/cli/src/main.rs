@@ -35,7 +35,7 @@ mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
 
-pub(crate) const OPERATION_TIMEOUT_MS: u64 = 10_000;
+pub(crate) const OPERATION_TIMEOUT_MS: u64 = serve::DEFAULT_OPERATION_TIMEOUT_MS;
 pub(crate) const DEFAULT_SCAN_SECS: u64 = 5;
 const DEFAULT_GRACE_MS: u64 = 15_000;
 
@@ -254,6 +254,7 @@ async fn assemble_bleng(
 
 async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
     let options = args.scan_options()?;
+    let _ = checked_deadline(args.timeout, "--timeout")?;
     let (bleng, capabilities) = assemble_bleng(args.backend).await?;
     print_engine_banner(&bleng, &capabilities, args.json);
     let result = scan_once(&bleng, &args, options).await;
@@ -287,6 +288,7 @@ async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Resu
 
     let mut stopped = false;
     let mut passive_stop_error: Option<String> = None;
+    let mut delivery_error: Option<String> = None;
     loop {
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -306,21 +308,32 @@ async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Resu
                 break;
             }
             Ok(Err(error)) => {
-                eprintln!("bleng-desktop: scan delivery: {error}");
+                delivery_error = Some(format!("scan delivery: {error}"));
                 break;
             }
             Err(_) => break,
         }
     }
 
-    if let Some(error) = passive_stop_error {
+    if !stopped && passive_stop_error.is_none() {
+        let stop_result = bleng.begin_stop_scan(session).map_err(CliError::from);
+        match stop_result {
+            Ok(stop_op) => {
+                if let Err(err) = stop_op.wait(OPERATION_TIMEOUT_MS).await
+                    && delivery_error.is_none()
+                {
+                    return Err(err.into());
+                }
+            }
+            Err(err) if delivery_error.is_none() => return Err(err),
+            Err(_) => {}
+        }
+    }
+    if let Some(error) = delivery_error {
         return Err(CliError::Engine(error));
     }
-    if !stopped {
-        bleng
-            .begin_stop_scan(session)?
-            .wait(OPERATION_TIMEOUT_MS)
-            .await?;
+    if let Some(error) = passive_stop_error {
+        return Err(CliError::Engine(error));
     }
     Ok(())
 }
@@ -378,6 +391,20 @@ fn resolve_http_options(
 }
 
 async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
+    if !args.stdio && !args.once {
+        if args.no_socket && args.http.is_none() {
+            return Err(CliError::Usage(
+                "no carrier enabled: pass --http or omit --no-socket".to_owned(),
+            ));
+        }
+        if let Some(addr) = args.http
+            && !addr.ip().is_loopback()
+        {
+            return Err(CliError::Usage(format!(
+                "--http requires a loopback address, got {addr}"
+            )));
+        }
+    }
     let socket_path = args.socket.clone().unwrap_or_else(default_socket_path);
     let options = serve::ServeOptions {
         grace: Duration::from_millis(args.grace_ms),
@@ -395,10 +422,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), CliError> {
     if args.once {
         #[cfg(unix)]
         {
-            serve::serve_once_with_options(
+            serve::serve_once_with_shutdown(
                 OwnerSource::Production(args.backend),
                 &socket_path,
                 options,
+                signal::shutdown_signal(),
             )
             .await
             .map_err(|error| CliError::Serve(error.to_string()))?;

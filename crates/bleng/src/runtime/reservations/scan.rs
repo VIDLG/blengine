@@ -186,12 +186,22 @@ impl ScanState {
         scan.decide_publication(event)
     }
 
+    pub(super) fn defer_start_action_if_deferred(
+        &mut self,
+        action: super::publication::DeferredStartAction,
+    ) -> Result<(), super::publication::DeferredStartAction> {
+        let Some(scan) = self.reserved_mut() else {
+            return Err(action);
+        };
+        scan.defer_start_action_if_deferred(action)
+    }
+
     pub(super) fn take_cancellation_public_events(
         &mut self,
         command_id: CommandId,
-    ) -> Vec<BleEvent> {
+    ) -> (Vec<BleEvent>, Vec<super::publication::DeferredStartAction>) {
         let Some(scan) = self.reserved_mut() else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         scan.take_cancellation_public_events(command_id)
     }
@@ -439,23 +449,38 @@ impl ScanReservation {
         self.publication.decide(event, gate)
     }
 
+    fn defer_start_action_if_deferred(
+        &mut self,
+        action: super::publication::DeferredStartAction,
+    ) -> Result<(), super::publication::DeferredStartAction> {
+        if !self.publication.is_empty() || self.has_pending_cancellation() {
+            self.publication.defer_start_action(action);
+            Ok(())
+        } else {
+            Err(action)
+        }
+    }
+
     /// Called after recording this cancellation result in command progress.
     /// Empty may mean unowned command, empty queue, or another pending control;
     /// it does not imply the queue was discarded. Returned events are publication-only:
     /// their internal evidence must not be recorded again.
-    fn take_cancellation_public_events(&mut self, command_id: CommandId) -> Vec<BleEvent> {
+    fn take_cancellation_public_events(
+        &mut self,
+        command_id: CommandId,
+    ) -> (Vec<BleEvent>, Vec<super::publication::DeferredStartAction>) {
         // Only None returns early. Some(false) still needs to release retained events.
         let Some(accepted) = self
             .progress_for_cmd(command_id)
             .map(CommandProgress::is_cancellation_accepted)
         else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         // Recompute pending controls after the current result; pre-result state is stale.
         let pending = self.has_pending_cancellation();
         // Accepted cancellation filters this command's non-terminals. Pending controls
         // retain the remaining FIFO; otherwise it drains in order. Rejection filters nothing.
-        self.publication.resolve(
+        self.publication.resolve_with_actions(
             command_id,
             PublicationRelease {
                 cancellation_accepted: accepted,
@@ -558,9 +583,11 @@ impl ScanReservation {
     /// A scope match is deliberately broader than command-specific success evidence.
     fn matches_publication_scope(&self, event: &BleEvent) -> bool {
         match event {
-            BleEvent::ScanStarted { scan_id, .. } | BleEvent::ScanStopped { scan_id, .. } => {
-                *scan_id == self.session_id
-            }
+            BleEvent::ScanStarted {
+                command_id,
+                scan_id,
+            } => *scan_id == self.session_id || self.start_progress.owns_command(*command_id),
+            BleEvent::ScanStopped { scan_id, .. } => *scan_id == self.session_id,
             BleEvent::AdvertisementObserved { advertisement } => {
                 advertisement.scan_session_id == self.session_id
             }

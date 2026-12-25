@@ -102,20 +102,30 @@ pub use transport::{
     serve_config_with_ready_and_shutdown, serve_stdio,
 };
 #[cfg(unix)]
-pub use unix::{probe_owner, serve, serve_once, serve_once_with_options, serve_with};
+pub use unix::{
+    probe_owner, serve, serve_once, serve_once_with_options, serve_once_with_shutdown, serve_with,
+};
 
 use dispatch::{RequestError, SessionContext, resolve_timeout};
-
+use leases::{Attribute, Lease, LeaseSend, LeaseSubscription, SubscriptionRecord, Teardown};
 use operation::{InFlightOperation, OperationSlot};
 
-const OPERATION_TIMEOUT_MS: u64 = 10_000;
-const BOND_TIMEOUT_MS: u64 = 60_000;
+/// Default bounded timeout for standard daemon BLE operations.
+pub const DEFAULT_OPERATION_TIMEOUT_MS: u64 = 10_000;
+/// Default bounded timeout for pairing / bond creation.
+pub const DEFAULT_BOND_TIMEOUT_MS: u64 = 60_000;
+
+const OPERATION_TIMEOUT_MS: u64 = DEFAULT_OPERATION_TIMEOUT_MS;
+const BOND_TIMEOUT_MS: u64 = DEFAULT_BOND_TIMEOUT_MS;
 const AUTO_CONNECT_TIMEOUT_MS: u64 = 86_400_000;
 const MAX_SCAN_MILLIS: u64 = 86_400_000;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONCURRENT_SESSIONS: usize = 64;
 const MAX_TOTAL_LEASES: usize = 128;
 const MAX_AUTO_CONNECTS_PER_LEASE: usize = 16;
+/// Daemon-wide cap across all leases so standing `auto_connect` waiters stay strictly below
+/// `Bleng`'s ordinary pending-waiter budget (`64`), preserving headroom for foreground requests.
+const MAX_TOTAL_AUTO_CONNECTS: usize = 32;
 #[cfg(unix)]
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 const MAX_CLIENT_ID_LEN: usize = 64;
@@ -288,88 +298,22 @@ enum Exit {
     Shutdown,
 }
 
-enum LeaseSend {
-    Sent,
-    Overflowed,
-    /// The lease exists but its connection is in grace; skip this value and keep
-    /// pumping so a reattach resumes delivery.
-    Unavailable,
-    Gone,
-}
-
-enum SubscriptionRecord {
-    Recorded(LeaseSend),
-    /// The connection already ended and left the lease before `Subscribed` could be enqueued.
-    ConnectionClosed,
-}
-
-struct Lease {
-    sender: mpsc::Sender<ServerFrame>,
-    close: Arc<CloseFlag>,
-    /// Monotonic lease identity preserved across `reattach` and unique across newly created leases.
-    lease_id: u64,
-    /// Monotonic token uniquely identifying the currently attached carrier session.
-    session_token: u64,
-    /// True only once `ServerFrame::Hello` has been enqueued for the currently attached session.
-    hello_completed: bool,
-    observing: bool,
-    owner: bool,
-    /// None while attached; otherwise the start of the current carrier's grace window.
-    grace_since: Option<tokio::time::Instant>,
-    connections: HashMap<u64, LeaseConnection>,
-    /// Subscriptions this lease enabled, by subscription id.
-    subscriptions: HashMap<u64, LeaseSubscription>,
-    /// Pending background `auto_connect` operations (keyed by monotonic id) so they never
-    /// head-of-line block the client session and are cancelled cleanly on `cancel` or teardown.
-    auto_connects: HashMap<u64, InFlightOperation>,
-}
-
-impl Lease {
-    fn connected(&self) -> bool {
-        self.grace_since.is_none()
-    }
-
-    pub(super) fn public_label(&self) -> String {
-        format!("lease-{}", self.lease_id)
-    }
-}
-
-#[derive(Default)]
-struct LeaseConnection {
-    /// A foreground change gets first claim on the end of the link or its old database.
-    change: Arc<tokio::sync::Mutex<()>>,
-    gatt: tokio::sync::watch::Sender<Option<(GattSessionId, bleng::lanes::GattSessionValidity)>>,
-}
-
-struct LeaseSubscription {
-    target: Attribute,
-    delivery: Arc<NotificationDelivery>,
-}
-
-#[derive(Clone, Copy)]
-struct Attribute {
-    connection: u64,
-    session: u64,
-    characteristic: u64,
-}
-
-/// Native resources to release after a lease is gone: cancel pending background auto-connects,
-/// disable its subscriptions first (they need the link), then disconnect its connections.
-#[derive(Default)]
-struct Teardown {
-    connections: Vec<u64>,
-    subscriptions: Vec<(u64, u64, u64)>,
-    auto_connects: Vec<InFlightOperation>,
-}
-
 struct ActiveScan {
     session: ScanSessionId,
     owner: String,
     owner_lease_id: u64,
     owner_label: String,
     stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
     stop_trigger: Arc<tokio::sync::Notify>,
     done: tokio::sync::watch::Receiver<bool>,
+}
+
+struct ActiveScanControls {
+    stop_requested: Arc<std::sync::atomic::AtomicBool>,
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    stop_trigger: Arc<tokio::sync::Notify>,
+    done_tx: tokio::sync::watch::Sender<bool>,
 }
 
 impl ActiveScan {
@@ -378,13 +322,9 @@ impl ActiveScan {
         owner: String,
         owner_lease_id: u64,
         owner_label: String,
-    ) -> (
-        Self,
-        Arc<std::sync::atomic::AtomicBool>,
-        Arc<tokio::sync::Notify>,
-        tokio::sync::watch::Sender<bool>,
-    ) {
+    ) -> (Self, ActiveScanControls) {
         let stop_requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_trigger = Arc::new(tokio::sync::Notify::new());
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         (
@@ -394,12 +334,16 @@ impl ActiveScan {
                 owner_lease_id,
                 owner_label,
                 stop_requested: Arc::clone(&stop_requested),
+                stopping: Arc::clone(&stopping),
                 stop_trigger: Arc::clone(&stop_trigger),
                 done: done_rx,
             },
-            stop_requested,
-            stop_trigger,
-            done_tx,
+            ActiveScanControls {
+                stop_requested,
+                stopping,
+                stop_trigger,
+                done_tx,
+            },
         )
     }
 }
@@ -488,147 +432,6 @@ impl Daemon {
         tasks.handles.push(handle.abort_handle());
     }
 
-    /// A wait timeout releases the result claim. Only a terminal or owner retirement
-    /// ends our responsibility, even if cancellation fails or never replies.
-    async fn settle_orphan<T: Send + 'static>(
-        &self,
-        operation: &bleng::Operation<T>,
-        wait_ms: u64,
-    ) -> Option<T> {
-        let settlement = async {
-            loop {
-                tokio::select! {
-                    biased;
-                    () = self.wait_shutdown() => return None,
-                    result = operation.wait(wait_ms) => match result {
-                        Err(BlengError::Timeout) => continue,
-                        result => return result.ok(),
-                    },
-                }
-            }
-        };
-        // Keep the same waiter across the cancellation reply. Restarting it can
-        // lose a result consumed on the engine's private runtime.
-        tokio::pin!(settlement);
-        tokio::select! {
-            biased;
-            resource = &mut settlement => resource,
-            _ = operation.cancel() => settlement.await,
-        }
-    }
-
-    /// Awaits `operation.wait(timeout_ms)` inside a single tracked waiter task that is the sole
-    /// owner of `ResultSlot::claim_wait_until`.
-    ///
-    /// If the caller's future is dropped at any instant (before, during, or after `operation.wait`
-    /// completes) or times out and settles late, exactly one owner (either `ReapOnDrop::drop` via
-    /// `oneshot::Receiver::close()` + `try_recv()`, or the waiter task on `send` failure / timeout
-    /// late settlement) receives the resolved resource and invokes `reap(daemon, resource)` —
-    /// preventing `BlengError::OperationResultConsumed` from ever orphaning physical BLE resources.
-    async fn wait_operation_with_reaper<T, F, Fut>(
-        self: &Arc<Self>,
-        slot: &OperationSlot,
-        operation: Arc<bleng::Operation<T>>,
-        request_id: Option<String>,
-        timeout_ms: u64,
-        reap: F,
-    ) -> Result<T, BlengError>
-    where
-        T: Send + 'static,
-        F: Fn(Arc<Self>, T) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
-    {
-        struct ReapOnDrop<T, F, Fut>
-        where
-            T: Send + 'static,
-            F: Fn(Arc<Daemon>, T) -> Fut + Send + Sync + 'static,
-            Fut: std::future::Future<Output = ()> + Send + 'static,
-        {
-            daemon: Arc<Daemon>,
-            runtime: tokio::runtime::Handle,
-            cancel: bleng::CancelHandle,
-            reap: Arc<F>,
-            rx: Option<tokio::sync::oneshot::Receiver<Result<T, BlengError>>>,
-        }
-
-        impl<T, F, Fut> Drop for ReapOnDrop<T, F, Fut>
-        where
-            T: Send + 'static,
-            F: Fn(Arc<Daemon>, T) -> Fut + Send + Sync + 'static,
-            Fut: std::future::Future<Output = ()> + Send + 'static,
-        {
-            fn drop(&mut self) {
-                let Some(mut rx) = self.rx.take() else {
-                    return;
-                };
-                if self.daemon.is_shutting_down() {
-                    return;
-                }
-                // Linearize with the waiter task's `result_tx.send(...)`:
-                // - If `send` ran before `close`, `try_recv()` recovers `Ok(resource)` right here.
-                // - If `close` ran before `send`, `send` returns `Err(Ok(resource))` to the waiter.
-                rx.close();
-                if let Ok(Ok(orphaned)) = rx.try_recv() {
-                    let daemon = Arc::clone(&self.daemon);
-                    let reap = Arc::clone(&self.reap);
-                    self.daemon.spawn_tracked_on(&self.runtime, async move {
-                        reap(daemon, orphaned).await;
-                    });
-                } else {
-                    let cancel = self.cancel.clone();
-                    self.daemon.spawn_tracked_on(&self.runtime, async move {
-                        let _ = cancel.cancel().await;
-                    });
-                }
-            }
-        }
-
-        let recorded = slot.record(&operation, request_id);
-        let runtime = tokio::runtime::Handle::current();
-        let reap = Arc::new(reap);
-        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-
-        let waiter_daemon = Arc::clone(self);
-        let waiter_reap = Arc::clone(&reap);
-        let waiter_op = Arc::clone(&operation);
-        self.spawn_tracked_on(&runtime, async move {
-            match waiter_op.wait(timeout_ms).await {
-                Ok(resource) => {
-                    if let Err(Ok(orphaned)) = result_tx.send(Ok(resource)) {
-                        waiter_reap(waiter_daemon, orphaned).await;
-                    }
-                }
-                Err(BlengError::Timeout) => {
-                    let _ = result_tx.send(Err(BlengError::Timeout));
-                    if let Some(late_resource) = waiter_daemon
-                        .settle_orphan(&waiter_op, OPERATION_TIMEOUT_MS)
-                        .await
-                    {
-                        waiter_reap(waiter_daemon, late_resource).await;
-                    }
-                }
-                Err(error) => {
-                    let _ = result_tx.send(Err(error));
-                }
-            }
-        });
-
-        let mut guard = ReapOnDrop {
-            daemon: Arc::clone(self),
-            runtime,
-            cancel: operation.cancel_handle(),
-            reap,
-            rx: Some(result_rx),
-        };
-        let waited = match guard.rx.as_mut().expect("receiver present").await {
-            Ok(outcome) => outcome,
-            Err(_) => Err(BlengError::Closed),
-        };
-        guard.rx = None;
-        drop(recorded);
-        waited
-    }
-
     pub(super) fn abort_tracked_tasks(&self) {
         let handles: Vec<_> = {
             let mut tasks = self
@@ -700,12 +503,24 @@ impl Daemon {
 
     /// Fans every adapter snapshot out to connected leases and keeps the latest for
     /// `hello`. Observation only: this never changes the radio or the engine.
-    fn spawn_adapter_pump(self: &Arc<Self>, delivery: Arc<AdapterDelivery>) {
+    fn spawn_adapter_pump(self: &Arc<Self>, mut delivery: Arc<AdapterDelivery>) {
         let daemon = Arc::clone(self);
         self.spawn_tracked(async move {
             loop {
                 let snapshot = match delivery.next_event().await {
                     Ok(snapshot) => snapshot,
+                    Err(bleng::lanes::StreamDeliveryError::Overflow) => {
+                        delivery.detach();
+                        if daemon.is_shutting_down() {
+                            return;
+                        }
+                        daemon.log("adapter.overflow", "reattaching=true");
+                        let Ok(next_delivery) = daemon.bleng.observe_adapter() else {
+                            return;
+                        };
+                        delivery = next_delivery;
+                        daemon.bleng.adapter_snapshot()
+                    }
                     Err(_) => return,
                 };
                 let frame = adapter_frame(&snapshot);

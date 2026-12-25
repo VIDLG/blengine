@@ -4,6 +4,7 @@ export type { IdVocabulary } from './ids'
 export {
   CANONICAL_UUID,
   CCCD_UUID,
+  CUD_UUID,
   DEFAULT_OBSERVATION_TIMEOUT_TEXT,
   DEFAULT_WRITE_TEXT,
   EXPECTED_MTU,
@@ -17,7 +18,6 @@ export {
   formatAdvertisementSummary,
   formatBinaryBytes,
   formatPlainHex,
-  parseHexPayload,
 } from './scanFilter'
 export type { AdvertisementSummaryInput, FailureDetailsLike } from './scanFilter'
 
@@ -55,6 +55,9 @@ export {
   resolveDeclaredGattTarget,
   gattPropertyFlags,
   gattCharacteristicText,
+  normalizeDescriptorTarget,
+  matchesDescriptorUuid,
+  isCccdDescriptorTarget,
 } from './gattProjection'
 export type {
   GattTargetStatus,

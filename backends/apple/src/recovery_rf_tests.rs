@@ -11,6 +11,7 @@ use objc2_core_bluetooth::{CBManagerAuthorization, CBManagerState};
 
 use super::*;
 use crate::connection::{ConnectTransition, handle_adapter_state_change, handle_connected};
+use bleng_core::InitializeCommand;
 
 const DK_A: &str = "RF-Test-A";
 const READ_ONLY_UUID: &str = "fff30000-0000-4000-8000-000000000000";

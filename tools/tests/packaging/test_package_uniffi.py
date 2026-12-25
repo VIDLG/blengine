@@ -133,6 +133,43 @@ class AppleInputTests(unittest.TestCase):
             self.assertNotEqual(fingerprint._fingerprint("probe"), expected)
             source.write_text("original", encoding="utf-8")
 
+    def test_declared_profile_inputs_exist_in_project_root(self) -> None:
+        for profile in fingerprint.PROFILE_INPUTS:
+            digest, files = fingerprint._fingerprint(profile)
+            self.assertEqual(len(digest), 64)
+            self.assertTrue(files)
+
+    def test_fingerprint_fails_closed_on_unreadable_directory_and_keeps_regular_file_named_build(
+        self,
+    ) -> None:
+        import os
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(fingerprint, "PROJECT_ROOT", root))
+        self.enterContext(patch.dict(fingerprint.PROFILE_INPUTS, {"probe": ("src",)}))
+        src = root / "src"
+        src.mkdir()
+        build_file = src / "build"
+        build_file.write_text("not-an-ignored-dir", encoding="utf-8")
+        ignored_dir = src / ".build"
+        ignored_dir.mkdir()
+        (ignored_dir / "volatile.db").write_text("ignored", encoding="utf-8")
+        _, files = fingerprint._fingerprint("probe")
+        self.assertEqual(files, ["src/build"])
+
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            secret = src / "unreadable"
+            secret.mkdir()
+            (secret / "a.rs").write_text("fn main() {}", encoding="utf-8")
+            secret.chmod(0o000)
+            try:
+                with self.assertRaisesRegex(
+                    fingerprint.FingerprintError, "cannot read fingerprint directory"
+                ):
+                    fingerprint._fingerprint("probe")
+            finally:
+                secret.chmod(0o700)
+
 
 class MacOSDeploymentTests(unittest.TestCase):
     CURRENT = (

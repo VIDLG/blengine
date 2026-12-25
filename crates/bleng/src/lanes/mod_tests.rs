@@ -75,6 +75,32 @@ impl ObservationRouter {
     ) {
         self.notifications.lock().unwrap().install(lane);
     }
+
+    pub(crate) fn install_bond_for_test(
+        &self,
+        command_id: bleng_core::CommandId,
+        connection: bleng_core::ConnectionId,
+        success_state: bleng_core::BondState,
+    ) -> std::sync::Arc<super::BondProgressDelivery> {
+        let lane = std::sync::Arc::new(super::BondProgressDelivery::new(
+            command_id,
+            connection,
+            success_state,
+        ));
+        self.bonds.lock().unwrap().install(&lane);
+        lane
+    }
+
+    pub(crate) fn install_scan_for_test(
+        &self,
+        command_id: bleng_core::CommandId,
+    ) -> std::sync::Arc<super::ScanDelivery> {
+        let lane = std::sync::Arc::new(super::ScanDelivery::new(command_id));
+        let mut slot = self.scan.lock().unwrap();
+        slot.current = std::sync::Arc::downgrade(&lane);
+        slot.live.push(std::sync::Arc::downgrade(&lane));
+        lane
+    }
 }
 
 #[derive(Default)]

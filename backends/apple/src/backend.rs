@@ -13,30 +13,29 @@ use bleng_core::{
     BleCommand, BleEvent, CancelOperationRequest, CancelOutcome, CharacteristicProperties,
     CommandDispatchError, ConnectCommand, ConnectionId, ConnectionState, ConnectionStateResult,
     CreateBondCommand, DeviceQueryKind, DeviceRecord, DisconnectCommand, DiscoverGattCommand,
-    GattCharacteristicId, GattDescriptorId, GattSessionId, InitializeCommand, MtuCommand, MtuInfo,
-    NotificationAction, PhyCommand, Platform, QueryDevicesCommand, ReadCharacteristicCommand,
-    ReadDescriptorCommand, ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand,
-    SetConnectionPriorityCommand, SetNotificationsCommand, StartScanCommand, StopScanCommand,
-    WriteCharacteristicCommand, WriteDescriptorCommand,
+    GattCharacteristicId, GattDescriptorId, GattSessionId, MtuCommand, MtuInfo, NotificationAction,
+    PhyCommand, Platform, QueryDevicesCommand, ReadCharacteristicCommand, ReadDescriptorCommand,
+    ReadRssiCommand, RefreshGattCacheCommand, RemoveBondCommand, SetConnectionPriorityCommand,
+    SetNotificationsCommand, StartScanCommand, StopScanCommand, WriteCharacteristicCommand,
+    WriteDescriptorCommand,
 };
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_core_bluetooth::{
-    CBCentralManager, CBCentralManagerOptionRestoreIdentifierKey,
-    CBCentralManagerOptionShowPowerAlertKey, CBCentralManagerScanOptionAllowDuplicatesKey,
-    CBCharacteristic, CBCharacteristicWriteType, CBDescriptor, CBManager, CBUUID,
+    CBCentralManager, CBCentralManagerScanOptionAllowDuplicatesKey, CBCharacteristic,
+    CBCharacteristicWriteType, CBDescriptor, CBManager, CBUUID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSUUID};
 
-use crate::delegate::Delegate;
 use crate::gatt::{cancel_operation, drive_io};
 use crate::mapper;
 use crate::model::{
     Connection, ConnectionPhase, DEFAULT_IO_TIMEOUT, IoOperation, PendingReconnect, Recovery,
     State, select_notification_mode,
 };
-use crate::native::{NativeQueue, NativeRetained, serial_queue};
+use crate::native::{NativeRetained, serial_queue};
+use crate::recovery::Controller;
 use crate::shared::{Shared, command_completed, identifier_of};
 
 static LEASE: AtomicBool = AtomicBool::new(false);
@@ -50,14 +49,6 @@ pub struct AppleBackend {
     controller: Arc<Controller>,
     timers: TimerService,
     dispose_gate: Mutex<()>,
-}
-
-pub(crate) struct Controller {
-    pub(crate) shared: Arc<Shared>,
-    queue: NativeQueue,
-    lease: Mutex<Option<ProcessLease>>,
-    /// The iOS restore identity, when this process may request state restoration.
-    restore_identifier: Option<String>,
 }
 
 impl AppleBackend {
@@ -75,7 +66,7 @@ impl AppleBackend {
         let shared = Arc::new(crate::shared::shared(io_timeout));
         let timers = TimerService::start({
             let shared = shared.clone();
-            move |connection, token| crate::shared::expire(&shared, connection, token)
+            move |connection, token| crate::watchdog::expire(&shared, connection, token)
         })
         .map_err(|error| BackendError::BackendAssembly {
             detail: format!("cannot start the Apple watchdog thread: {error}"),
@@ -90,6 +81,7 @@ impl AppleBackend {
             lease: Mutex::new(Some(lease)),
             // iOS only, and only when this app declared `bluetooth-central`: see `restore`.
             restore_identifier: crate::restore::identifier(),
+            recovery_thread: Mutex::new(None),
         });
         Ok(Self {
             shared,
@@ -100,81 +92,103 @@ impl AppleBackend {
     }
 
     fn dispose_inner(&self) -> Result<(), BackendError> {
-        // Serialize concurrent `dispose()` / `Drop` callers so no caller returns `Ok(())`
-        // (and attempts to acquire the process lease again) before timers, ObjC objects, and the
-        // serial CoreBluetooth delegate queue have completely drained. When re-entered from this
-        // backend's own delegate queue or watchdog thread while another thread holds `dispose_gate`
-        // to join/drain us, bail via `try_lock` to avoid an AB-BA self-deadlock.
-        let reentrant_worker = crate::delegate::in_delegate_queue_for(&self.controller)
-            || self.timers.is_current_thread();
-        let _dispose_gate = if reentrant_worker {
-            match self.dispose_gate.try_lock() {
-                Ok(guard) => guard,
-                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
-            }
-        } else {
-            self.dispose_gate.lock().unwrap_or_else(|e| e.into_inner())
-        };
-        // The native teardown is sent inside the same lock section that retires the state, like
-        // every other CoreBluetooth message (see the crate's threading rule): a delegate callback
-        // queued behind it observes `disposed` and an empty state, never a half-torn one. The
-        // retained handles leave the section only to be released after unlocking, so a final
-        // `dealloc` never runs while the lock is held.
-        let Some(retired) = self.shared.act(|state, _events| {
-            if state.disposed {
-                return None;
-            }
-            state.disposed = true;
-            // Release the backend's sole long-lived ingress root before returning, and disconnect
-            // the timer channel so its thread can stop.
-            state.ingress = None;
-            let _ = state.scans.reset();
-            state.timers = None;
-            let manager = state.manager.take();
-            let connections = state.remove_all_connections();
-            let peripherals = state.take_peripherals();
-            if let Some(manager) = &manager {
-                let manager = manager.as_ref();
-                if unsafe { manager.state() } == objc2_core_bluetooth::CBManagerState::PoweredOn {
-                    unsafe { manager.stopScan() };
-                    for connection in &connections {
-                        if let Some(peripheral) = peripherals
-                            .iter()
-                            .find(|entry| entry.id == connection.peripheral_id)
-                        {
-                            unsafe {
-                                manager.cancelPeripheralConnection(peripheral.native.as_ref())
-                            };
-                        }
-                    }
+        objc2::rc::autoreleasepool(|_| {
+            // Serialize concurrent `dispose()` / `Drop` callers so no caller returns `Ok(())`
+            // (and attempts to acquire the process lease again) before timers, ObjC objects, the
+            // serial CoreBluetooth delegate queue, and any replacement worker have drained. When
+            // re-entered from this backend's own delegate queue, watchdog, or recovery thread
+            // while another thread holds `dispose_gate` to join/drain us, bail via `try_lock` to
+            // avoid an AB-BA self-deadlock.
+            let reentrant_worker = crate::delegate::in_delegate_queue_for(&self.controller)
+                || crate::recovery::in_recovery_thread_for(&self.controller)
+                || self.timers.is_current_thread();
+            let _dispose_gate = if reentrant_worker {
+                match self.dispose_gate.try_lock() {
+                    Ok(guard) => guard,
+                    Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
                 }
-                unsafe { manager.setDelegate(None) };
+            } else {
+                self.dispose_gate.lock().unwrap_or_else(|e| e.into_inner())
+            };
+            // The native teardown is sent inside the same lock section that retires the state,
+            // like every other CoreBluetooth message (see the crate's threading rule): a delegate
+            // callback queued behind it observes `disposed` and an empty state, never a half-torn
+            // one. The retained handles leave the section only to be released after unlocking, so
+            // a final `dealloc` never runs while the lock is held.
+            // Use `shared.lock()` (never `shared.act()`) while holding `dispose_gate` so disposal
+            // can never become the `Shared::delivery_queue` drainer and re-enter `on_event` while
+            // holding `dispose_gate` or after `state.disposed = true`.
+            let retired = {
+                let mut state = self.shared.lock();
+                if state.disposed {
+                    None
+                } else {
+                    state.disposed = true;
+                    // Release the backend's sole long-lived ingress root before returning, and
+                    // disconnect the timer channel so its thread can stop.
+                    state.ingress = None;
+                    let _ = state.scans.reset();
+                    state.timers = None;
+                    let manager = state.manager.take();
+                    let connections = state.remove_all_connections();
+                    let peripherals = state.take_peripherals();
+                    if let Some(manager) = &manager {
+                        let manager = manager.as_ref();
+                        if unsafe { manager.state() }
+                            == objc2_core_bluetooth::CBManagerState::PoweredOn
+                        {
+                            unsafe { manager.stopScan() };
+                            for connection in &connections {
+                                if let Some(peripheral) = peripherals
+                                    .iter()
+                                    .find(|entry| entry.id == connection.peripheral_id)
+                                {
+                                    unsafe {
+                                        manager
+                                            .cancelPeripheralConnection(peripheral.native.as_ref())
+                                    };
+                                }
+                            }
+                        }
+                        unsafe { manager.setDelegate(None) };
+                    }
+                    for peripheral in &peripherals {
+                        unsafe { peripheral.native.as_ref().setDelegate(None) };
+                    }
+                    Some((manager, state.delegate.take(), connections, peripherals))
+                }
+            };
+            // Never join the watchdog thread under the lock: an expiry may be waiting for it.
+            // Always run worker joins and delegate-queue drains even on repeat `dispose()` so an
+            // external caller after a prior re-entrant `dispose()` waits for all workers to finish.
+            self.timers.shutdown();
+            drop(retired);
+            // Only release `ProcessLease` on a non-reentrant caller that can actually drain the
+            // serial CoreBluetooth delegate queue and join the watchdog/recovery workers first;
+            // re-entrant `dispose()` leaves `ProcessLease` owned by `Controller` until a
+            // non-reentrant `dispose()`, `Drop`, or final `Arc<Controller>` drop releases it once
+            // all active/queued CoreBluetooth blocks and workers have unwound.
+            if !reentrant_worker {
+                self.controller.queue.0.exec_sync(|| {});
+                self.controller.join_recovery_thread();
+                let lease = self
+                    .controller
+                    .lease
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take();
+                // After taking `lease`, no `initialize()` or `replace_if_needed()` can still be
+                // inside `CBCentralManager::initWithDelegate_queue_options`. Drain the delegate
+                // queue once more before dropping `ProcessLease` so any late
+                // `centralManagerDidUpdateState:` block enqueued by a racing init has dropped its
+                // discarded `CBCentralManager` before a successor owner can reuse the restore
+                // identifier.
+                self.controller.queue.0.exec_sync(|| {});
+                drop(lease);
             }
-            for peripheral in &peripherals {
-                unsafe { peripheral.native.as_ref().setDelegate(None) };
-            }
-            Some((manager, state.delegate.take(), connections, peripherals))
-        }) else {
-            return Ok(());
-        };
-        // Never join the watchdog thread under the lock: an expiry may be waiting for it.
-        self.timers.shutdown();
-        drop(retired);
-        // Wait for any in-flight `initialize()` or `replace_if_needed()` holding `lease_guard`,
-        // extract the process lease locally, and keep it held until the serial CoreBluetooth
-        // delegate queue has drained every callback queued before `setDelegate(None)`.
-        let lease = self
-            .controller
-            .lease
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if !crate::delegate::in_delegate_queue_for(&self.controller) {
-            self.controller.queue.0.exec_sync(|| {});
-        }
-        drop(lease);
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -188,7 +202,7 @@ fn require_owner(state: &State) -> Result<(), CommandDispatchError> {
     if state.disposed {
         return Err(CommandDispatchError::Closed);
     }
-    if state.manager.is_none() && state.recovery == Recovery::Idle {
+    if state.manager.is_none() && !state.initializing && state.recovery == Recovery::Idle {
         return Err(invalid_state("the Apple backend is not initialized"));
     }
     Ok(())
@@ -198,6 +212,9 @@ fn require_ready(state: &State) -> Result<(), CommandDispatchError> {
     require_owner(state)?;
     if state.recovery != Recovery::Idle {
         return Err(unavailable());
+    }
+    if state.initializing || state.init_command.is_some() {
+        return Err(invalid_state("the Apple backend is not initialized"));
     }
     Ok(())
 }
@@ -240,24 +257,6 @@ fn unavailable() -> CommandDispatchError {
 
 fn not_found(detail: &str) -> bleng_core::BleEventError {
     bleng_backend_kit::event_error(bleng_core::BleErrorCategory::NotFound, detail)
-}
-
-fn manager_options(
-    restore_identifier: Option<&str>,
-) -> Retained<NSDictionary<NSString, AnyObject>> {
-    let show_power_key = unsafe { CBCentralManagerOptionShowPowerAlertKey };
-    let show_power: Retained<AnyObject> = Retained::into_super(Retained::into_super(
-        Retained::into_super(NSNumber::new_bool(false)),
-    ));
-    let Some(identifier) = restore_identifier else {
-        return NSDictionary::from_retained_objects(&[show_power_key], &[show_power]);
-    };
-    // The option is what makes iOS hand a preserved central back after relaunching the app; the
-    // delegate already keeps those peers native without claiming them (see `restore`).
-    let restore_key = unsafe { CBCentralManagerOptionRestoreIdentifierKey };
-    let restore: Retained<AnyObject> =
-        Retained::into_super(Retained::into_super(NSString::from_str(identifier)));
-    NSDictionary::from_retained_objects(&[show_power_key, restore_key], &[show_power, restore])
 }
 
 /// One resolved characteristic plus the native object the queued operation needs.
@@ -345,7 +344,7 @@ fn enqueue(
     let connection = state
         .connected_connection_mut(connection_id)
         .ok_or_else(|| invalid_state("connection lifecycle is not connected"))?;
-    if connection.orphan.is_some() || connection.orphan_discovery.is_some() {
+    if connection.orphans.is_busy() {
         return Err(invalid_state(
             "the Apple link is draining a native callback",
         ));
@@ -355,267 +354,6 @@ fn enqueue(
         return Err(invalid_state("an Apple GATT discovery is already active"));
     }
     connection.io.try_push_back(operation)
-}
-
-impl Controller {
-    /// Wait for the old manager callback to return on `self.queue` before retiring its native
-    /// objects, then run replacement off `self.queue` so iOS state-restoration
-    /// `initWithDelegate:queue:options:` can never self-deadlock on `self.queue`.
-    pub(crate) fn schedule_replacement(self: &Arc<Self>) {
-        let weak = Arc::downgrade(self);
-        self.queue.0.exec_async(move || {
-            let Some(controller) = weak.upgrade() else {
-                return;
-            };
-            let _queue_guard = crate::delegate::DelegateQueueGuard::enter(&controller);
-            let weak_worker = Arc::downgrade(&controller);
-            let run = move || {
-                let Some(controller) = weak_worker.upgrade() else {
-                    return;
-                };
-                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    controller.replace_if_needed();
-                })) {
-                    std::mem::forget(payload);
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        controller.shared.act(|state, events| {
-                            crate::shared::fail_closed_after_panic(
-                                state,
-                                "manager replacement",
-                                None,
-                                events,
-                            );
-                        });
-                    }));
-                }
-            };
-            if std::thread::Builder::new()
-                .name("bleng-apple-recovery".to_owned())
-                .spawn(run)
-                .is_err()
-            {
-                let invalidated = controller.shared.act(|state, events| {
-                    if !state.disposed && state.recovery == Recovery::Queued {
-                        if let Some(manager) = state.manager.as_ref() {
-                            let code = unsafe { manager.as_ref().state() };
-                            let auth = unsafe { CBManager::authorization_class() };
-                            return crate::connection::handle_adapter_state_change(
-                                state, code, auth, events,
-                            );
-                        }
-                        state.recovery = Recovery::Idle;
-                    }
-                    Vec::new()
-                });
-                drop(invalidated);
-            }
-        });
-    }
-
-    fn replace_if_needed(self: &Arc<Self>) {
-        let Ok(lease) = self.lease_guard() else {
-            return;
-        };
-        let mut lease = Some(lease);
-        let mut released = Vec::new();
-        let retired = self.shared.act(|state, events| {
-            if state.disposed || state.recovery != Recovery::Queued {
-                return None;
-            }
-            let manager = state.manager.as_ref()?;
-            let code = unsafe { manager.as_ref().state() };
-            let auth = unsafe { CBManager::authorization_class() };
-            // A late terminal or a new loss may have arrived before this recovery turn.
-            if !state.queue_recovery(code, auth) {
-                drop(lease.take());
-                released =
-                    crate::connection::handle_adapter_state_change(state, code, auth, events);
-                return None;
-            }
-            let manager = state.manager.take()?;
-            unsafe { manager.as_ref().setDelegate(None) };
-            state.recovery = Recovery::AwaitingState;
-            state.initializing = true;
-            Some((manager, state.delegate.take()))
-        });
-        drop(released);
-        let Some((old, delegate)) = retired else {
-            return;
-        };
-        // Never register an iOS restoration identifier twice. If CoreBluetooth
-        // still retains the old manager, keep the original quarantine and peripheral cache intact.
-        let previous = objc2::rc::Weak::from_retained(&old.0);
-        drop(old);
-        if let Some(manager) = previous.load() {
-            let mut manager = Some(manager);
-            let mut delegate = delegate;
-            let invalidated = self.shared.act(|state, events| {
-                if state.disposed {
-                    return Vec::new();
-                }
-                state.initializing = false;
-                state.delegate = delegate.take();
-                let restored_manager = manager.take().expect("checked above");
-                unsafe {
-                    restored_manager.setDelegate(
-                        state
-                            .delegate
-                            .as_ref()
-                            .map(|d| ProtocolObject::from_ref(d.as_ref())),
-                    )
-                };
-                let code = unsafe { restored_manager.state() };
-                let auth = unsafe { CBManager::authorization_class() };
-                state.manager = Some(NativeRetained(restored_manager));
-                // We kept the old manager rather than installing a replacement, so restore
-                // `Recovery::Queued` before folding its state: leaving `Recovery::AwaitingState`
-                // would suppress `was_known` and `recovering` checks on rollback.
-                state.recovery = Recovery::Queued;
-                drop(lease.take());
-                crate::connection::handle_adapter_state_change(state, code, auth, events)
-            });
-            // Drop any retained ObjC handles outside the state lock when disposal won the race.
-            drop(delegate);
-            drop(manager);
-            drop(invalidated);
-            return;
-        }
-        drop(delegate);
-        let invalidated = self
-            .shared
-            .act(|state, _| state.clear_invalidated_peripherals());
-        drop(invalidated);
-        if let Some(lease) = lease
-            && let Err(error) = self.install(lease)
-        {
-            tracing::debug!(?error, "Apple manager replacement interrupted");
-        }
-    }
-
-    fn initialize(
-        self: &Arc<Self>,
-        command: InitializeCommand,
-    ) -> Result<(), CommandDispatchError> {
-        let lease = self.lease_guard()?;
-        self.shared.act(|state, _events| {
-            if state.disposed {
-                return Err(CommandDispatchError::Closed);
-            }
-            if state.ingress.is_none() {
-                return Err(invalid_state(
-                    "the Apple backend event ingress is not bound",
-                ));
-            }
-            if state.manager.is_some()
-                || state.init_command.is_some()
-                || state.initializing
-                || state.recovery != Recovery::Idle
-            {
-                return Err(invalid_state("the Apple backend is already initialized"));
-            }
-            state.initializing = true;
-            state.init_command = Some(command.command_id);
-            Ok(())
-        })?;
-        self.install(lease)
-    }
-
-    // Disposal waits outside the state lock for construction to finish. Release
-    // before delivering events so a sink can request shutdown without deadlock.
-    fn lease_guard(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, Option<ProcessLease>>, CommandDispatchError> {
-        let guard = self.lease.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            return Err(CommandDispatchError::Closed);
-        }
-        Ok(guard)
-    }
-
-    fn install(
-        self: &Arc<Self>,
-        lease: std::sync::MutexGuard<'_, Option<ProcessLease>>,
-    ) -> Result<(), CommandDispatchError> {
-        struct InitGuard<'a> {
-            shared: &'a Shared,
-            active: bool,
-        }
-        impl Drop for InitGuard<'_> {
-            fn drop(&mut self) {
-                if self.active {
-                    let old_delegate = self.shared.act(|state, _events| {
-                        state.initializing = false;
-                        state.init_command = None;
-                        state.deferred_init_state = None;
-                        state.delegate.take()
-                    });
-                    drop(old_delegate);
-                }
-            }
-        }
-        let mut init_guard = InitGuard {
-            shared: &self.shared,
-            active: true,
-        };
-        let delegate = NativeRetained(Delegate::new(Arc::downgrade(self)));
-        self.shared.act(|state, _| {
-            if state.disposed {
-                return Err(CommandDispatchError::Closed);
-            }
-            state.delegate = Some(delegate.clone());
-            Ok(())
-        })?;
-        let mut released = Vec::new();
-        // Create `CBCentralManager` outside the state mutex: on iOS background state restoration,
-        // `initWithDelegate:queue:options:` can synchronously invoke `centralManager:willRestoreState:`
-        // on our delegate queue before returning, which acquires the same state mutex.
-        let options = manager_options(self.restore_identifier.as_deref());
-        let manager = unsafe {
-            CBCentralManager::initWithDelegate_queue_options(
-                CBCentralManager::alloc(),
-                Some(ProtocolObject::from_ref(delegate.as_ref())),
-                Some(&*self.queue.0),
-                Some(&*options),
-            )
-        };
-        let mut lease = Some(lease);
-        let discarded = self.shared.act(|state, events| {
-            state.initializing = false;
-            init_guard.active = false;
-            if state.disposed {
-                state.deferred_init_state = None;
-                unsafe { manager.setDelegate(None) };
-                return Some(manager);
-            }
-            state.manager = Some(NativeRetained(manager));
-            drop(lease.take());
-            if state.recovery == Recovery::AwaitingState {
-                state.manager_replaced();
-            }
-            if let Some((code, authorization)) = state.deferred_init_state.take() {
-                released = crate::connection::handle_adapter_state_change(
-                    state,
-                    code,
-                    authorization,
-                    events,
-                );
-                if crate::connection::take_restored_scan_stop(state, code)
-                    && let Some(manager) = state.manager.as_ref()
-                {
-                    unsafe { manager.as_ref().stopScan() };
-                }
-            }
-            None
-        });
-        let was_disposed = discarded.is_some();
-        drop(released);
-        drop(discarded);
-        if was_disposed {
-            Err(CommandDispatchError::Closed)
-        } else {
-            Ok(())
-        }
-    }
 }
 
 impl AppleBackend {
@@ -650,7 +388,7 @@ impl AppleBackend {
                 .service_uuids
                 .iter()
                 .map(mapper::cb_uuid)
-                .collect();
+                .collect::<Result<_, _>>()?;
             let filters = NSArray::from_retained_slice(&uuids);
             let peripherals = unsafe {
                 manager
@@ -765,15 +503,15 @@ impl AppleBackend {
             if state.scans.is_active() {
                 return Err(invalid_state("an Apple scan is already active"));
             }
-            state
-                .scans
-                .start(command.scan_session_id, command.options.clone());
             let uuids: Vec<Retained<CBUUID>> = command
                 .options
                 .service_uuids
                 .iter()
                 .map(mapper::cb_uuid)
-                .collect();
+                .collect::<Result<_, _>>()?;
+            state
+                .scans
+                .start(command.scan_session_id, command.options.clone());
             let services = (!uuids.is_empty()).then(|| NSArray::from_retained_slice(&uuids));
             let key = unsafe { CBCentralManagerScanOptionAllowDuplicatesKey };
             // When software predicates (name, RSSI, manufacturer data) are present, CoreBluetooth
@@ -848,7 +586,12 @@ impl AppleBackend {
                 })?;
             let identifier = identifier_of(peripheral.as_ref());
             if let Some(error) = availability_error(manager.as_ref(), "connection") {
-                events.push(command_completed(command.command_id, Some(error)));
+                bleng_backend_kit::push_connect_failed(
+                    events,
+                    command.command_id,
+                    command.connection_id,
+                    error,
+                );
                 return Ok(());
             }
             if state.connection_id_in_use(command.connection_id) {
@@ -1343,7 +1086,7 @@ impl BleBackend for AppleBackend {
     }
 
     fn dispatch(&self, command: BleCommand) -> Result<(), CommandDispatchError> {
-        match command {
+        objc2::rc::autoreleasepool(|_| match command {
             BleCommand::Initialize(command) => self.controller.initialize(command),
             BleCommand::QueryDevices(command) => self.query_devices(command),
             BleCommand::AdoptPlatform(command) => self.adopt_platform(command),
@@ -1364,16 +1107,18 @@ impl BleBackend for AppleBackend {
             BleCommand::CreateBond(command) => self.create_bond(command),
             BleCommand::RemoveBond(command) => self.remove_bond(command),
             BleCommand::RefreshGattCache(command) => self.refresh_gatt_cache(command),
-        }
+        })
     }
 
     fn cancel_operation(
         &self,
         request: CancelOperationRequest,
     ) -> Result<CancelOutcome, CommandDispatchError> {
-        self.shared.act(|state, events| {
-            require_owner(state)?;
-            Ok(cancel_operation(state, request.target_command_id, events))
+        objc2::rc::autoreleasepool(|_| {
+            self.shared.act(|state, events| {
+                require_owner(state)?;
+                Ok(cancel_operation(state, request.target_command_id, events))
+            })
         })
     }
 

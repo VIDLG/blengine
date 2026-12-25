@@ -304,6 +304,14 @@ where
     if socket.is_none() && http.is_none() {
         return Err(ServeError::Socket("no carrier enabled".to_owned()));
     }
+    if let Some(http) = &http
+        && !http.addr.ip().is_loopback()
+    {
+        return Err(ServeError::Socket(format!(
+            "http carrier requires a loopback address, got {}",
+            http.addr
+        )));
+    }
     let daemon = Daemon::new(source, options).await?;
     let mut daemon_guard = DaemonDropGuard::new(Arc::clone(&daemon));
 

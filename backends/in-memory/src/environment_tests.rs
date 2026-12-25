@@ -1,6 +1,10 @@
+use std::collections::HashMap;
 use std::sync::{Mutex, mpsc};
 
-use bleng_core::{BackendGate, BleEventSink, CommandId, ConnectionId, EventSinkError, WriteType};
+use bleng_core::{
+    BackendGate, BleEventSink, CommandId, ConnectionId, EventSinkError, GattCharacteristicId,
+    GattDescriptorId, GattSessionId, WriteType,
+};
 
 use super::*;
 
@@ -404,6 +408,185 @@ fn refresh_gatt_cache_invalidates_session_and_rejects_stale_gatt_operations() {
             action: NotificationAction::Enable {
                 mode: NotificationModeRequest::PlatformDefault,
             },
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+}
+
+#[test]
+fn refresh_gatt_cache_retires_held_read_before_invalidation_and_zeros_pending_io() {
+    let (tx, rx) = mpsc::channel();
+    let backend = Arc::new(FakeBackend::new());
+    let gate = BackendGate::new(backend.clone(), Arc::new(Collector(Mutex::new(tx)))).unwrap();
+    let conn = ConnectionId { value: 10 };
+    let session = GattSessionId { value: 1 };
+    gate.dispatch(ConnectCommand {
+        command_id: CommandId { value: 1 },
+        connection_id: conn,
+        peripheral_id: PeripheralId {
+            value: FAKE_PERIPHERAL_ID,
+        },
+        auto_connect: false,
+    })
+    .unwrap();
+    gate.dispatch(DiscoverGattCommand {
+        command_id: CommandId { value: 2 },
+        connection_id: conn,
+        gatt_session_id: session,
+    })
+    .unwrap();
+    rx.try_iter().for_each(drop);
+
+    backend.hold_next_read();
+    let read_cmd = CommandId { value: 3 };
+    gate.dispatch(ReadCharacteristicCommand {
+        command_id: read_cmd,
+        connection_id: conn,
+        gatt_session_id: session,
+        characteristic_id: GattCharacteristicId {
+            value: FAKE_CHARACTERISTIC_ID,
+        },
+    })
+    .unwrap();
+    let before: HashMap<_, _> = backend.active_resource_counts().into_iter().collect();
+    assert_eq!(before.get("pending_io"), Some(&1));
+
+    gate.dispatch(RefreshGattCacheCommand {
+        command_id: CommandId { value: 4 },
+        connection_id: conn,
+    })
+    .unwrap();
+    let after: HashMap<_, _> = backend.active_resource_counts().into_iter().collect();
+    assert_eq!(after.get("pending_io"), Some(&0));
+
+    let events: Vec<_> = rx.try_iter().collect();
+    let abort_pos = events
+        .iter()
+        .position(|evt| {
+            matches!(
+                evt,
+                BleEvent::CommandCompleted {
+                    command_id,
+                    error: Some(err),
+                } if *command_id == read_cmd && err.category == BleErrorCategory::OperationAborted
+            )
+        })
+        .expect("held read must abort before GattInvalidated");
+    let invalid_pos = events
+        .iter()
+        .position(|evt| {
+            matches!(
+                evt,
+                BleEvent::GattInvalidated {
+                    connection_id,
+                    gatt_session_id,
+                } if *connection_id == conn && *gatt_session_id == session
+            )
+        })
+        .expect("GattInvalidated must follow");
+    assert!(abort_pos < invalid_pos);
+}
+
+#[test]
+fn link_and_descriptor_commands_reject_unknown_connections_and_attributes() {
+    let (tx, _rx) = mpsc::channel();
+    let backend = Arc::new(FakeBackend::new());
+    let gate = BackendGate::new(backend, Arc::new(Collector(Mutex::new(tx)))).unwrap();
+    let missing_conn = ConnectionId { value: 999 };
+    assert!(matches!(
+        gate.dispatch(CreateBondCommand {
+            command_id: CommandId { value: 1 },
+            connection_id: missing_conn,
+            pin: None,
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    assert!(matches!(
+        gate.dispatch(ReadRssiCommand {
+            command_id: CommandId { value: 2 },
+            connection_id: missing_conn,
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    let conn = ConnectionId { value: 10 };
+    let session = GattSessionId { value: 1 };
+    gate.dispatch(ConnectCommand {
+        command_id: CommandId { value: 3 },
+        connection_id: conn,
+        peripheral_id: PeripheralId {
+            value: FAKE_PERIPHERAL_ID,
+        },
+        auto_connect: false,
+    })
+    .unwrap();
+    gate.dispatch(DiscoverGattCommand {
+        command_id: CommandId { value: 4 },
+        connection_id: conn,
+        gatt_session_id: session,
+    })
+    .unwrap();
+    assert!(matches!(
+        gate.dispatch(ReadDescriptorCommand {
+            command_id: CommandId { value: 5 },
+            connection_id: conn,
+            gatt_session_id: session,
+            characteristic_id: GattCharacteristicId {
+                value: FAKE_CHARACTERISTIC_ID,
+            },
+            descriptor_id: GattDescriptorId { value: 999 },
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    assert!(matches!(
+        gate.dispatch(WriteDescriptorCommand {
+            command_id: CommandId { value: 6 },
+            connection_id: conn,
+            gatt_session_id: session,
+            characteristic_id: GattCharacteristicId { value: 999 },
+            descriptor_id: GattDescriptorId {
+                value: FAKE_DESCRIPTOR_ID,
+            },
+            value: vec![1, 0],
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+}
+
+#[test]
+fn debug_formatting_redacts_bond_pin_in_core_commands() {
+    let cmd = CreateBondCommand {
+        command_id: CommandId { value: 1 },
+        connection_id: ConnectionId { value: 2 },
+        pin: Some("654321".to_owned()),
+    };
+    let rendered = format!("{cmd:?}");
+    assert!(!rendered.contains("654321"), "raw PIN leaked: {rendered}");
+    assert!(rendered.contains("<redacted>"));
+}
+
+#[test]
+fn connect_rejects_duplicate_connection_id_while_blocked_connect_is_pending() {
+    let (tx, _rx) = mpsc::channel();
+    let backend = Arc::new(FakeBackend::new());
+    let gate = BackendGate::new(backend, Arc::new(Collector(Mutex::new(tx)))).unwrap();
+    let conn = ConnectionId { value: 77 };
+    gate.dispatch(ConnectCommand {
+        command_id: CommandId { value: 1 },
+        connection_id: conn,
+        peripheral_id: PeripheralId {
+            value: BLOCKED_PERIPHERAL_ID,
+        },
+        auto_connect: false,
+    })
+    .unwrap();
+    assert!(matches!(
+        gate.dispatch(ConnectCommand {
+            command_id: CommandId { value: 2 },
+            connection_id: conn,
+            peripheral_id: PeripheralId {
+                value: FAKE_PERIPHERAL_ID,
+            },
+            auto_connect: false,
         }),
         Err(CommandDispatchError::InvalidState { .. })
     ));

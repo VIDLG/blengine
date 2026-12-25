@@ -1,7 +1,7 @@
 use bleng_core::{BleErrorCategory, BleEvent, CancelOutcome, CommandId};
 
 use crate::event_error;
-use crate::lane::{OperationLane, QueuedOperation};
+use crate::lane::{OperationLane, OrphanFence, QueuedOperation};
 
 #[derive(Debug, PartialEq, Eq)]
 struct Op(CommandId);
@@ -147,4 +147,41 @@ fn retire_where_retires_matching_active_and_queued_preserving_remaining_order() 
             error: Some(error),
         } if *command_id == CommandId::from(12) && error.category == BleErrorCategory::OperationAborted
     ));
+}
+
+#[test]
+fn orphan_fence_keeps_watchdog_armed_until_both_io_and_discovery_clear() {
+    let mut fence: OrphanFence<u64, u64> = OrphanFence::new();
+    let mut next_token = 0;
+    let timeout = std::time::Duration::from_secs(5);
+
+    fence.set_io(10, None, 1, timeout, &mut next_token);
+    let first_token = next_token;
+    fence.set_discovery(20, None, 1, timeout, &mut next_token);
+    let second_token = next_token;
+    assert_ne!(first_token, second_token);
+    assert!(fence.is_busy());
+
+    assert_eq!(fence.take_io(None, 1), Some(10));
+    assert!(
+        fence.is_busy(),
+        "clearing orphan I/O alone must keep the fence busy while discovery remains"
+    );
+    assert!(
+        !fence.expire_matching(first_token),
+        "older token was superseded"
+    );
+    assert!(
+        fence.expire_matching(second_token),
+        "watchdog must stay armed while orphan discovery remains"
+    );
+
+    fence.set_discovery(21, None, 1, timeout, &mut next_token);
+    let third_token = next_token;
+    assert_eq!(fence.take_discovery(None, 1), Some(21));
+    assert!(!fence.is_busy());
+    assert!(
+        !fence.expire_matching(third_token),
+        "clearing the last orphan slot must disarm the watchdog"
+    );
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import hashlib
 import json
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import uuid
 import zipfile
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -29,7 +31,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 REFERENCE_ROOT = REPO_ROOT / "docs" / "platform-api-reference"
 LOCK_PATH = REFERENCE_ROOT / "sources.lock.json"
 CACHE_ROOT = pooch.os_cache("blengine") / "platform-api-reference"
-CACHE_ROOT.mkdir(parents=True, exist_ok=True)
 PLATFORMS = ("windows", "android", "apple", "bluez")
 USER_AGENT = "blengine-platform-docs/0.1 (+https://github.com/VIDLG/blengine; API contract research)"
 TIMEOUT_SECONDS = 15
@@ -80,7 +81,16 @@ class UpdateError(RuntimeError):
 Item = TypeVar("Item")
 
 
-def _headers() -> dict[str, str]:
+def _public_headers() -> dict[str, str]:
+    """Headers for third-party documentation hosts (never carries GITHUB_TOKEN)."""
+    return {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/markdown, text/plain, */*",
+    }
+
+
+def _github_headers() -> dict[str, str]:
+    """Headers strictly for GitHub API and raw.githubusercontent.com endpoints."""
     headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/vnd.github+json, text/plain, */*",
@@ -92,38 +102,62 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-HTTP_CLIENT = httpx.Client(
-    headers=_headers(),
-    timeout=httpx.Timeout(TIMEOUT_SECONDS, connect=10),
-    follow_redirects=True,
-    limits=httpx.Limits(
-        max_connections=DOWNLOAD_WORKERS, max_keepalive_connections=DOWNLOAD_WORKERS
-    ),
-)
-APPLE_HTTP_CLIENT = SyncCacheClient(
-    storage=hishel.SyncSqliteStorage(
-        database_path=CACHE_ROOT / "http-cache.sqlite3",
-    ),
-    headers=_headers(),
-    timeout=httpx.Timeout(TIMEOUT_SECONDS, connect=10),
-    follow_redirects=True,
-    limits=httpx.Limits(
-        max_connections=DOWNLOAD_WORKERS, max_keepalive_connections=DOWNLOAD_WORKERS
-    ),
-)
+def _make_github_client() -> httpx.Client:
+    return httpx.Client(
+        headers=_github_headers(),
+        timeout=httpx.Timeout(TIMEOUT_SECONDS, connect=10),
+        follow_redirects=True,
+        limits=httpx.Limits(
+            max_connections=DOWNLOAD_WORKERS,
+            max_keepalive_connections=DOWNLOAD_WORKERS,
+        ),
+    )
+
+
+def _make_apple_client() -> SyncCacheClient:
+    CACHE_ROOT.mkdir(parents=True, exist_ok=True)
+    return SyncCacheClient(
+        storage=hishel.SyncSqliteStorage(
+            database_path=CACHE_ROOT / "http-cache.sqlite3",
+        ),
+        headers=_public_headers(),
+        timeout=httpx.Timeout(TIMEOUT_SECONDS, connect=10),
+        follow_redirects=True,
+        limits=httpx.Limits(
+            max_connections=DOWNLOAD_WORKERS,
+            max_keepalive_connections=DOWNLOAD_WORKERS,
+        ),
+    )
+
+
+_ACTIVE_GITHUB_CLIENT: httpx.Client | None = None
+_ACTIVE_APPLE_CLIENT: SyncCacheClient | None = None
+
+
+def _get_github_client() -> httpx.Client:
+    if _ACTIVE_GITHUB_CLIENT is not None:
+        return _ACTIVE_GITHUB_CLIENT
+    raise UpdateError("GitHub HTTP client is only available inside update()")
+
+
+def _get_apple_client() -> SyncCacheClient:
+    if _ACTIVE_APPLE_CLIENT is not None:
+        return _ACTIVE_APPLE_CLIENT
+    raise UpdateError("Apple HTTP client is only available inside update()")
 
 
 def fetch_bytes(
     url: str,
     *,
     optional: bool = False,
-    client: httpx.Client = HTTP_CLIENT,
+    client: httpx.Client | None = None,
 ) -> bytes | None:
+    active_client = client if client is not None else _get_github_client()
     last_error: Exception | None = None
 
     for attempt in range(1, RETRIES + 1):
         try:
-            response = client.get(url)
+            response = active_client.get(url)
             if optional and response.status_code == httpx.codes.NOT_FOUND:
                 tqdm.write(
                     f"warning: optional source not found: {url}", file=sys.stderr
@@ -160,6 +194,8 @@ def download_many(
     label: str,
     item_name: Callable[[Item], str],
 ) -> list[LockedFile]:
+    if not items:
+        return []
     files: list[LockedFile] = []
     workers = min(DOWNLOAD_WORKERS, len(items))
     with ThreadPoolExecutor(
@@ -823,7 +859,7 @@ def download_apple(staging_root: Path) -> list[LockedFile]:
         content = fetch_bytes(
             source_url,
             optional=optional,
-            client=APPLE_HTTP_CLIENT,
+            client=_get_apple_client(),
         )
         if content is None:
             return None
@@ -903,31 +939,85 @@ def write_lock(staging_root: Path, files: list[LockedFile]) -> None:
 
 def install_staging(staging_root: Path) -> None:
     REFERENCE_ROOT.mkdir(parents=True, exist_ok=True)
-    for platform in PLATFORMS:
-        source = staging_root / platform
-        destination = REFERENCE_ROOT / platform
-        if destination.exists():
-            shutil.rmtree(destination)
-        shutil.copytree(source, destination)
-
-    shutil.copy2(staging_root / "sources.lock.json", LOCK_PATH)
+    # Stage every platform copy under a per-invocation unique token before replacing live
+    # directories, then atomically swap `sources.lock.json` last so partial failures or interrupts
+    # never collide with prior-run leftovers and leave either the intact prior tree or the complete
+    # committed snapshot.
+    token = f"{os.getpid()}.{uuid.uuid4().hex}"
+    tmp_lock = LOCK_PATH.with_name(f".{LOCK_PATH.name}.{token}.tmp")
+    staged_copies: list[tuple[Path, Path, Path | None]] = []
+    lock_staged = False
+    try:
+        for platform in PLATFORMS:
+            source = staging_root / platform
+            staged = REFERENCE_ROOT / f".{platform}.{token}.new"
+            destination = REFERENCE_ROOT / platform
+            backup = (
+                REFERENCE_ROOT / f".{destination.name}.{token}.old"
+                if destination.exists()
+                else None
+            )
+            staged_copies.append((staged, destination, backup))
+            shutil.copytree(source, staged)
+        shutil.copy2(staging_root / "sources.lock.json", tmp_lock)
+        lock_staged = True
+        try:
+            for staged, destination, backup in staged_copies:
+                if backup is not None:
+                    os.replace(destination, backup)
+                os.replace(staged, destination)
+            os.replace(tmp_lock, LOCK_PATH)
+        except BaseException:
+            # Derive recovery from on-disk filesystem truth using this invocation's unique token:
+            # `backup.exists()` holds iff `os.replace(destination, backup)` ran in this swap.
+            if tmp_lock.exists():
+                for staged, destination, backup in reversed(staged_copies):
+                    if backup is not None and backup.exists():
+                        if destination.exists():
+                            shutil.rmtree(destination)
+                        os.replace(backup, destination)
+                    elif (
+                        backup is None and not staged.exists() and destination.exists()
+                    ):
+                        shutil.rmtree(destination)
+            raise
+    finally:
+        if lock_staged and not tmp_lock.exists():
+            for _, _, backup in staged_copies:
+                if backup is not None and backup.exists():
+                    shutil.rmtree(backup)
+        tmp_lock.unlink(missing_ok=True)
+        for staged, _, _ in staged_copies:
+            if staged.exists():
+                shutil.rmtree(staged)
 
 
 def update() -> None:
+    global _ACTIVE_GITHUB_CLIENT, _ACTIVE_APPLE_CLIENT
     REFERENCE_ROOT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="blengine-platform-docs-") as temporary:
-        staging_root = Path(temporary)
-        for platform in PLATFORMS:
-            (staging_root / platform).mkdir(parents=True)
+    with (
+        _make_github_client() as github_client,
+        _make_apple_client() as apple_client,
+        tempfile.TemporaryDirectory(prefix="blengine-platform-docs-") as temporary,
+    ):
+        _ACTIVE_GITHUB_CLIENT = github_client
+        _ACTIVE_APPLE_CLIENT = apple_client
+        try:
+            staging_root = Path(temporary)
+            for platform in PLATFORMS:
+                (staging_root / platform).mkdir(parents=True)
 
-        files: list[LockedFile] = []
-        files.extend(download_windows(staging_root))
-        files.extend(download_android(staging_root))
-        files.extend(download_apple(staging_root))
-        files.extend(download_bluez(staging_root))
+            files: list[LockedFile] = []
+            files.extend(download_windows(staging_root))
+            files.extend(download_android(staging_root))
+            files.extend(download_apple(staging_root))
+            files.extend(download_bluez(staging_root))
 
-        write_lock(staging_root, files)
-        install_staging(staging_root)
+            write_lock(staging_root, files)
+            install_staging(staging_root)
+        finally:
+            _ACTIVE_GITHUB_CLIENT = None
+            _ACTIVE_APPLE_CLIENT = None
 
     verify_installed_snapshot()
     print(f"updated {len(files)} files; lock: {LOCK_PATH.relative_to(REPO_ROOT)}")
@@ -1002,15 +1092,23 @@ def verify_installed_snapshot() -> None:
         raise UpdateError("documentation check failed:\n- " + "\n- ".join(errors))
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify the installed documentation snapshot against sources.lock.json without downloading.",
+    )
+    args = parser.parse_args(argv)
     try:
-        update()
+        if args.check:
+            verify_installed_snapshot()
+            print("platform_docs=ok")
+        else:
+            update()
     except UpdateError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    finally:
-        HTTP_CLIENT.close()
-        APPLE_HTTP_CLIENT.close()
     return 0
 
 

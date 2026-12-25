@@ -56,17 +56,22 @@ class BlengGattSession {
 
   final ffi.CentralGattSessionInterface _session;
   final bool Function() _isOwnerAvailable;
+  List<BlengGattService>? _services;
 
   /// Services discovered in this GATT session.
   List<BlengGattService> get services {
+    final cached = _services;
+    if (cached != null) {
+      return cached;
+    }
     try {
-      return _session
-          .services()
-          .map(
-            (service) =>
-                BlengGattService._(_session, service, _isOwnerAvailable),
-          )
-          .toList();
+      final list = List<BlengGattService>.unmodifiable(
+        _session.services().map(
+          (service) => BlengGattService._(_session, service, _isOwnerAvailable),
+        ),
+      );
+      _services = list;
+      return list;
     } catch (_) {
       return const <BlengGattService>[];
     }
@@ -95,7 +100,11 @@ class BlengGattSession {
     final otherNative = other._session;
     if (selfNative is ffi.CentralGattSession &&
         otherNative is ffi.CentralGattSession) {
-      return selfNative.sameSession(other: otherNative);
+      try {
+        return selfNative.sameSession(other: otherNative);
+      } catch (_) {
+        return false;
+      }
     }
     return identical(selfNative, otherNative);
   }

@@ -46,6 +46,31 @@ impl BleEventSink for BlockingSink {
     }
 }
 
+/// Re-enters the ingress state from inside the callback. Any state-lock held across
+/// `on_event` would deadlock here on the non-reentrant mutex.
+struct StateProbeSink {
+    state: Mutex<Option<std::sync::Weak<EventIngressState>>>,
+    reached_active_phase: AtomicBool,
+}
+
+impl BleEventSink for StateProbeSink {
+    fn on_event(&self, _: BleEvent) -> Result<(), EventSinkError> {
+        let state = self
+            .state
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        // `activate` on an already-active ingress fails, but reaching its phase check proves
+        // the state lock was not held while this callback ran.
+        self.reached_active_phase
+            .store(state.activate().is_err(), Ordering::Release);
+        Ok(())
+    }
+}
+
 struct GatedConcurrentSink {
     active: AtomicUsize,
     maximum_active: AtomicUsize,
@@ -196,6 +221,21 @@ fn concurrent_handle_pushes_never_overlap_sink_calls() {
     assert_eq!(completed_ids, entered_ids);
     assert_eq!(sink.maximum_active.load(Ordering::SeqCst), 1);
     assert_eq!(sink.active.load(Ordering::SeqCst), 0);
+    state.close();
+}
+
+#[test]
+fn sink_callback_runs_outside_the_ingress_state_lock() {
+    let sink = Arc::new(StateProbeSink {
+        state: Mutex::new(None),
+        reached_active_phase: AtomicBool::new(false),
+    });
+    let state = active_state(sink.clone());
+    *sink.state.lock().unwrap() = Some(Arc::downgrade(&state));
+
+    let handle = BackendEventIngressHandle::new(Arc::downgrade(&state));
+    assert_eq!(handle.push(scan_started()), EventIngressStatus::Delivered);
+    assert!(sink.reached_active_phase.load(Ordering::Acquire));
     state.close();
 }
 

@@ -149,6 +149,13 @@ class FreezeInventoryTests(unittest.TestCase):
             "invalid_timeout",
         ):
             self.assertIn(required, verbatim)
+        # Prefixed-only codes from dispatch_failure/ble_failure/gate_failure must not appear verbatim.
+        for prefixed_only in (
+            "invalid_request",
+            "invalid_state",
+            "invalid_configuration",
+        ):
+            self.assertNotIn(prefixed_only, verbatim)
 
 
 if __name__ == "__main__":

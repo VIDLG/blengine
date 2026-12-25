@@ -67,6 +67,7 @@ lint:
 
     cargo clippy --workspace --all-targets -- -D warnings
     ruff check tools tests/peripherals/nrf52840
+    ruff format --check tools tests/peripherals/nrf52840
     just peripheral::profiles-check
     # The tier rules (`crates/`, `backends/`, `integrations/`, `frontends/`, `examples/`,
     # `tests/consumers/`, `testkits/`) are declared Cargo edges, not prose.

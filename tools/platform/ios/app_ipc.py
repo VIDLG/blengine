@@ -26,6 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from tools.io import host_command
 from tools.platform import handoff_bridge
 from tools.platform.handoff_bridge import (
     FAST_POLL_SECONDS,
@@ -59,13 +60,21 @@ class IosDeviceSceneError(RuntimeError):
 def _devicectl(
     *args: str, check: bool = True, timeout: float = 60.0
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["xcrun", "devicectl", *args],
-        check=check,
-        capture_output=True,
-        text=True,
+    command = ["xcrun", "devicectl", *args]
+    result = host_command.run(
+        command,
         timeout=timeout,
+        check=False,
+        merge_stderr=False,
     )
+    if check and result.returncode:
+        raise subprocess.CalledProcessError(
+            result.returncode,
+            command,
+            output=result.stdout,
+            stderr=result.stderr,
+        )
+    return result
 
 
 def install_app(device: str, app_path: Path, *, timeout: float = 120.0) -> None:
@@ -235,17 +244,7 @@ def _ack_handoff(
 
 def _sequenced_requests(steps: list[Any]) -> tuple[str, ...]:
     """Predict only one-request-per-handoff plans, never compound background actions."""
-    requests = []
-    for step in steps:
-        if not isinstance(step, dict) or step.get("op") == BACKGROUND_ACTION:
-            return ()
-        if step.get("op") != "handoff":
-            continue
-        action = step.get("action")
-        if not isinstance(action, str) or action not in MANAGED_HOST_ACTIONS:
-            return ()
-        requests.append(f"{len(requests) + 1:03}-{action}.req")
-    return tuple(requests)
+    return handoff_bridge.expected_sequenced_requests(steps)
 
 
 def _poll_ios_handoffs_once(

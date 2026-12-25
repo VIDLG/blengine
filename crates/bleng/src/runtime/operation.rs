@@ -37,7 +37,7 @@ use std::{
 
 use bleng_core::{CancelOutcome, CommandId};
 use tokio::{
-    sync::{OwnedSemaphorePermit, oneshot},
+    sync::{OwnedSemaphorePermit, oneshot, watch},
     time::{Instant, sleep_until},
 };
 
@@ -236,7 +236,10 @@ impl<T: Send + 'static> OperationTicket<T> {
             control,
             result_slot: ResultSlot {
                 submission_state,
-                operation: Arc::new(StdMutex::new(SlotState::Pending(self))),
+                operation: Arc::new(StdMutex::new(SlotInner {
+                    state: SlotState::Pending(self),
+                    next_claim_id: 0,
+                })),
                 #[cfg(test)]
                 wait_pause: Arc::new(StdMutex::new(None)),
             },
@@ -254,23 +257,51 @@ impl<T: Send + 'static> OperationTicket<T> {
     }
 }
 
+struct SlotInner<T> {
+    state: SlotState<T>,
+    next_claim_id: u64,
+}
+
 enum SlotState<T> {
     Pending(OperationTicket<T>),
-    Claimed,
+    Claimed(u64),
+    /// The previous `wait_on` future was dropped while its private runtime task is still unwinding
+    /// `ResultClaim`. Immediate retries await this signal instead of falsely seeing `Claimed`.
+    Aborting(u64, watch::Sender<bool>),
     Ready(Result<T, WaiterError>),
     Consumed,
 }
 
 struct ResultClaim<T> {
-    slot: Arc<StdMutex<SlotState<T>>>,
+    slot: Arc<StdMutex<SlotInner<T>>>,
+    claim_id: u64,
     ticket: Option<OperationTicket<T>>,
 }
 
-fn stash_ready_slot<T>(slot: &StdMutex<SlotState<T>>, result: Result<T, WaiterError>) {
-    if let Ok(mut guard) = slot.lock()
-        && matches!(*guard, SlotState::Claimed | SlotState::Consumed)
-    {
-        *guard = SlotState::Ready(result);
+fn stash_ready_slot<T>(
+    slot: &StdMutex<SlotInner<T>>,
+    claim_id: u64,
+    result: Result<T, WaiterError>,
+) {
+    let notify = {
+        let Ok(mut guard) = slot.lock() else {
+            return;
+        };
+        let can_stash = match &guard.state {
+            SlotState::Claimed(id) | SlotState::Aborting(id, _) => *id == claim_id,
+            SlotState::Consumed => true,
+            SlotState::Pending(_) | SlotState::Ready(_) => false,
+        };
+        if !can_stash {
+            return;
+        }
+        match std::mem::replace(&mut guard.state, SlotState::Ready(result)) {
+            SlotState::Aborting(_, tx) => Some(tx),
+            _ => None,
+        }
+    };
+    if let Some(tx) = notify {
+        let _ = tx.send(true);
     }
 }
 
@@ -291,25 +322,61 @@ impl<T: Send + 'static> ResultClaim<T> {
     }
 
     fn stash_ready(&self, result: Result<T, WaiterError>) {
-        stash_ready_slot(&self.slot, result);
+        stash_ready_slot(&self.slot, self.claim_id, result);
     }
 
     fn mark_consumed(&self) {
-        if let Ok(mut slot) = self.slot.lock()
-            && matches!(*slot, SlotState::Claimed)
-        {
-            *slot = SlotState::Consumed;
+        let notify = {
+            let Ok(mut slot) = self.slot.lock() else {
+                return;
+            };
+            let matches_claim = matches!(
+                slot.state,
+                SlotState::Claimed(id) | SlotState::Aborting(id, _) if id == self.claim_id
+            );
+            if !matches_claim {
+                return;
+            }
+            match std::mem::replace(&mut slot.state, SlotState::Consumed) {
+                SlotState::Aborting(_, tx) => Some(tx),
+                _ => None,
+            }
+        };
+        if let Some(tx) = notify {
+            let _ = tx.send(true);
         }
     }
 }
 
 impl<T> Drop for ResultClaim<T> {
     fn drop(&mut self) {
-        if let Some(ticket) = self.ticket.take()
-            && let Ok(mut slot) = self.slot.lock()
-            && matches!(*slot, SlotState::Claimed)
-        {
-            *slot = SlotState::Pending(ticket);
+        let notify = {
+            let Ok(mut slot) = self.slot.lock() else {
+                return;
+            };
+            let matches_claim = matches!(
+                slot.state,
+                SlotState::Claimed(id) | SlotState::Aborting(id, _) if id == self.claim_id
+            );
+            if !matches_claim {
+                None
+            } else if let Some(ticket) = self.ticket.take() {
+                match std::mem::replace(&mut slot.state, SlotState::Pending(ticket)) {
+                    SlotState::Aborting(_, tx) => Some(tx),
+                    _ => None,
+                }
+            } else {
+                // Ticket was already consumed (e.g., decode panicked or task aborted after taking
+                // the ticket): clear `Claimed`/`Aborting` to `Consumed` so no `DeliveryGuard` can
+                // ever wedge the slot in `Aborting`.
+                match std::mem::replace(&mut slot.state, SlotState::Consumed) {
+                    SlotState::Aborting(_, tx) => Some(tx),
+                    _ => None,
+                }
+            }
+        };
+        if let Some(tx) = notify {
+            let _ = tx.send(true);
         }
     }
 }
@@ -330,7 +397,7 @@ impl CompletionProbe {
 
 /// Single-consumer result ownership for a typed operation.
 pub(crate) struct ResultSlot<T> {
-    operation: Arc<StdMutex<SlotState<T>>>,
+    operation: Arc<StdMutex<SlotInner<T>>>,
     submission_state: Arc<SubmissionState>,
     #[cfg(test)]
     wait_pause: Arc<StdMutex<Option<tests::WaitPause>>>,
@@ -341,14 +408,16 @@ impl<T> ResultSlot<T> {
         CompletionProbe(Arc::clone(&self.submission_state))
     }
 
-    fn stash_ready(&self, result: Result<T, WaiterError>) {
-        stash_ready_slot(&self.operation, result);
+    fn stash_ready(&self, claim_id: u64, result: Result<T, WaiterError>) {
+        stash_ready_slot(&self.operation, claim_id, result);
     }
 }
 
 enum ClaimedWait<T, F> {
     Ready(Result<T, WaiterError>),
+    Aborting(watch::Receiver<bool>),
     Scheduled {
+        claim_id: u64,
         future: F,
         delivery_rx: tokio::sync::oneshot::Receiver<Result<T, WaiterError>>,
     },
@@ -356,6 +425,7 @@ enum ClaimedWait<T, F> {
 
 struct DeliveryGuard<T> {
     slot: ResultSlot<T>,
+    claim_id: u64,
     rx: Option<tokio::sync::oneshot::Receiver<Result<T, WaiterError>>>,
 }
 
@@ -366,7 +436,14 @@ impl<T> Drop for DeliveryGuard<T> {
             if let Ok(result) = rx.try_recv()
                 && !matches!(result, Err(WaiterError::Timeout))
             {
-                self.slot.stash_ready(result);
+                self.slot.stash_ready(self.claim_id, result);
+                return;
+            }
+            if let Ok(mut guard) = self.slot.operation.lock()
+                && matches!(guard.state, SlotState::Claimed(id) if id == self.claim_id)
+            {
+                let (tx, _) = watch::channel(false);
+                guard.state = SlotState::Aborting(self.claim_id, tx);
             }
         }
     }
@@ -380,19 +457,28 @@ impl<T: Send + 'static> ResultSlot<T> {
         ClaimedWait<T, impl std::future::Future<Output = ()> + Send + 'static + use<T>>,
         WaiterError,
     > {
-        let operation = {
+        let (claim_id, operation) = {
             let mut slot = self
                 .operation
                 .lock()
                 .map_err(|_| WaiterError::TransportFault)?;
-            match std::mem::replace(&mut *slot, SlotState::Claimed) {
-                SlotState::Pending(ticket) => ticket,
+            let next_id = slot.next_claim_id.wrapping_add(1);
+            match std::mem::replace(&mut slot.state, SlotState::Claimed(next_id)) {
+                SlotState::Pending(ticket) => {
+                    slot.next_claim_id = next_id;
+                    (next_id, ticket)
+                }
                 SlotState::Ready(ready) => {
-                    *slot = SlotState::Consumed;
+                    slot.state = SlotState::Consumed;
                     return Ok(ClaimedWait::Ready(ready));
                 }
-                prev @ (SlotState::Claimed | SlotState::Consumed) => {
-                    *slot = prev;
+                SlotState::Aborting(id, tx) => {
+                    let rx = tx.subscribe();
+                    slot.state = SlotState::Aborting(id, tx);
+                    return Ok(ClaimedWait::Aborting(rx));
+                }
+                prev @ (SlotState::Claimed(_) | SlotState::Consumed) => {
+                    slot.state = prev;
                     return Err(WaiterError::OperationResultConsumed);
                 }
             }
@@ -400,11 +486,13 @@ impl<T: Send + 'static> ResultSlot<T> {
         let (delivery_tx, delivery_rx) = tokio::sync::oneshot::channel();
         let mut claim = ResultClaim {
             slot: Arc::clone(&self.operation),
+            claim_id,
             ticket: Some(operation),
         };
         #[cfg(test)]
         let wait_pause = Arc::clone(&self.wait_pause);
         Ok(ClaimedWait::Scheduled {
+            claim_id,
             delivery_rx,
             future: async move {
                 #[cfg(test)]
@@ -431,24 +519,38 @@ impl<T: Send + 'static> ResultSlot<T> {
         owner: &Arc<super::RuntimeOwner>,
         deadline: Instant,
     ) -> Result<T, crate::BlengError> {
-        match self.claim_cancel_safe_wait_until(deadline)? {
-            ClaimedWait::Ready(result) => result.map_err(crate::BlengError::from),
-            ClaimedWait::Scheduled {
-                future,
-                delivery_rx,
-            } => {
-                let mut guard = DeliveryGuard {
-                    slot: self.clone(),
-                    rx: Some(delivery_rx),
-                };
-                owner.run_task(future).await?;
-                let rx = guard
-                    .rx
-                    .take()
-                    .expect("delivery receiver present until task finishes");
-                match rx.await {
-                    Ok(result) => result.map_err(crate::BlengError::from),
-                    Err(_) => Err(crate::BlengError::WorkerStopped),
+        loop {
+            match self.claim_cancel_safe_wait_until(deadline)? {
+                ClaimedWait::Ready(result) => return result.map_err(crate::BlengError::from),
+                ClaimedWait::Aborting(mut rx) => {
+                    owner
+                        .run_task(async move {
+                            tokio::time::timeout_at(deadline, rx.wait_for(|done| *done))
+                                .await
+                                .map_err(|_| crate::BlengError::Timeout)
+                                .map(|_| ())
+                        })
+                        .await??;
+                }
+                ClaimedWait::Scheduled {
+                    claim_id,
+                    future,
+                    delivery_rx,
+                } => {
+                    let mut guard = DeliveryGuard {
+                        slot: self.clone(),
+                        claim_id,
+                        rx: Some(delivery_rx),
+                    };
+                    owner.run_task(future).await?;
+                    let rx = guard
+                        .rx
+                        .take()
+                        .expect("delivery receiver present until task finishes");
+                    return match rx.await {
+                        Ok(result) => result.map_err(crate::BlengError::from),
+                        Err(_) => Err(crate::BlengError::WorkerStopped),
+                    };
                 }
             }
         }

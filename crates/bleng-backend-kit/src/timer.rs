@@ -17,6 +17,7 @@
 //!   hour-long wait.
 
 use std::collections::{BTreeSet, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -182,10 +183,12 @@ impl TimerService {
         if self.is_current_thread() {
             return;
         }
-        // Release the mutex before joining so a concurrent re-entrant shutdown from the timer
-        // thread itself cannot deadlock against this join.
-        let thread = self.thread.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(thread) = thread {
+        // Hold `self.thread` across `join()` so a concurrent second external `shutdown()` waits
+        // until the watchdog thread has actually finished any in-flight `expire()` callback.
+        // Re-entrancy from the timer thread itself already returned via `is_current_thread()` above.
+        if let Ok(mut slot) = self.thread.lock()
+            && let Some(thread) = slot.take()
+        {
             let _ = thread.join();
         }
     }
@@ -209,7 +212,17 @@ fn expire_due(
         }
         deadlines.remove(&entry);
         by_key.remove(&(connection, token));
-        expire(connection, token);
+        // One expiry panicking must not silently kill the only watchdog thread and turn every
+        // later deadline into a no-op. Contain it and continue with the remaining entries.
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| expire(connection, token))) {
+            std::mem::forget(payload);
+            tracing::error!(
+                target: "bleng_backend_kit::timer",
+                connection,
+                token,
+                "a watchdog expiry panicked; the timer thread stayed alive"
+            );
+        }
     }
 }
 

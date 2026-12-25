@@ -16,6 +16,8 @@
 
 Run `python -m tools.rf` and `python -m tools.rf.evidence` in fresh processes. Before importing `nrfix`, [`tools/fixture_runtime.py`](../../tools/fixture_runtime.py) (`rf_runtime()`) rejects preloaded `nrfix` / `nrftest` modules, checks the pinned wheel SHA-256 and native binary header (Mach-O on macOS), verifies every installed file byte-for-byte, and isolates bytecode caches for the lifetime of the command.
 
+Every caller shares one physical lock root (`~/.cache/nrfix/resource-locks/`) keyed by the canonical J-Link / nRF serial. A busy board or identity mismatch fails closed before opening the serial port; never run a second transport on a leased DK or adopt an unknown peer. See [peripheral provider ownership](../../docs/research/peripheral/peripheral-provider-ownership.md).
+
 When updating the pinned `nrfix` wheel:
 
 1. Copy the reviewed wheel into `tests/peripherals/wheels/<lowercase-sha256>/`.

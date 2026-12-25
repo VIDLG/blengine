@@ -23,7 +23,6 @@ fn disconnect_rejection_settles_only_its_client_before_the_watchdog() {
             link.connect_command = None;
             link.phase = LinkPhase::Disconnecting {
                 command: CommandId { value: 10 + id },
-                pending_connect: false,
             };
             state.insert_link(id, link);
         }
@@ -133,4 +132,11 @@ fn a_missing_context_is_an_invalid_state_terminal() {
 fn everything_else_is_a_backend_failure() {
     let error = BridgeError::Failed("boom".to_owned()).into_event_error();
     assert_eq!(error.category, BleErrorCategory::Backend);
+}
+
+#[test]
+fn security_exception_projects_to_permission_error() {
+    let error = BridgeError::Permission("denied".to_owned()).into_event_error();
+    assert_eq!(error.category, BleErrorCategory::Permission);
+    assert_eq!(error.message, "denied");
 }

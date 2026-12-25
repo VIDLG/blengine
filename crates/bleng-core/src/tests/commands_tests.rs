@@ -46,6 +46,14 @@ fn scan_options_enforce_wire_guards() {
     );
 
     let mut command = valid.clone();
+    command.options.service_uuids = (0..257)
+        .map(|_| BluetoothUuid {
+            value: "180D".to_owned(),
+        })
+        .collect();
+    assert_invalid(command.validated(), "service_uuids exceeds 256 entries");
+
+    let mut command = valid.clone();
     command.options.name_prefix = Some(String::new());
     assert_invalid(command.validated(), "name_prefix must not be empty");
 

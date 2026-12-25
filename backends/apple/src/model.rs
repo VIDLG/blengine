@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use bleng_backend_kit::lane::{OperationLane, QueuedOperation};
+use bleng_backend_kit::lane::{OperationLane, OrphanFence, QueuedOperation};
 use bleng_backend_kit::notifications::{self, PendingAccess};
 use bleng_backend_kit::scan::ScanTracker;
 use bleng_backend_kit::timer::{TimerHandle, WatchdogSlot};
@@ -234,19 +234,10 @@ pub(crate) struct Connection {
     pub(crate) io: OperationLane<IoOperation>,
     pub(crate) watchdog: WatchdogSlot<WatchdogKind>,
     pub(crate) waiting_for_capacity: bool,
-    /// An operation CoreBluetooth is still executing although its command already has a terminal
-    /// (its GATT session was invalidated under a live link).
-    ///
-    /// CoreBluetooth correlates nothing: its callback names only the attribute, so the native reply
-    /// to this request would otherwise be taken as the reply to the next operation on the same
-    /// attribute. The lane stays fenced until that callback is absorbed (matched by native object)
-    /// or `orphan_watchdog` retires the link.
-    pub(crate) orphan: Option<IoOperation>,
-    /// An in-flight discovery step retired by `didModifyServices:` whose native reply is still
+    /// Native GATT I/O and discovery steps that outlived an invalidated GATT session, paired with
+    /// their single shared watchdog so neither side can disarm the fence while the other is still
     /// pending at CoreBluetooth.
-    pub(crate) orphan_discovery: Option<OrphanDiscovery>,
-    /// The deadline of the native request that outlived its GATT session.
-    pub(crate) orphan_watchdog: WatchdogSlot<()>,
+    pub(crate) orphans: OrphanFence<IoOperation, OrphanDiscovery>,
 }
 
 impl Connection {
@@ -271,9 +262,7 @@ impl Connection {
             io: OperationLane::new(),
             watchdog: WatchdogSlot::new(),
             waiting_for_capacity: false,
-            orphan: None,
-            orphan_discovery: None,
-            orphan_watchdog: WatchdogSlot::new(),
+            orphans: OrphanFence::new(),
         }
     }
 
@@ -281,9 +270,9 @@ impl Connection {
     ///
     /// Every session-scoped operation gets `error` as its terminal (the active one first, then the
     /// queue in order); RSSI work is not addressed through the session and stays queued. The
-    /// session-scoped active operation is still executing at CoreBluetooth, so it is kept as the
-    /// lane's [`orphan`](Self::orphan) and its native reply is absorbed instead of misattributed.
-    /// Returns whether an orphan was fenced (the caller arms its deadline).
+    /// session-scoped active operation is still executing at CoreBluetooth, so it is kept in the
+    /// lane's [`orphans`](Self::orphans) fence and its native reply is absorbed instead of
+    /// misattributed. Returns whether an orphan was fenced (the caller arms its deadline).
     pub(crate) fn retire_session_io(
         &mut self,
         timers: Option<&TimerHandle>,
@@ -300,25 +289,26 @@ impl Connection {
             .retire_where(IoOperation::is_session_scoped, error, events);
         if let Some(active) = retired_active {
             self.watchdog.disarm(timers, self.id.value);
-            self.orphan = Some(active);
+            self.orphans.set_io_unarmed(active);
             true
         } else {
             false
         }
     }
 
-    /// Drops the orphan fences and their deadline.
+    /// Drops all orphan fences and their deadline (used on link teardown/disconnect).
     pub(crate) fn clear_orphan(&mut self, timers: Option<&TimerHandle>) {
-        self.orphan = None;
-        self.orphan_discovery = None;
-        self.orphan_watchdog.disarm(timers, self.id.value);
+        let _ = self.orphans.clear_all(timers, self.id.value);
+    }
+
+    /// Clears only the absorbed orphan I/O entry, disarming the orphan watchdog iff no orphan
+    /// discovery is still pending.
+    pub(crate) fn clear_orphan_io(&mut self, timers: Option<&TimerHandle>) {
+        let _ = self.orphans.take_io(timers, self.id.value);
     }
 
     pub(crate) fn clear_orphan_discovery(&mut self, timers: Option<&TimerHandle>) {
-        self.orphan_discovery = None;
-        if self.orphan.is_none() {
-            self.orphan_watchdog.disarm(timers, self.id.value);
-        }
+        let _ = self.orphans.take_discovery(timers, self.id.value);
     }
 
     pub(crate) fn retire_discovery(
@@ -352,8 +342,12 @@ impl Connection {
             discovery.command,
             Some(error.clone()),
         ));
-        self.orphan_discovery = OrphanDiscovery::from_discovery(&discovery);
-        self.orphan_discovery.is_some()
+        if let Some(orphan) = OrphanDiscovery::from_discovery(&discovery) {
+            self.orphans.set_discovery_unarmed(orphan);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn retire_io(
@@ -390,7 +384,7 @@ impl Connection {
                 self.read_fences.remember(native.as_ref());
             }
         }
-        if let Some(IoOperation::SetNotifications { characteristic, .. }) = &self.orphan {
+        if let Some(IoOperation::SetNotifications { characteristic, .. }) = self.orphans.io() {
             self.read_fences.remember(characteristic.as_ref());
         }
         self.characteristics.clear();
@@ -479,14 +473,14 @@ impl Connection {
 
     /// An invalidated discovery still owns the lane until its native reply drains.
     pub(crate) fn discovery_blocks_io(&self) -> bool {
-        self.discovery.is_some() || self.orphan_discovery.is_some()
+        self.discovery.is_some() || self.orphans.has_discovery()
     }
 
     /// Whether the lane can start the next queued operation.
     pub(crate) fn lane_is_free(&self) -> bool {
         !self.discovery_blocks_io()
             && self.io.active().is_none()
-            && self.orphan.is_none()
+            && !self.orphans.has_io()
             && self.watchdog.active().is_none()
     }
 
@@ -988,7 +982,7 @@ impl State {
                 "disable active Apple subscriptions before rediscovering GATT",
             ));
         }
-        if connection.has_pending_io() || connection.orphan.is_some() {
+        if connection.has_pending_io() || connection.orphans.has_io() {
             return Err(bleng_backend_kit::invalid_state(
                 "Apple GATT discovery cannot replace a database while I/O is pending",
             ));
@@ -1025,16 +1019,15 @@ impl State {
         }
     }
 
-    /// Arms the orphan fence's deadline (see [`Connection::orphan`]).
+    /// Arms the orphan fence's deadline (see [`Connection::orphans`]).
     pub(crate) fn arm_orphan_watchdog(&mut self, connection_id: ConnectionId) {
         let timers = self.timers.clone();
         let timeout = self.io_timeout;
         let next_token = &mut self.next_watchdog_token;
         if let Some(connection) = self.connections.get_mut(&connection_id.value) {
-            connection.orphan_watchdog.arm(
+            connection.orphans.arm_watchdog(
                 timers.as_ref(),
                 connection_id.value,
-                (),
                 timeout,
                 next_token,
             );
@@ -1055,10 +1048,7 @@ impl State {
             .connections
             .values()
             .map(|link| {
-                link.io.len()
-                    + usize::from(link.discovery.is_some())
-                    + usize::from(link.orphan_discovery.is_some())
-                    + usize::from(link.orphan.is_some())
+                link.io.len() + usize::from(link.discovery.is_some()) + link.orphans.pending_count()
             })
             .sum();
         bleng_backend_kit::resource_counts(

@@ -21,9 +21,10 @@ class DualProbe {
   final Future<BlengCentral> Function() _createCentral;
   late final _Target _target;
   Future<void> Function()? _shutdown;
-  late final _Link _a;
-  late final _Link _b;
-  late final BlengGattCharacteristic _readB;
+  Future<void>? _pendingOpenCleanup;
+  _Link? _a;
+  _Link? _b;
+  BlengGattCharacteristic? _readB;
   BlengOperation<Uint8List>? _held;
 
   static bool supports(String scene) =>
@@ -119,30 +120,44 @@ class DualProbe {
     switch (phase) {
       case 'open':
         await _open(remaining);
-        observed['a'] = _a.key;
-        observed['b'] = _b.key;
+        observed['a'] = _a!.key;
+        observed['b'] = _b!.key;
       case 'beginB':
         // Submission starts the read. Keep its operation for the post-release wait.
-        _held = _readB.beginRead();
+        _held = _readB!.beginRead();
       case 'readA':
-        final characteristic = await _discover(_a, remaining());
-        await read(_a, characteristic.beginRead());
+        final linkA = _a;
+        if (linkA == null) throw StateError('missing connection A');
+        final characteristic = await _discover(linkA, remaining());
+        await read(linkA, characteristic.beginRead());
       case 'finishB':
-        await read(_b, _held!);
+        final linkB = _b;
+        if (linkB == null) throw StateError('missing connection B');
+        await read(linkB, _held!);
         _held = null;
       case 'leaveA':
-        await _a.connection.beginDisconnect().wait(remaining());
-        final end = await _a.connection.awaitEnd(remaining());
+        final linkA = _a;
+        if (linkA == null) throw StateError('missing connection A');
+        await linkA.connection.beginDisconnect().wait(remaining());
+        final end = await linkA.connection.awaitEnd(remaining());
         if (end.reason != BlengEndReason.requested || end.failure != null) {
           throw StateError(
             'unexpected A disconnect: ${end.reason} ${end.failure}',
           );
         }
-        observed['link'] = _a.key;
+        _a = null;
+        observed['link'] = linkA.key;
       case 'survivorB':
-        await read(_b, _readB.beginRead());
+        final linkB = _b;
+        if (linkB == null) throw StateError('missing connection B');
+        await read(linkB, _readB!.beginRead());
       case 'close':
-        await _shutdown!();
+        final linkB = _b;
+        if (linkB != null) {
+          await linkB.connection.beginDisconnect().wait(remaining());
+          _b = null;
+        }
+        await _shutdown!().timeout(remaining());
         observed['zero'] = true;
       default:
         throw StateError('unknown dualProbe phase $phase');
@@ -151,11 +166,31 @@ class DualProbe {
   }
 
   Future<void> _open(Duration Function() remaining) async {
+    final pending = _createCentral();
     final BlengCentral central;
     try {
-      central = await _createCentral();
+      central = await pending.timeout(remaining());
     } on BlengStartupCleanupException catch (error) {
       _shutdown = error.close;
+      rethrow;
+    } on TimeoutException {
+      final cleanupLate = pending.then<void>(
+        (lateCentral) async {
+          if (!lateCentral.isClosed) {
+            await lateCentral.close();
+          }
+          if (!lateCentral.isClosed) {
+            throw StateError('dual probe owner still open');
+          }
+        },
+        onError: (Object error, StackTrace _) async {
+          if (error is BlengStartupCleanupException) {
+            await error.close();
+          }
+        },
+      );
+      _pendingOpenCleanup = cleanupLate;
+      unawaited(cleanupLate.catchError((Object _, StackTrace _) {}));
       rethrow;
     }
     _shutdown = () async {
@@ -170,11 +205,15 @@ class DualProbe {
 
     final scan = central.beginScan();
     final peers = <String, BlengPeripheral>{};
+    var scanStarted = false;
+    var scanStopped = false;
     try {
       await scan.waitUntilStarted(remaining());
+      scanStarted = true;
       while (peers.length < 2) {
         final event = await scan.nextEvent(remaining());
         if (event is BlengScanEnded) {
+          scanStopped = true;
           throw StateError('scan ended before both DKs: ${event.end.reason}');
         }
         final ad = event as BlengScanAdvertisement;
@@ -184,7 +223,13 @@ class DualProbe {
         }
       }
       await scan.beginStop().wait(remaining());
+      scanStopped = true;
     } finally {
+      if (scanStarted && !scanStopped) {
+        try {
+          await scan.beginStop().wait(const Duration(seconds: 3));
+        } catch (_) {}
+      }
       scan.detach();
     }
 
@@ -199,14 +244,16 @@ class DualProbe {
         a.samePeripheral(b)) {
       throw StateError('expected distinct native DK identities');
     }
-    _a = (key: keyA, connection: await a.beginConnect().wait(remaining()));
-    _b = (key: keyB, connection: await b.beginConnect().wait(remaining()));
-    if (_a.connection.sameConnection(_b.connection) ||
-        !_a.connection.isConnected ||
-        !_b.connection.isConnected) {
+    final linkA = (key: keyA, connection: await a.beginConnect().wait(remaining()));
+    _a = linkA;
+    final linkB = (key: keyB, connection: await b.beginConnect().wait(remaining()));
+    _b = linkB;
+    if (linkA.connection.sameConnection(linkB.connection) ||
+        !linkA.connection.isConnected ||
+        !linkB.connection.isConnected) {
       throw StateError('expected two distinct live connections');
     }
-    _readB = await _discover(_b, remaining());
+    _readB = await _discover(linkB, remaining());
   }
 
   Future<BlengGattCharacteristic> _discover(
@@ -225,8 +272,22 @@ class DualProbe {
   Future<void> cleanup() async {
     try {
       await _held?.cancel();
-    } finally {
-      await _shutdown?.call();
+    } catch (_) {}
+    for (final link in [_a, _b]) {
+      if (link == null) continue;
+      try {
+        await link.connection
+            .beginDisconnect()
+            .wait(const Duration(seconds: 5));
+      } catch (_) {}
     }
+    _a = null;
+    _b = null;
+    final pendingOpenCleanup = _pendingOpenCleanup;
+    if (pendingOpenCleanup != null) {
+      _pendingOpenCleanup = null;
+      await pendingOpenCleanup.timeout(const Duration(seconds: 10));
+    }
+    await _shutdown?.call().timeout(const Duration(seconds: 10));
   }
 }

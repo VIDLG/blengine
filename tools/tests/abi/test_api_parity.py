@@ -37,8 +37,9 @@ class InputContractTests(unittest.TestCase):
         self.assertEqual(
             contract["notifications"]["limit"], limits["DEFAULT_BATCH_LIMIT"]
         )
-        guest = (root / "integrations/tauri-plugin-bleng/guest-js/index.ts").read_text(
-            "utf-8"
+        guest_dir = root / "integrations/tauri-plugin-bleng/guest-js"
+        guest = "\n".join(
+            path.read_text("utf-8") for path in sorted(guest_dir.glob("*.ts"))
         )
         maximum = re.search(r"const MAX_BATCH_LIMIT = ([\d_]+);", guest)
         self.assertIsNotNone(maximum)

@@ -4,6 +4,7 @@
 
 - 按 [PLAN.md](../../../.plan/PLAN.md) §1.6，已发布的 `v0.3.0` 附件保持原样。本工作树的布局从下一次 GitHub Release 起生效，包标识不变。公开附件为 RN、Tauri guest、Flutter 三个框架归档，RN 与 Flutter 共用的两个原生归档，以及 `SHA256SUMS` 和 `release.json`。样例、测试宿主和独立 Swift/Kotlin SDK 均不发布。
 - 原生渠道取舍与尺寸记录见 [`native-package-channels.md`](native-package-channels.md)，对外坐标系命名见 [`package-naming.md`](package-naming.md)。
+- 发版要求、验证门禁与命令顺序见 [§6 发版要求与流程](#6-发版要求与流程)。
 
 ## 1. 产物生成与打包的五个阶段
 
@@ -141,7 +142,73 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
 - `just dev::work-audit` 列出未登记的顶层目录与散落文件，`just dev::work-clean --include-orphans` 回收孤儿目录与散落文件。默认保护文档引用的证据目录。
 - 新增 `tools/` 或 `just/` 入口不得直接向 `.work/` 顶层写散落 `.log`/`.json`/`.txt`（日志一律进 `.work/logs/`，新目录必须在 `ACTIVE_WORK_DIRS` 登记并声明回收策略）。
 
-## 6. 明确推迟的决定
+## 6. 发版要求与流程
+
+本节是维护者的发版 runbook。自动化门禁以 [`release.yml`](../../../.github/workflows/release.yml)
+与 [`just/package/mod.just`](../../../just/package/mod.just) 为准；两者变化时同步更新本节，不另建第二套清单。
+
+### 6.1 版本语义
+
+- 根目录 `VERSION` 是唯一版本来源（MIT）；只通过 `package::bump-version` 同步拥有的
+  manifest、lockfile 与双语 README，不手改各文件版本。
+- 0.x 版本：新增用户可见能力或 breaking change 升 minor（如 `0.5.0` 的连接 PHY API）；
+  修复、安全加固与内部重构升 patch（如 `0.5.1`、`0.5.2`）。
+- 发版不等于 ABI 冻结。npm、pub.dev、crates.io、Maven Central 等公共注册中心发布仍须先完成
+  [PLAN](../../../.plan/PLAN.md) §1.3 / Phase 5 ABI freeze 与独立评审；GitHub Release 只上传发布附件。
+
+### 6.2 前置条件
+
+- 待发变更全部提交，工作区干净；不包含 `*.local.toml`、`.work/`、原始设备标识、凭证或私有日志。
+- `CHANGELOG.md` 与 `CHANGELOG.zh-CN.md` 都已写入 `<version>` 节，日期、分类与条目一致，
+  并保留 `[Unreleased]` 空节。
+- Git tag 必须等于 `v<VERSION>`（例如 `0.5.3` ↔ `v0.5.3`）。
+- `pixi run just package::version-check` 与 `pixi run just package::changelog-check` 通过。
+- 按变更范围完成 6.3 的验证门禁；若改了真机/RF 相关代码，需在同一候选上取得新的真机 RF 证据。
+
+### 6.3 验证门禁
+
+最低本地门槛：
+
+- `pixi run just verify`（check、lint、test::all、Tauri plugin-test/lint、desktop web/tool
+  tests、facade contract、shared-js/ts/snapshot/freeze 检查、`package::version-check`、
+  `package::gate`）。
+- `pixi run just test::tools`；工具链或外设相关变更加 `pixi run just test::tools-fixture`。
+- Markdown 变更执行 `pixi run just docs-check-mermaid`。
+- 打包验证：`package::all` + `package::smoke`；发布候选再执行 `package::release`、
+  `package::verify`、`package::release-smoke`。原生暂存与审计：`ffi::android-bleng-build`、
+  `package::maven` 与 `ffi::apple-bleng-package`、`package::apple`、`package::apple-smoke`。
+- 真机/RF：按 [移动端场景](../../testing/mobile-scene-lanes.zh-CN.md) 与各平台指南，
+  在当前对话授权下使用指定设备、候选产物与新租约。发布候选需在同一候选上完成受影响范围的
+  真机 RF：移动端按六宿主（RN/Flutter/Tauri × iOS/Android）`--tier full`；`--tier gate`
+  用于合并前，`--tier quick` 只是开发循环；Apple backend 另行执行
+  [`rf::rust-apple`](../../testing/README.zh-CN.md) 的实机场景。bonding、长期长测与平台
+  异常恢复等需要人工系统授权的项单独执行。模拟器、fake backend、旧报告与合成测试都不是 RF
+  证据；报告归档在 `docs/testing/reports/`，不替代门禁。
+
+Release 工作流的 `validate` 任务会再次检查 tag 与 `VERSION` 一致、`tools.fixture_runtime`、
+`tools.abi.shared_js check`、生成物 `SHA256SUMS`、`tools.tests.packaging.test_versions` 与
+`tools.tests.abi.test_api_parity`；随后构建并审计 Android AAR 与 Apple XCFramework/SwiftPM，
+最后汇总五个发布归档、`SHA256SUMS`、`release.json` 与 `RELEASE.md` 上传 GitHub Release。
+
+### 6.4 命令顺序
+
+1. `pixi run just package::changelog-draft <version>`
+2. 填写并同步 `CHANGELOG.md` / `CHANGELOG.zh-CN.md` 的 `<version>` 节。
+3. `pixi run just package::bump-version <version>`
+4. `pixi run just package::version-check`、`pixi run just package::changelog-check`
+5. `pixi run just verify` 以及 6.3 中受影响的打包/RF 门禁。
+6. 提交变更，创建 `v<version>` tag 并推送触发 Release 工作流；也可用工作流的
+   `workflow_dispatch` 指向已有 tag。
+7. 核对 GitHub Release 上的五个归档、`release.json`、`SHA256SUMS` 与 `RELEASE.md`。
+
+本地 `package::release` 只导出 `dist/release/<version>/`，不代表已发布；上传由 Release 工作流完成。
+
+### 6.5 失败处理
+
+- 不重写已发布 tag 或已发布版本的 CHANGELOG；修复后发新版本。
+- 门禁失败时修复根因并重跑受影响门禁；不得通过 `snapshot-update`、修改历史报告或放宽判据制造绿灯。
+
+## 7. 明确推迟的决定
 
 - 按 2026-12-06 的决定，第一步仅将生成的 Swift 和 Kotlin 封装用于内部原生测试和 ABI 评审。
 - npm、pub.dev、crates.io 和 Maven Central 的公开发布均需 ABI 冻结和独立评审。本地 `dist/` 导出与 GitHub Release 上传是两个步骤。发布工作流使用 tag 选择构建对象并校验版本。生产发布的保护规则和审批状态需另行核实。

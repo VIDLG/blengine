@@ -331,12 +331,28 @@ class ComponentTests(unittest.TestCase):
             "/Runner",
             "dev.blengine.tests/",
             "bad package/Runner",
+            "dev.blengine.tests/Runner;id",
+            "dev.blengine.tests/$(id)",
         ):
             with (
                 self.subTest(component=component),
                 self.assertRaises(runner.AndroidInstrumentationError),
             ):
                 runner._package_from_component(component)
+
+    def test_test_class_rejects_shell_metacharacters(self) -> None:
+        self.assertEqual(
+            runner._validate_test_class(
+                "dev.blengine.Suite#testOne,dev.blengine.Other"
+            ),
+            "dev.blengine.Suite#testOne,dev.blengine.Other",
+        )
+        for bad in ("", "dev.blengine.Suite;id", "$(id)", "dev.blengine.Suite foo"):
+            with (
+                self.subTest(test_class=bad),
+                self.assertRaises(runner.AndroidInstrumentationError),
+            ):
+                runner._validate_test_class(bad)
 
 
 if __name__ == "__main__":

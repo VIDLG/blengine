@@ -448,15 +448,25 @@ fn assert_typed_wait_claim_before_private_task_poll(drop_scheduled_wait: bool) {
             Some(first)
         };
         let mut second = Box::pin(operation.wait(2000));
-        assert!(
-            matches!(
+        if drop_scheduled_wait {
+            assert!(
                 second
                     .as_mut()
-                    .poll(&mut Context::from_waker(Waker::noop())),
-                Poll::Ready(Err(BlengError::OperationResultConsumed))
-            ),
-            "the public first poll must claim delivery before private scheduling"
-        );
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending(),
+                "a retry after dropping the first wait must await unwind instead of failing spuriously"
+            );
+        } else {
+            assert!(
+                matches!(
+                    second
+                        .as_mut()
+                        .poll(&mut Context::from_waker(Waker::noop())),
+                    Poll::Ready(Err(BlengError::OperationResultConsumed))
+                ),
+                "the public first poll must claim delivery before private scheduling"
+            );
+        }
         drop(second);
 
         drop(releases);

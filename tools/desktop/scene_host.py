@@ -59,12 +59,25 @@ def run_host(
         )
     result = json.loads(output.read_bytes())
     if browser:
+        receipt = result.get("receipt")
         if (
             result.get("plan") != plan
-            or result["receipt"].get("scene") != plan["scene"]
-            or result["receipt"].get("run_id") != plan["run_id"]
+            or not isinstance(receipt, dict)
+            or receipt.get("scene") != plan["scene"]
+            or receipt.get("run_id") != plan["run_id"]
         ):
             raise RuntimeError("browser ran a different scene")
+        if (
+            receipt.get("verdict") != "passed"
+            or receipt.get("failure") is not None
+            or type(receipt.get("steps_executed")) is not int
+            or receipt.get("steps_executed") != len(plan["steps"])
+        ):
+            raise RuntimeError(
+                f"browser receipt did not prove complete pass: "
+                f"verdict={receipt.get('verdict')!r} "
+                f"steps_executed={receipt.get('steps_executed')!r}"
+            )
     else:
         dashboard.require_completion(
             plan, result, receipts.TAURI.driver_name, mode="dashboard"

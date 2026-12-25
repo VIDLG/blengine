@@ -45,6 +45,7 @@ type AdapterFact = Omit<BlengAdapterSnapshot, 'name'>
 export class SystemProbe {
   private readonly central = createBlengCentral()
   private scan?: BlengScan
+  private scanStarted = false
   private peer?: BlengPeripheral
   private platformId?: string
   private connection?: BlengConnection
@@ -55,15 +56,23 @@ export class SystemProbe {
   constructor(private readonly target: ProbeTarget) {}
 
   private async findPeer(deadline: number): Promise<BlengPeripheral> {
+    this.scanStarted = false
     this.scan = this.central.beginScan({ exactName: this.target.nameA })
     await this.scan.waitUntilStarted(remaining(deadline))
+    this.scanStarted = true
     for (;;) {
       const event = await this.scan.nextEvent(remaining(deadline))
       if (event.kind === 'ended') throw new Error(`system scan ended: ${event.ended.reason}`)
       const { localName, peripheral } = event.advertisement
       if (localName !== this.target.nameA) continue
-      await this.scan.beginStop().wait(remaining(deadline))
+      const activeScan = this.scan
       this.scan = undefined
+      this.scanStarted = false
+      try {
+        await activeScan.beginStop().wait(remaining(deadline))
+      } finally {
+        try { activeScan.detach() } catch {}
+      }
       if (!peripheral.key.trim()) throw new Error('missing system probe peripheral key')
       return peripheral
     }
@@ -121,7 +130,7 @@ export class SystemProbe {
       if (event.kind === 'ended') throw new Error(`system adapter observation ended: ${event.ended.reason}`)
       const { state, scanAuthorization, connectionAuthorization } = event.snapshot
       this.adapter.push({ state, scanAuthorization, connectionAuthorization })
-      if (state === 'poweredOff' || state === 'unavailable') lost = true
+      if (state === 'poweredOff' || state === 'unavailable' || state === 'resetting') lost = true
       if (lost && state === 'poweredOn' && scanAuthorization === 'authorized' &&
           connectionAuthorization === 'authorized') break
     }
@@ -157,7 +166,18 @@ export class SystemProbe {
 
   async cleanup(): Promise<void> {
     try { this.observation?.detach() } catch {}
-    try { await this.scan?.beginStop().wait(5_000) } catch {}
+    const scan = this.scan
+    const started = this.scanStarted
+    this.scan = undefined
+    this.scanStarted = false
+    if (scan) {
+      if (started) {
+        try { await scan.beginStop().wait(5_000) } catch {}
+      } else {
+        try { await scan.cancelStart() } catch {}
+      }
+      try { scan.detach() } catch {}
+    }
     try { await this.connection?.beginDisconnect().wait(5_000) } catch {}
     if (!this.central.isClosed) await lifecycle(Date.now() + 10_000, () => this.central.close())
   }

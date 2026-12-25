@@ -5,8 +5,6 @@
 #include "bleng_ffi_anchor.h"
 
 extern void bleng_central_finalize_owner(void);
-extern void bleng_central_retain(void);
-extern void bleng_central_retire(void);
 extern void ffi_bleng_core_rust_future_cancel_f32(void);
 extern void ffi_bleng_core_rust_future_cancel_f64(void);
 extern void ffi_bleng_core_rust_future_cancel_i16(void);

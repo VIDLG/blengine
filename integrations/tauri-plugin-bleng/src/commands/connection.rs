@@ -2,35 +2,52 @@ use super::*;
 
 /// Submits a connect. The link is not up yet: [`wait_connect`] is the answer, and
 /// [`cancel_operation`] may interrupt it in between.
-#[tauri::command]
+pub(crate) async fn begin_connect_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
+    peripheral: String,
+) -> CommandResult<OperationView> {
+    submit_connect(state, owner_webview, peripheral, false).await
+}
+
+#[cfg(test)]
 pub async fn begin_connect(
     state: State<'_, Arc<HostState>>,
     peripheral: String,
 ) -> CommandResult<OperationView> {
-    submit_connect(state, peripheral, false).await
+    begin_connect_for_webview(&state, None, peripheral).await
 }
 
 /// Submits a standing "connect whenever the peer appears" link.
 ///
 /// A separate verb rather than an option: the contract differs, and a platform without a native
 /// equivalent refuses instead of silently connecting once.
-#[tauri::command]
+pub(crate) async fn begin_auto_connect_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
+    peripheral: String,
+) -> CommandResult<OperationView> {
+    submit_connect(state, owner_webview, peripheral, true).await
+}
+
+#[cfg(test)]
 pub async fn begin_auto_connect(
     state: State<'_, Arc<HostState>>,
     peripheral: String,
 ) -> CommandResult<OperationView> {
-    submit_connect(state, peripheral, true).await
+    begin_auto_connect_for_webview(&state, None, peripheral).await
 }
 
 async fn submit_connect(
-    state: State<'_, Arc<HostState>>,
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     peripheral: String,
     auto_connect: bool,
 ) -> CommandResult<OperationView> {
     state.ask_permission();
     let peripheral = id_arg(&peripheral, "peripheral")?;
     let bleng = state.owner()?;
-    let reservation = state.reserve_submission(&bleng)?;
+    let reservation = state.reserve_submission_for_webview(&bleng, owner_webview)?;
     let handoff = bleng
         .begin_connect_lane(PeripheralId { value: peripheral }, auto_connect)
         .map_err(Failure::host)?;
@@ -46,27 +63,37 @@ async fn submit_connect(
 /// Resolving is the only way a window learns the link is up; the connection id in the receipt is
 /// what the link commands need. A link that dies later is pulled with [`connection_end`], which is
 /// retained, so a window that learns about the link late still learns about its end.
-#[tauri::command]
-pub async fn wait_connect(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn wait_connect_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<ConnectionView> {
     if state.is_retired() {
         return Err(Failure::shutting_down());
     }
-    let wait_guard = state.begin_wait(operation)?;
-    let (command, lane) = wait_guard
-        .clone_submitted()
-        .into_connect()
-        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_connect"))?;
     let budget = timeout_of(timeout_ms)?;
+    let (wait_guard, (command, lane)) = state.begin_wait_matching_for_webview(
+        operation,
+        owner_webview,
+        "wait_connect",
+        Submitted::into_connect,
+    )?;
     wait_guard
         .wait_and_install(command, budget, move |state, connection| {
             state.install_link(connection, lane);
             connection.into_view()
         })
         .await
+}
+
+#[cfg(test)]
+pub async fn wait_connect(
+    state: State<'_, Arc<HostState>>,
+    operation: u64,
+    timeout_ms: Option<u64>,
+) -> CommandResult<ConnectionView> {
+    wait_connect_for_webview(&state, None, operation, timeout_ms).await
 }
 
 /// The retained end of one link.
@@ -116,14 +143,22 @@ pub async fn connection_end(
 
 /// Submits a disconnect. The link's end is the connection lane's fact; this receipt only says the
 /// platform accepted the teardown request.
-#[tauri::command]
+pub(crate) async fn begin_disconnect_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
+    connection: String,
+) -> CommandResult<OperationView> {
+    let connection = id_arg(&connection, "connection")?;
+    submit_for_webview(state, owner_webview, |bleng| {
+        bleng.begin_disconnect(ConnectionId { value: connection })
+    })
+    .await
+}
+
+#[cfg(test)]
 pub async fn begin_disconnect(
     state: State<'_, Arc<HostState>>,
     connection: String,
 ) -> CommandResult<OperationView> {
-    let connection = id_arg(&connection, "connection")?;
-    submit(&state, |bleng| {
-        bleng.begin_disconnect(ConnectionId { value: connection })
-    })
-    .await
+    begin_disconnect_for_webview(&state, None, connection).await
 }

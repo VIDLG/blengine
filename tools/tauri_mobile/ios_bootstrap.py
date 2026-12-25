@@ -62,8 +62,12 @@ def app_identifier(conf: Path = CONF_PATH) -> str:
 
 
 def app_path(conf: Path = CONF_PATH) -> Path:
-    """The built `.app`, named by the config's `productName`."""
-    return APP_ROOT / f"{product.product_name(conf)}.app"
+    """The built `.app`, preferring the space-stripped iOS patched bundle when present."""
+    name = product.product_name(conf)
+    compact = APP_ROOT / f"{name.replace(' ', '')}.app"
+    if compact.is_dir():
+        return compact
+    return APP_ROOT / f"{name}.app"
 
 
 def verdict(receipt: str) -> str:

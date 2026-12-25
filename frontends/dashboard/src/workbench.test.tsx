@@ -83,6 +83,7 @@ describe("the dashboard surface", () => {
         connections: {
           "2": {
             connection: "2",
+            discovered: false,
             gattSession: null,
             services: [],
             subscriptions: {},
@@ -100,6 +101,7 @@ describe("the dashboard surface", () => {
   it("renders one link without tabs and two links with a tab each", () => {
     const link = (id: string) => ({
       connection: id,
+      discovered: false,
       gattSession: null,
       services: [],
       subscriptions: {},
@@ -236,5 +238,28 @@ describe("the dashboard surface", () => {
     );
     expect(html).toContain('data-testid="log-line"');
     expect(html).toContain("scan started: session 1");
+  });
+
+  it("shows Discover GATT prompt and Unsubscribe controls on reattached connections with surviving subscriptions", () => {
+    const html = render(
+      state({
+        phase: "connected",
+        host: HOST,
+        activeConnection: "7",
+        connections: {
+          "7": {
+            connection: "7",
+            discovered: false,
+            gattSession: "12",
+            services: [],
+            subscriptions: { "3": "44" },
+            values: {},
+          },
+        },
+      }),
+    );
+    expect(html).toContain("Discover GATT to list services.");
+    expect(html).not.toContain("No services.");
+    expect(html).toContain("Unsubscribe 44");
   });
 });

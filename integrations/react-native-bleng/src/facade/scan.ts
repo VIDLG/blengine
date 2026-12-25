@@ -20,7 +20,7 @@ import type {
 import { BlengOperationError } from '../operation'
 import { scanInteger } from '../shared-js'
 import type { LaneOwner } from './adapter'
-import { copyByteArray, copyUint8Array } from './bytes'
+import { copyUint8Array, requireFilterBytes } from './bytes'
 import {
   bridgeFailure,
   centralClosedFailure,
@@ -182,6 +182,12 @@ function androidScanModeOf(mode: BlengAndroidScanMode): AndroidScanMode {
       return AndroidScanMode.LowLatency
     case 'opportunistic':
       return AndroidScanMode.Opportunistic
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_scan_options',
+        message: `invalid android.scanMode: ${String(mode)}`,
+      })
   }
 }
 
@@ -193,12 +199,58 @@ function androidScanPhyOf(phy: BlengAndroidScanPhy): AndroidScanPhy {
       return AndroidScanPhy.Le2m
     case 'leCoded':
       return AndroidScanPhy.LeCoded
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_scan_options',
+        message: `invalid android.phy: ${String(phy)}`,
+      })
   }
 }
 
-
 function toScanOptions(options: BlengScanOptions): ScanOptions {
+  if (options === null || typeof options !== 'object') {
+    throw new BlengOperationError({
+      domain: 'input',
+      code: 'invalid_scan_options',
+      message: 'scan options must be an object',
+    })
+  }
   const { android, companyId, minRssi, manufacturerData } = options
+  if (options.serviceUuids !== undefined && !Array.isArray(options.serviceUuids)) {
+    throw new BlengOperationError({
+      domain: 'input',
+      code: 'invalid_scan_options',
+      message: 'serviceUuids must be an array of UUID strings',
+    })
+  }
+  if (manufacturerData !== undefined && (manufacturerData === null || typeof manufacturerData !== 'object')) {
+    throw new BlengOperationError({
+      domain: 'input',
+      code: 'invalid_scan_options',
+      message: 'manufacturerData must be an object',
+    })
+  }
+  const validatedManufacturerData =
+    manufacturerData === undefined
+      ? undefined
+      : {
+          companyId: scanInteger(
+            'manufacturerData.companyId', manufacturerData.companyId, BlengOperationError,
+          ),
+          data: requireFilterBytes(manufacturerData.data, 'manufacturerData.data'),
+          mask:
+            manufacturerData.mask === undefined
+              ? undefined
+              : requireFilterBytes(manufacturerData.mask, 'manufacturerData.mask'),
+        }
+  if (android !== undefined && (android === null || typeof android !== 'object')) {
+    throw new BlengOperationError({
+      domain: 'input',
+      code: 'invalid_scan_options',
+      message: 'android scan options must be an object',
+    })
+  }
   const reportDelayMs = android?.reportDelayMs
   return {
     serviceUuids: (options.serviceUuids ?? []).map((value) => ({ value })),
@@ -206,16 +258,7 @@ function toScanOptions(options: BlengScanOptions): ScanOptions {
     exactName: options.exactName,
     companyId: companyId === undefined ? undefined : scanInteger('companyId', companyId, BlengOperationError),
     minRssi: minRssi === undefined ? undefined : scanInteger('minRssi', minRssi, BlengOperationError),
-    manufacturerData:
-      manufacturerData === undefined
-        ? undefined
-        : {
-            companyId: scanInteger(
-              'manufacturerData.companyId', manufacturerData.companyId, BlengOperationError,
-            ),
-            data: copyByteArray(manufacturerData.data),
-            mask: manufacturerData.mask === undefined ? undefined : copyByteArray(manufacturerData.mask),
-          },
+    manufacturerData: validatedManufacturerData,
     android:
       android === undefined
         ? undefined

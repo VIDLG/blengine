@@ -71,8 +71,19 @@ def obfuscated_classes(dump: str) -> int:
     )
 
 
+def _build_tools_version_key(path: Path) -> tuple[tuple[int, str], ...]:
+    parts: list[tuple[int, str]] = []
+    for token in re.split(r"[.-]", path.parent.name):
+        parts.append(
+            (int(token), "") if token.isascii() and token.isdigit() else (-1, token)
+        )
+    return tuple(parts)
+
+
 def find_dexdump(root: Path) -> Path:
-    candidates = sorted(root.glob("build-tools/*/dexdump"))
+    candidates = sorted(
+        root.glob("build-tools/*/dexdump"), key=_build_tools_version_key
+    )
     if not candidates:
         raise SystemExit(
             f"no `dexdump` under {root}/build-tools/*; install any build-tools package"

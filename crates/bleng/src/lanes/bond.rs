@@ -84,6 +84,10 @@ impl crate::runtime::StartFailureTarget for BondProgressDelivery {
         self.start_failed.store(true, Ordering::Release);
         self.changed.notify_one();
     }
+
+    fn observes_command_completed(&self) -> bool {
+        true
+    }
 }
 
 impl BondProgressDelivery {

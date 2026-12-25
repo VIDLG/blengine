@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import subprocess
@@ -68,9 +69,18 @@ class BackendNotApplied(RuntimeError):
     """The launch asked for the in-memory backend and another one was installed."""
 
 
-def _adb(serial: str, *args: str, check: bool = True, timeout: float = 30.0) -> str:
+def _adb(
+    serial: str,
+    *args: str,
+    check: bool = True,
+    timeout: float = 30.0,
+    merge_stderr: bool = True,
+) -> str:
     result = android_adb.run_command(
-        android_adb.adb_command(serial, *args), timeout=timeout, check=False
+        android_adb.adb_command(serial, *args),
+        timeout=timeout,
+        check=False,
+        merge_stderr=merge_stderr,
     )
     if check and result.returncode != 0:
         raise subprocess.CalledProcessError(
@@ -166,7 +176,13 @@ def outcome(*, bootstrap: str, report: SceneReport | None, plan_given: bool) -> 
 
 def push_plan(serial: str, plan: Path) -> None:
     _adb(serial, "push", str(plan), STAGED_PLAN)
-    _run_as(serial, "cp", STAGED_PLAN, PLAN_NAME)
+    try:
+        _run_as(serial, "cp", STAGED_PLAN, PLAN_NAME)
+    finally:
+        with contextlib.suppress(
+            OSError, subprocess.SubprocessError, android_adb.AdbError
+        ):
+            _adb(serial, "shell", "rm", "-f", STAGED_PLAN, check=False, timeout=10.0)
 
 
 def set_backend(
@@ -214,6 +230,22 @@ def set_backend(
         )
     finally:
         local.unlink(missing_ok=True)
+        if deadline is None or time.monotonic() < deadline:
+            with contextlib.suppress(
+                OSError,
+                subprocess.SubprocessError,
+                TimeoutError,
+                android_adb.AdbError,
+            ):
+                _adb(
+                    serial,
+                    "shell",
+                    "rm",
+                    "-f",
+                    STAGED_BACKEND,
+                    check=False,
+                    timeout=remaining(deadline, 10),
+                )
 
 
 def _can_run_as(serial: str, app_id: str, *, deadline: float | None = None) -> bool:
@@ -237,6 +269,7 @@ def _app_shell(
     use_run_as: bool,
     check: bool = False,
     deadline: float | None = None,
+    merge_stderr: bool = True,
 ) -> str:
     """Execute one shell command inside `app_data_dir()` (debug via `run-as`, release via `su`)."""
     if use_run_as:
@@ -246,14 +279,16 @@ def _app_shell(
             f"run-as {_sh_quote(app_id)} sh -c {_sh_quote(command)}",
             check=check,
             timeout=remaining(deadline, 30),
+            merge_stderr=merge_stderr,
         )
     data_dir = f"/data/user/0/{app_id}"
     return _adb(
         serial,
         "shell",
-        f"su -c {_sh_quote(f'cd {_sh_quote(data_dir)} && {command}')}",
+        f"su -c {_sh_quote(f'cd {_sh_quote(data_dir)} && {{ {command}; }}')}",
         check=check,
         timeout=remaining(deadline, 30),
+        merge_stderr=merge_stderr,
     )
 
 
@@ -286,7 +321,7 @@ def _activate_app(serial: str, activity: str = ACTIVITY, *, deadline: float) -> 
         "am",
         "start",
         "-n",
-        activity,
+        _sh_quote(activity),
         check=True,
         timeout=remaining(deadline, 30),
     )
@@ -335,6 +370,7 @@ def run_harness_plan(
     activity: str = ACTIVITY,
     backend: str = REAL_BACKEND,
     launch: bool = True,
+    use_root: bool | None = None,
 ) -> dict[str, Any]:
     """Push a merged harness-mode plan into `app_data_dir()`, serve handoffs, and read receipt.
 
@@ -344,6 +380,10 @@ def run_harness_plan(
     """
     deadline = plan_deadline(timeout, deadline)
     use_run_as = _can_run_as(serial, app_id, deadline=deadline)
+    if not use_run_as and use_root is False:
+        raise android_adb.AdbError(
+            f"run-as refused for {app_id} and root fallback was not authorized (--use-root)"
+        )
     run_id = plan.get("run_id") if isinstance(plan.get("run_id"), str) else None
     receipt_name = receipts.TAURI.receipt_for(run_id)
     cleanup_targets = [HANDOFF_DIR, PLAN_NAME, receipt_name]
@@ -407,6 +447,22 @@ def run_harness_plan(
         )
     finally:
         local_plan.unlink(missing_ok=True)
+        if time.monotonic() < deadline:
+            with contextlib.suppress(
+                OSError,
+                subprocess.SubprocessError,
+                TimeoutError,
+                android_adb.AdbError,
+            ):
+                _adb(
+                    serial,
+                    "shell",
+                    "rm",
+                    "-f",
+                    _sh_quote(staged_plan),
+                    check=False,
+                    timeout=remaining(deadline, 10),
+                )
 
     remaining(deadline)
     if launch:
@@ -415,7 +471,7 @@ def run_harness_plan(
             "shell",
             "am",
             "force-stop",
-            app_id,
+            _sh_quote(app_id),
             check=False,
             timeout=remaining(deadline, 30),
         )
@@ -425,11 +481,21 @@ def run_harness_plan(
             "am",
             "start",
             "-n",
-            activity,
+            _sh_quote(activity),
             timeout=remaining(deadline, 30),
         )
 
     handled_sequenced: set[str] = set()
+    raw_steps = plan.get("steps")
+    expected = (
+        handoff_bridge.expected_sequenced_requests(raw_steps)
+        if (
+            run_id
+            and plan.get("sequenced_handoffs") is True
+            and isinstance(raw_steps, list)
+        )
+        else ()
+    )
     poll_cmd = (
         f"ls {_sh_quote(HANDOFF_DIR)} 2>/dev/null || true; "
         f"[ -f {_sh_quote(receipt_name)} ] && echo {_RECEIPT_SENTINEL} || true"
@@ -451,8 +517,15 @@ def run_harness_plan(
     try:
         document: dict[str, Any] | None = None
         while time.monotonic() < deadline:
+            before = len(handled_sequenced)
             output = _app_shell(
-                serial, app_id, poll_cmd, use_run_as=use_run_as, deadline=deadline
+                serial,
+                app_id,
+                poll_cmd,
+                use_run_as=use_run_as,
+                check=True,
+                deadline=deadline,
+                merge_stderr=False,
             )
             tokens = output.split()
             receipt_ready = _RECEIPT_SENTINEL in tokens
@@ -466,20 +539,34 @@ def run_harness_plan(
                     continue
                 action, ack_name = handoff_bridge.parse_request_name(name)
                 remove_req = sequenced is None
-                if (
-                    action != BACKGROUND_ACTION
-                    and action != ACTIVATE_ACTION
-                    and action not in MANAGED_HOST_ACTIONS
-                ):
+                is_supported = (
+                    action == BACKGROUND_ACTION
+                    or action == ACTIVATE_ACTION
+                    or action in MANAGED_HOST_ACTIONS
+                )
+                if not is_supported and not (expected and name.endswith(".req")):
                     continue
                 raw_body = _app_shell(
                     serial,
                     app_id,
-                    f"cat {HANDOFF_DIR}/{name} 2>/dev/null || true",
+                    f"cat {_sh_quote(f'{HANDOFF_DIR}/{name}')} 2>/dev/null || true",
                     use_run_as=use_run_as,
+                    check=True,
                     deadline=deadline,
+                    merge_stderr=False,
                 )
                 if not handoff_bridge.request_matches_run(raw_body, run_id):
+                    continue
+                if (
+                    expected
+                    and (ack_name is not None or name.endswith(".req"))
+                    and (
+                        len(handled_sequenced) >= len(expected)
+                        or name != expected[len(handled_sequenced)]
+                    )
+                ):
+                    raise RuntimeError(f"unexpected sequenced Android handoff: {name}")
+                if not is_supported:
                     continue
                 print(f"android_handoff={action} requested at={_now_ms()}", flush=True)
                 handoff_bridge.dispatch_handoff_request(
@@ -513,13 +600,20 @@ def run_harness_plan(
                     f"android_handoff={action} acknowledged at={_now_ms()}", flush=True
                 )
 
+            advanced = bool(expected) and len(handled_sequenced) > before
+            if advanced and len(handled_sequenced) == len(expected):
+                # Re-poll for unexpected requests after the last ACK even if a verdict is ready.
+                continue
+
             if receipt_ready:
                 text = _app_shell(
                     serial,
                     app_id,
                     f"cat {_sh_quote(receipt_name)} 2>/dev/null || true",
                     use_run_as=use_run_as,
+                    check=True,
                     deadline=deadline,
+                    merge_stderr=False,
                 )
                 if text.strip():
                     try:

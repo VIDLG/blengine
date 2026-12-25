@@ -17,8 +17,34 @@
 //!   dropped callback fails closed through the link watchdog, which retires whatever it left
 //!   waiting.
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, OnceLock, PoisonError, Weak};
+
+thread_local! {
+    // Android emutls lacks native `#[thread_local]`, triggering Clippy's lint on `const { ... }`.
+    #[allow(clippy::missing_const_for_thread_local)]
+    static GATT_CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn in_gatt_callback_thread() -> bool {
+    GATT_CALLBACK_DEPTH.with(|depth| depth.get() > 0)
+}
+
+struct GattCallbackThreadGuard;
+
+impl GattCallbackThreadGuard {
+    fn enter() -> Self {
+        GATT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        Self
+    }
+}
+
+impl Drop for GattCallbackThreadGuard {
+    fn drop(&mut self) {
+        GATT_CALLBACK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
 
 use bleng_core::{
     AdapterSnapshot, BackendError, BleErrorCategory, BleEvent, BleEventError, BondState,
@@ -42,6 +68,8 @@ const LOCAL_FRAME_CAPACITY: i32 = 16;
 pub(crate) enum BridgeError {
     /// The app's `Context` was never installed (the seam was not initialized).
     Missing(String),
+    /// The Android framework threw `java.lang.SecurityException` (missing/revoked runtime permission).
+    Permission(String),
     /// The framework or the seam failed for another reason.
     Failed(String),
 }
@@ -50,6 +78,7 @@ impl BridgeError {
     pub(crate) fn into_event_error(self) -> BleEventError {
         let (category, message) = match self {
             Self::Missing(message) => (BleErrorCategory::InvalidState, message),
+            Self::Permission(message) => (BleErrorCategory::Permission, message),
             Self::Failed(message) => (BleErrorCategory::Backend, message),
         };
         bleng_backend_kit::event_error(category, message)
@@ -57,7 +86,7 @@ impl BridgeError {
 
     pub(crate) fn into_backend_error(self) -> BackendError {
         let detail = match self {
-            Self::Missing(message) | Self::Failed(message) => message,
+            Self::Missing(message) | Self::Permission(message) | Self::Failed(message) => message,
         };
         BackendError::BackendAssembly { detail }
     }
@@ -77,13 +106,15 @@ impl From<jni::errors::Error> for BridgeError {
 /// is undefined behaviour (an abort under CheckJNI).
 fn failure(env: &mut JNIEnv<'_>, operation: &str, error: jni::errors::Error) -> BridgeError {
     match take_exception(env) {
-        Some(detail) => BridgeError::Failed(format!("{operation}: {detail}")),
+        Some((true, detail)) => BridgeError::Permission(format!("{operation}: {detail}")),
+        Some((false, detail)) => BridgeError::Failed(format!("{operation}: {detail}")),
         None => BridgeError::Failed(format!("{operation}: {error}")),
     }
 }
 
 /// Describes, clears and renders the pending Java exception, if there is one.
-fn take_exception(env: &mut JNIEnv<'_>) -> Option<String> {
+/// Returns `(is_security_exception, message)`.
+fn take_exception(env: &mut JNIEnv<'_>) -> Option<(bool, String)> {
     if !env.exception_check().unwrap_or(false) {
         return None;
     }
@@ -91,28 +122,40 @@ fn take_exception(env: &mut JNIEnv<'_>) -> Option<String> {
     let _ = env.exception_describe();
     let _ = env.exception_clear();
     let Some(throwable) = throwable.filter(|value| !value.is_null()) else {
-        return Some("a Java exception (unreadable)".to_owned());
+        return Some((false, "a Java exception (unreadable)".to_owned()));
     };
+    let is_security = env
+        .is_instance_of(&throwable, "java/lang/SecurityException")
+        .unwrap_or(false);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
     let text = match env.call_method(&throwable, "toString", "()Ljava/lang/String;", &[]) {
         Ok(value) => match value.l() {
             Ok(value) if !value.is_null() => {
                 let value = JString::from(value);
-                env.get_string(&value).ok().map(String::from)
+                let text = env.get_string(&value).ok().map(String::from);
+                let _ = env.delete_local_ref(value);
+                text
             }
             _ => None,
         },
         Err(_) => None,
     };
+    let _ = env.delete_local_ref(throwable);
     // `toString` itself may throw; that exception is not worth more than its absence.
     if env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
     }
-    Some(text.unwrap_or_else(|| "a Java exception (no text)".to_owned()))
+    Some((
+        is_security,
+        text.unwrap_or_else(|| "a Java exception (no text)".to_owned()),
+    ))
 }
 
 /// Clears an exception nobody classified, so it cannot reach the next JNI call or the caller.
 fn sweep_exception(env: &mut JNIEnv<'_>, operation: &str) {
-    if let Some(detail) = take_exception(env) {
+    if let Some((_, detail)) = take_exception(env) {
         tracing::warn!(
             target: "bleng_backend_android::seam",
             diagnostic = "exception_swept",
@@ -203,6 +246,9 @@ pub fn install_context(
         .new_global_ref(target)
         .map_err(|error| BridgeError::Failed(format!("cannot retain the app context: {error}")))
         .map_err(BridgeError::into_backend_error)?;
+    if let Some(local) = app_context {
+        let _ = env.delete_local_ref(local);
+    }
     let _ = CONTEXT.set(Context { vm, class, context });
     Ok(())
 }
@@ -910,9 +956,9 @@ static ADAPTER_WATCH: Mutex<bool> = Mutex::new(false);
 ///
 /// Reconciles against the currently registered [`BACKEND`] slot rather than the caller's handle
 /// so a stale disposed backend thread can never unregister a replacement backend's receiver.
-pub(crate) fn sync_adapter_watch(_shared: &Shared) -> Result<(), BridgeError> {
+pub(crate) fn sync_adapter_watch(shared: &Shared) -> Result<(), BridgeError> {
     let mut watching = ADAPTER_WATCH.lock().unwrap_or_else(PoisonError::into_inner);
-    let wanted = shared().is_some_and(|live| crate::backend::wants_adapter_watch(&live.lock()));
+    let wanted = crate::backend::wants_adapter_watch(&shared.lock());
     match (wanted, *watching) {
         (true, false) => {
             watch_adapter()?;
@@ -964,10 +1010,10 @@ static BOND_WATCH: Mutex<bool> = Mutex::new(false);
 /// Level-triggered: callable from any thread (it never holds the state lock across JNI), any number
 /// of times, and reconciles against the currently registered [`BACKEND`] slot so a stale disposed
 /// backend thread can never unregister a replacement backend's receiver or wipe its pending PINs.
-pub(crate) fn sync_bond_watch(_shared: &Shared) -> Result<(), BridgeError> {
+pub(crate) fn sync_bond_watch(shared: &Shared) -> Result<(), BridgeError> {
     let mut watching = BOND_WATCH.lock().unwrap_or_else(PoisonError::into_inner);
     // A plain read: `act` could make this thread the event drainer while it holds the gate.
-    let wanted = shared().is_some_and(|live| crate::bond::wants_bond_watch(&live.lock()));
+    let wanted = crate::bond::wants_bond_watch(&shared.lock());
     match (wanted, *watching) {
         (true, false) => {
             watch_bonds()?;
@@ -1425,6 +1471,7 @@ fn forward_gatt_actions(
     client: ClientId,
     action: impl FnOnce(&mut crate::model::State, u64, &mut Vec<BleEvent>) -> Vec<NativeAction>,
 ) {
+    let _guard = GattCallbackThreadGuard::enter();
     let Some(shared) = shared() else {
         return;
     };

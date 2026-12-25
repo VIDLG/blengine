@@ -43,14 +43,21 @@ quickstart-apple-build:
 quickstart-window-verify:
     python -m tools.desktop.window verify {{ quote(target_dir + "/debug/bleng-tauri-quickstart") }}
 
-# Build the unsigned macOS `.app` bundle for `examples/tauri-quickstart` (requires `cargo-tauri`).
+# Build the unsigned debug macOS `.app` bundle for `examples/tauri-quickstart` (requires `cargo-tauri`).
 quickstart-bundle:
     #!/usr/bin/env sh
     set -eu
     just tauri::quickstart-ui
     python -m tools.desktop.bundle check quickstart
+    root=$(pwd)
+    bundle_dir={{ quote(apple_quickstart_dir) }}
+    case "$bundle_dir" in
+        /*) ;;
+        *) bundle_dir="$root/$bundle_dir" ;;
+    esac
     if command -v cargo-tauri >/dev/null 2>&1; then
-        cd {{ quickstart_root }} && cargo-tauri build --features apple-backend --bundles app
+        cd {{ quickstart_root }} && CARGO_TARGET_DIR="$bundle_dir" \
+            cargo-tauri build --debug --features apple-backend --bundles app
         exit 0
     fi
     echo "tauri::quickstart-bundle needs the Tauri CLI (human step):" >&2

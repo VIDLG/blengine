@@ -170,8 +170,60 @@ def release_stale(
         ):
             raise RuntimeError("phone lease changed during stale-release verification")
         # The receipt outlives the lock, so the release stays evidence rather than an `rm`.
+        # Refuse upfront if a final receipt for this run_id already exists, stage a provisional
+        # marker before mutating the lock, and publish the final `"released"` receipt only after
+        # `os.rmdir()` succeeds so a failed rmdir never leaves false release evidence or blocks retry.
         log_name = f"stale-release-{owner['run_id']}.json"
         log = lock_root / log_name
+        try:
+            os.lstat(log_name, dir_fd=root_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(log))
+        tmp_name = f".stale-release-{owner['run_id']}.{uuid.uuid4().hex}.tmp"
+        provisional = {**receipt, "status": "releasing"}
+        tmp_fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=root_fd,
+        )
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as stream:
+            json.dump(provisional, stream, sort_keys=True)
+            stream.write("\n")
+        unlinked_owner = False
+        try:
+            os.unlink("owner.json", dir_fd=lock_fd)
+            unlinked_owner = True
+            os.rmdir(lock_name, dir_fd=root_fd)
+        except BaseException as error:
+            restored_ok = not unlinked_owner
+            if unlinked_owner:
+                try:
+                    restore_fd = os.open(
+                        "owner.json",
+                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                        0o600,
+                        dir_fd=lock_fd,
+                    )
+                    with os.fdopen(restore_fd, "wb") as restored:
+                        restored.write(raw)
+                    restored_ok = True
+                except OSError as restore_error:
+                    error.add_note(
+                        f"failed to restore owner.json after rmdir failure: {restore_error}"
+                    )
+            if restored_ok:
+                try:
+                    os.unlink(tmp_name, dir_fd=root_fd)
+                except OSError:
+                    pass
+            else:
+                error.add_note(
+                    f"provisional stale-lease release marker retained: {lock_root / tmp_name}"
+                )
+            raise
         log_fd = os.open(
             log_name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -182,11 +234,9 @@ def release_stale(
             json.dump(receipt, stream, sort_keys=True)
             stream.write("\n")
         try:
-            os.unlink("owner.json", dir_fd=lock_fd)
-            os.rmdir(lock_name, dir_fd=root_fd)
-        except BaseException as error:
-            error.add_note(f"stale lease release receipt: {log}")
-            raise
+            os.unlink(tmp_name, dir_fd=root_fd)
+        except OSError:
+            pass
         return receipt
     finally:
         if owner_fd is not None:

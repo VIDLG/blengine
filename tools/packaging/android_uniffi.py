@@ -66,13 +66,13 @@ def main() -> int:
     library_name = cast(str, arguments.library_name)
 
     environment = toolchain_environment(build_only=True)
+    default_target_dir = PROJECT_ROOT / ".work" / "cargo-target" / "android"
     target_dir = (
         cast(Path, arguments.target_dir).resolve()
         if arguments.target_dir is not None
-        else Path(environment["CARGO_TARGET_DIR"])
+        else Path(environment.get("CARGO_TARGET_DIR") or default_target_dir).resolve()
     )
-    if arguments.target_dir is not None:
-        environment["CARGO_TARGET_DIR"] = str(target_dir)
+    environment["CARGO_TARGET_DIR"] = str(target_dir)
     ndk_root = Path(environment["ANDROID_NDK_HOME"])
     host_tag, executable_suffix = _ndk_host_tag()
     linker_root = ndk_root / "toolchains" / "llvm" / "prebuilt" / host_tag / "bin"

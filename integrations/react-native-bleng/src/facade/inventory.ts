@@ -27,6 +27,12 @@ function deviceQueryKindOf(kind: BlengDeviceQueryKind): DeviceQueryKind {
       return DeviceQueryKind.Bonded
     case 'companion':
       return DeviceQueryKind.Companion
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_device_query_kind',
+        message: `invalid device query kind: ${String(kind)}`,
+      })
   }
 }
 
@@ -38,10 +44,18 @@ export function beginDeviceQuery(
   if (!owner.isAvailable()) {
     throw new BlengOperationError(centralClosedFailure())
   }
+  const mappedKind = deviceQueryKindOf(kind)
+  if (!Array.isArray(serviceUuids)) {
+    throw new BlengOperationError({
+      domain: 'input',
+      code: 'invalid_device_query',
+      message: 'serviceUuids must be an array of UUID strings',
+    })
+  }
 
   try {
     const query = owner.central.beginQueryDevices(
-      deviceQueryKindOf(kind),
+      mappedKind,
       serviceUuids.map((value) => ({ value })),
     )
     return wrapOperation(query, ADAPTER_BRIDGE_MESSAGE, (devices) =>

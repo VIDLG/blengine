@@ -41,7 +41,9 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
     private var platformUsable = true
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        detached.set(false)
+        synchronized(lifecycleLock) {
+            detached.set(false)
+        }
         try {
             ensurePlatformLoaded(binding.applicationContext)
             platformUsable = true
@@ -228,35 +230,64 @@ class BlengFlutterPlugin : FlutterPlugin, MethodCallHandler {
             return false
         }
         var supersededToken: Long? = null
+        var rejectedToken: Long? = null
+        var rejectedReason: String? = null
         val heldToken: Long = synchronized(lifecycleLock) {
+            val isDetached = detached.get()
             val staleSession =
                 !isolateSession.isNullOrEmpty() &&
                     activeIsolateSession != null &&
                     activeIsolateSession != isolateSession
-            if (detached.get()) {
-                Log.w(TAG, "hold skipped reason=detach ownerId=$ownerId")
-                return false
+            if (isDetached || staleSession) {
+                // Retain and immediately schedule off-thread retirement so a Hot Restart race
+                // where an old isolate's `hold` arrives after `ensureReady(newSession)` or detach
+                // cannot strand a live native process lease.
+                val lateToken = try {
+                    CentralLifetime.hold(raw)
+                } catch (error: Throwable) {
+                    Log.e(TAG, "hold late-retire failed ownerId=$ownerId ${error.javaClass.simpleName}", error)
+                    -1L
+                }
+                if (lateToken > 0) {
+                    rejectedToken = lateToken
+                    rejectedReason = if (isDetached) "detach-late" else "stale-isolate"
+                    activeRetirements += 1
+                }
+                Log.w(
+                    TAG,
+                    "hold skipped reason=${if (isDetached) "detach" else "stale-isolate"} ownerId=$ownerId",
+                )
+                -1L
+            } else {
+                // Non-blocking O(1) Rust map lookup + Arc clone; never block the UI main thread on
+                // `retireToken(...)` in any rejection or supersede path.
+                val token = try {
+                    CentralLifetime.hold(raw)
+                } catch (error: Throwable) {
+                    Log.e(TAG, "hold failed ownerId=$ownerId ${error.javaClass.simpleName}", error)
+                    -1L
+                }
+                if (token <= 0) {
+                    Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
+                    -1L
+                } else {
+                    if (!isolateSession.isNullOrEmpty() && activeIsolateSession == null) {
+                        activeIsolateSession = isolateSession
+                    }
+                    val prev = retainedTokens.put(raw, token)
+                    if (prev != null && prev > 0 && prev != token) {
+                        supersededToken = prev
+                        activeRetirements += 1
+                    }
+                    token
+                }
             }
-            if (staleSession) {
-                Log.w(TAG, "hold skipped reason=stale-isolate ownerId=$ownerId")
-                return false
-            }
-            // Non-blocking O(1) Rust map lookup + Arc clone; never block the UI main thread on
-            // `retireToken(...)` in any rejection or supersede path.
-            val token = CentralLifetime.hold(raw)
-            if (token <= 0) {
-                Log.w(TAG, "hold failed ownerId=$ownerId code=$token")
-                return false
-            }
-            if (!isolateSession.isNullOrEmpty() && activeIsolateSession == null) {
-                activeIsolateSession = isolateSession
-            }
-            val prev = retainedTokens.put(raw, token)
-            if (prev != null && prev > 0 && prev != token) {
-                supersededToken = prev
-                activeRetirements += 1
-            }
-            token
+        }
+        rejectedToken?.let { token ->
+            submitTrackedRetire(token, rejectedReason ?: "stale-isolate", null)
+        }
+        if (heldToken <= 0) {
+            return false
         }
         supersededToken?.let { prev ->
             submitTrackedRetire(prev, "replaced", null)

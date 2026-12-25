@@ -413,6 +413,28 @@ describe('scan cursor', () => {
     expect(ipc.mock.calls).toEqual([pull, detach, batch])
   })
 
+  it('external return wakes a parked 30s scan pull immediately via detach', async () => {
+    const lane = await startedScan()
+    let rejectPull!: (error: unknown) => void
+    ipc.mockImplementationOnce(() => new Promise((_, reject) => { rejectPull = reject }))
+      .mockImplementationOnce(async (command) => {
+        if (command === 'plugin:bleng|detach_scan') {
+          rejectPull(scan.detached)
+        }
+      })
+    const iterator = lane.events({ timeoutMs: 30_000 })[Symbol.asyncIterator]()
+    const pending = iterator.next()
+    const startedAt = Date.now()
+    const closing = iterator.return!()
+    await expect(pending).resolves.toEqual({ done: true, value: undefined })
+    await expect(closing).resolves.toEqual({ done: true, value: undefined })
+    expect(Date.now() - startedAt).toBeLessThan(200)
+    expect(ipc.mock.calls).toEqual([
+      ['plugin:bleng|scan_next', { session, timeoutMs: 30_000 }],
+      detach,
+    ])
+  })
+
   it('does not detach the pending pull when another iterator is refused', async () => {
     const lane = await startedScan()
     let finish!: (value: unknown) => void

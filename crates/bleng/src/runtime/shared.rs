@@ -21,6 +21,14 @@ pub(crate) type AttachStart<'a> = &'a mut dyn FnMut(CommandId) -> Weak<dyn Start
 /// (`ScanDelivery`, `NotificationDelivery`, `BondProgressDelivery`).
 pub(crate) trait StartFailureTarget: Send + Sync {
     fn mark_start_failed(&self);
+
+    /// Returns true when the lane directly observes `BleEvent::CommandCompleted`
+    /// failures in canonical event order (`BondProgressDelivery`), so actor-side
+    /// operation failures (`WaiterError::Operation`) must not bypass deferred
+    /// event publication by stamping `StartFailed` early.
+    fn observes_command_completed(&self) -> bool {
+        false
+    }
 }
 
 struct StartState {
@@ -58,6 +66,29 @@ impl StartObserver {
         };
         if let Some(target) = notify {
             target.mark_start_failed();
+        }
+    }
+
+    pub(crate) fn record_operation_failure(&self, cancellation_pending: bool) {
+        let observes_command_completed = {
+            let state = self.0.lock().expect("start observer lock");
+            state
+                .target
+                .upgrade()
+                .is_some_and(|target| target.observes_command_completed())
+        };
+        if observes_command_completed {
+            return;
+        }
+        self.record_completion(false, cancellation_pending);
+    }
+
+    pub(crate) fn take_deferred_outcome(&self) -> Option<bool> {
+        let mut state = self.0.lock().expect("start observer lock");
+        if state.succeeded.is_some() {
+            None
+        } else {
+            state.deferred_native.take()
         }
     }
 
@@ -109,6 +140,19 @@ impl CompletionObserver {
         if let Some(observer) = self.0.start.get() {
             observer.record_completion(succeeded, cancellation_pending);
         }
+    }
+
+    pub(in crate::runtime) fn record_operation_failure(&self, cancellation_pending: bool) {
+        if let Some(observer) = self.0.start.get() {
+            observer.record_operation_failure(cancellation_pending);
+        }
+    }
+
+    pub(in crate::runtime) fn take_deferred_outcome(&self) -> Option<bool> {
+        self.0
+            .start
+            .get()
+            .and_then(|observer| observer.take_deferred_outcome())
     }
 
     pub(in crate::runtime) fn resolve_cancellation_outcome(&self, accepted: bool) {

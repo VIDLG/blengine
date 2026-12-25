@@ -213,3 +213,26 @@ fn dropped_receivers_are_reclaimed_without_reusing_ids() {
         Err(WaiterError::CapacityExceeded)
     ));
 }
+
+#[test]
+fn teardown_waiters_bypass_ordinary_pending_cap_and_do_not_consume_ordinary_slots() {
+    let mut registry = WaiterRegistry::new();
+    let _ordinary: Vec<_> = (1..=64)
+        .map(|value| registry.register(id(value), false))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(matches!(
+        registry.register(id(65), false),
+        Err(WaiterError::CapacityExceeded)
+    ));
+
+    let (teardown_tx, mut teardown_rx) = WaiterSender::new();
+    registry
+        .register_teardown_sender(id(66), false, teardown_tx)
+        .expect("teardown command must not be blocked by full ordinary waiter table");
+    registry.finish(id(66), Ok(WaiterSuccess::Disconnected(connection(1))));
+    assert_eq!(
+        teardown_rx.try_recv(),
+        Ok(Ok(WaiterSuccess::Disconnected(connection(1))))
+    );
+}

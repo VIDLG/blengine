@@ -491,7 +491,7 @@ fn state_event(command_id: CommandId, state: NotificationState) -> BleEvent {
 
 fn activate_collection(subscriptions: &mut SubscriptionReservations) {
     subscriptions
-        .resolve_dispatch(5.into(), &Ok(()), CONNECTION, None)
+        .resolve_dispatch(5.into(), &Ok(()), CONNECTION, 1.into(), None)
         .unwrap();
     subscriptions
         .record_event(
@@ -629,7 +629,7 @@ fn collection_preserves_route_identity_and_sibling_progress_across_retirement() 
         Err(WaiterError::OperationBusy)
     );
     subscriptions
-        .resolve_dispatch(6.into(), &Ok(()), CONNECTION, None)
+        .resolve_dispatch(6.into(), &Ok(()), CONNECTION, 1.into(), None)
         .unwrap();
     subscriptions
         .record_event(
@@ -767,7 +767,7 @@ fn collection_notification_lookup_keeps_identity_checks_and_connection_loss_scop
             .unwrap();
     }
     let resolution = subscriptions
-        .resolve_dispatch(50.into(), &Ok(()), CONNECTION, None)
+        .resolve_dispatch(50.into(), &Ok(()), CONNECTION, 1.into(), None)
         .unwrap();
     assert_eq!(resolution.events_to_replay, events);
     assert!(subscriptions.waiter_result(50.into(), CONNECTION).is_none());
@@ -775,7 +775,7 @@ fn collection_notification_lookup_keeps_identity_checks_and_connection_loss_scop
     assert!(subscriptions.progress_for_cmd(5.into()).is_none());
     assert!(
         subscriptions
-            .resolve_dispatch(50.into(), &Ok(()), CONNECTION, None)
+            .resolve_dispatch(50.into(), &Ok(()), CONNECTION, 1.into(), None)
             .unwrap()
             .events_to_replay
             .is_empty()
@@ -818,7 +818,7 @@ fn collection_acceptance_transfers_early_events_once_without_recording_them() {
             .unwrap();
     }
     let resolution = subscriptions
-        .resolve_dispatch(5.into(), &Ok(()), CONNECTION, None)
+        .resolve_dispatch(5.into(), &Ok(()), CONNECTION, 1.into(), None)
         .unwrap();
     assert_eq!(resolution.events_to_replay, events);
     assert!(matches!(resolution.action, super::DispatchAction::NoAction));
@@ -831,7 +831,7 @@ fn collection_acceptance_transfers_early_events_once_without_recording_them() {
     );
     assert!(
         subscriptions
-            .resolve_dispatch(5.into(), &Ok(()), CONNECTION, None)
+            .resolve_dispatch(5.into(), &Ok(()), CONNECTION, 1.into(), None)
             .unwrap()
             .events_to_replay
             .is_empty()
@@ -904,12 +904,12 @@ fn collection_rejection_drains_loss_and_conflicts_before_applying_route_disposit
         let rejection = Err(CommandDispatchError::Closed);
         assert!(
             subscriptions
-                .resolve_dispatch(99.into(), &rejection, CONNECTION, None)
+                .resolve_dispatch(99.into(), &rejection, CONNECTION, 1.into(), None)
                 .is_none()
         );
         assert!(!completion.is_completed());
         let resolution = subscriptions
-            .resolve_dispatch(command_id, &rejection, CONNECTION, None)
+            .resolve_dispatch(command_id, &rejection, CONNECTION, 1.into(), None)
             .unwrap();
         let expected_replayed = if disabling {
             vec![passive, data, commanded]
@@ -947,7 +947,7 @@ fn collection_rejection_drains_loss_and_conflicts_before_applying_route_disposit
             .buffer_dispatch_pending_event(commanded.clone())
             .unwrap();
         let resolution = subscriptions
-            .resolve_dispatch(5.into(), &rejection, CONNECTION, None)
+            .resolve_dispatch(5.into(), &rejection, CONNECTION, 1.into(), None)
             .unwrap();
         assert_eq!(resolution.events_to_replay, vec![commanded]);
         assert!(matches!(resolution.action, DispatchAction::NoAction));
@@ -978,6 +978,7 @@ fn collection_rejection_drains_loss_and_conflicts_before_applying_route_disposit
                 detail: "link closed".into(),
             }),
             CONNECTION,
+            1.into(),
             None,
         )
         .unwrap();
@@ -997,7 +998,7 @@ fn collection_failed_disable_retains_local_route_only_after_cancel_receipt_resol
     activate_collection(&mut subscriptions);
     subscriptions.reserve_disable(6.into(), SUBSCRIPTION);
     subscriptions
-        .resolve_dispatch(6.into(), &Ok(()), CONNECTION, None)
+        .resolve_dispatch(6.into(), &Ok(()), CONNECTION, 1.into(), None)
         .unwrap();
     let progress = subscriptions.progress_for_cmd_mut(6.into()).unwrap();
     let completion = progress.completion_observer();

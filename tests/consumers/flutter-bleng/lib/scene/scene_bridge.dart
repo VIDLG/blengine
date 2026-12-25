@@ -17,11 +17,67 @@ class DirectorySceneBridge implements SceneBridge {
   final Directory rootDir;
   int _tmpSeq = 0;
 
-  File _resolveFile(String relativePath) =>
-      File('${rootDir.path}${Platform.pathSeparator}$relativePath');
+  String _confinedPath(String relativePath) {
+    if (relativePath.contains('\u0000')) {
+      throw ArgumentError.value(
+        relativePath,
+        'relativePath',
+        'must not contain NUL bytes',
+      );
+    }
+    final trimmed = relativePath.trim();
+    if (trimmed.isEmpty ||
+        trimmed.startsWith('/') ||
+        trimmed.startsWith('\\') ||
+        RegExp(r'^[A-Za-z]:').hasMatch(trimmed)) {
+      throw ArgumentError.value(relativePath, 'relativePath', 'must be relative');
+    }
+    final segments = trimmed
+        .split(RegExp(r'[/\\]'))
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (segments.isEmpty || segments.any((s) => s == '.' || s == '..')) {
+      throw ArgumentError.value(
+        relativePath,
+        'relativePath',
+        'path escapes scene root',
+      );
+    }
+    final sep = Platform.pathSeparator;
+    final canonicalRoot = rootDir.existsSync()
+        ? rootDir.resolveSymbolicLinksSync()
+        : rootDir.absolute.path;
+    final rootPrefix = canonicalRoot.endsWith(sep)
+        ? canonicalRoot
+        : '$canonicalRoot$sep';
+    var current = canonicalRoot;
+    for (final segment in segments) {
+      current = '$current$sep$segment';
+      final type = FileSystemEntity.typeSync(current, followLinks: false);
+      if (type == FileSystemEntityType.link) {
+        throw ArgumentError.value(
+          relativePath,
+          'relativePath',
+          'symlink escapes or is disallowed inside scene root',
+        );
+      }
+      if (type != FileSystemEntityType.notFound) {
+        final resolved = Directory(current).resolveSymbolicLinksSync();
+        if (resolved == canonicalRoot || !resolved.startsWith(rootPrefix)) {
+          throw ArgumentError.value(
+            relativePath,
+            'relativePath',
+            'path escapes scene root',
+          );
+        }
+      }
+    }
+    return current;
+  }
 
-  Directory _resolveDir(String relativePath) =>
-      Directory('${rootDir.path}${Platform.pathSeparator}$relativePath');
+  File _resolveFile(String relativePath) => File(_confinedPath(relativePath));
+
+  Directory _resolveDir(String relativePath) => Directory(_confinedPath(relativePath));
 
   @override
   Future<String?> readText(String relativePath) async {

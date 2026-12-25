@@ -175,6 +175,71 @@ class RunAndStartTests(unittest.TestCase):
                 else:
                     host_command.start(["bleng-no-such-tool"], cwd=None)
 
+    def test_run_timeout_kills_background_descendant_and_preserves_partial_output(
+        self,
+    ) -> None:
+        # Leader spawns a long-lived helper, prints its PID, and exits while the helper holds stdout.
+        script = (
+            "import subprocess, sys, time\n"
+            "helper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "print(f'HELPER_PID={helper.pid}', flush=True)\n"
+        )
+        with self.assertRaises(subprocess.TimeoutExpired) as ctx:
+            host_command.run([sys.executable, "-c", script], cwd=None, timeout=0.4)
+        output = ctx.exception.output or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        self.assertIn("HELPER_PID=", output)
+        helper_pid = int(output.split("HELPER_PID=", 1)[1].splitlines()[0].strip())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(helper_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.02)
+        else:
+            self.fail(
+                f"background helper {helper_pid} survived host_command.run timeout"
+            )
+
+    def test_run_closes_pipes_on_interrupt(self) -> None:
+        import warnings
+        from unittest.mock import patch
+
+        created: list[subprocess.Popen[str]] = []
+        real_popen = subprocess.Popen
+
+        def spy_popen(*args: object, **kwargs: object) -> subprocess.Popen[str]:
+            proc = real_popen(*args, **kwargs)
+            proc.communicate = lambda timeout=None: (_ for _ in ()).throw(  # type: ignore[method-assign]
+                KeyboardInterrupt()
+            )
+            created.append(proc)
+            return proc
+
+        with (
+            warnings.catch_warnings(record=True) as caught,
+            patch.object(host_command.subprocess, "Popen", side_effect=spy_popen),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            warnings.simplefilter("always", ResourceWarning)
+            host_command.run(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                cwd=None,
+                timeout=5,
+                merge_stderr=False,
+            )
+        self.assertEqual(len(created), 1)
+        proc = created[0]
+        assert proc.stdout is not None
+        assert proc.stderr is not None
+        self.assertTrue(proc.stdout.closed)
+        self.assertTrue(proc.stderr.closed)
+        self.assertEqual(
+            [w for w in caught if issubclass(w.category, ResourceWarning)], []
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

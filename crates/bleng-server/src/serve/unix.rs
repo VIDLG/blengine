@@ -82,20 +82,33 @@ async fn bind(socket: &Path) -> Result<UnixListener, ServeError> {
 /// `bleng-desktop agent status` uses the same probe, so "installed" and "answering" stay two
 /// separate facts instead of one guess.
 pub async fn probe_owner(socket: &Path) -> Option<String> {
-    let stream = UnixStream::connect(socket).await.ok()?;
-    let mut framed = Framed::new(stream, ClientCodec::new());
-    framed
-        .send(ClientRequest::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            client_id: None,
-        })
-        .await
-        .ok()?;
-    let frame = tokio::time::timeout(Duration::from_millis(500), framed.next())
-        .await
-        .ok()??
-        .ok()?;
-    let _ = framed.send(ClientRequest::Quit).await;
+    let (mut framed, frame) = tokio::time::timeout(Duration::from_millis(500), async {
+        let stream = UnixStream::connect(socket).await.ok()?;
+        let mut framed = Framed::new(stream, ClientCodec::new());
+        framed
+            .send(ClientRequest::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_id: None,
+            })
+            .await
+            .ok()?;
+        let frame = framed.next().await?.ok()?;
+        Some((framed, frame))
+    })
+    .await
+    .ok()??;
+    let _ = tokio::time::timeout(Duration::from_millis(200), async {
+        let _ = framed.send(ClientRequest::Quit).await;
+        if matches!(frame, ServerFrame::Hello { .. }) {
+            while let Some(next) = framed.next().await {
+                match next {
+                    Ok(ServerFrame::Bye) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+    })
+    .await;
     match frame {
         ServerFrame::Hello {
             client_id,
@@ -180,6 +193,20 @@ pub async fn serve_once_with_options(
     socket: &Path,
     options: ServeOptions,
 ) -> Result<(), ServeError> {
+    serve_once_with_shutdown(source, socket, options, std::future::pending()).await
+}
+
+/// Serves exactly one client with explicit [`ServeOptions`] and a graceful-shutdown future
+/// (e.g. `SIGINT`/`SIGTERM`), ensuring socket cleanup and `shutdown_checked()` on signal.
+pub async fn serve_once_with_shutdown<F>(
+    source: OwnerSource,
+    socket: &Path,
+    options: ServeOptions,
+    shutdown: F,
+) -> Result<(), ServeError>
+where
+    F: std::future::Future<Output = ()>,
+{
     let daemon = Daemon::new(source, options).await?;
     let mut daemon_guard = DaemonDropGuard::new(Arc::clone(&daemon));
     let listener = match bind(socket).await {
@@ -195,9 +222,26 @@ pub async fn serve_once_with_options(
         path = %socket.display(),
         "uds carrier listening (single client)"
     );
-    let result = match listener.accept().await {
-        Ok((stream, _)) => Arc::clone(&daemon).serve_stream(stream).await,
-        Err(error) => Err(error.into()),
+    tokio::pin!(shutdown);
+    let result = tokio::select! {
+        accepted = listener.accept() => match accepted {
+            Ok((stream, _)) => {
+                let session = Arc::clone(&daemon).serve_stream(stream);
+                tokio::pin!(session);
+                tokio::select! {
+                    outcome = &mut session => outcome,
+                    () = &mut shutdown => {
+                        daemon.begin_shutdown();
+                        session.await
+                    }
+                }
+            }
+            Err(error) => Err(error.into()),
+        },
+        () = &mut shutdown => {
+            daemon.begin_shutdown();
+            Ok(())
+        }
     };
     daemon_guard.disarm();
     daemon.finish_serving(result).await

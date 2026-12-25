@@ -17,6 +17,8 @@
 //!
 //! This crate owns no contract, adds no snapshot and is not in the freeze tier.
 
+#![deny(unsafe_code)]
+
 pub mod identity;
 pub mod ids;
 pub mod lane;
@@ -29,7 +31,10 @@ pub mod timer;
 /// The one watchdog budget both platform backends use, so expiry means the same thing on each.
 pub const DEFAULT_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub use bleng_core::{BleErrorCategory, BleEvent, BleEventError, CommandDispatchError, CommandId};
+pub use bleng_core::{
+    BleErrorCategory, BleEvent, BleEventError, CommandDispatchError, CommandId, ConnectionId,
+    ConnectionState, ConnectionStateResult,
+};
 
 /// One command's terminal, in the only shape a backend publishes.
 pub fn command_completed(command: CommandId, error: Option<BleEventError>) -> BleEvent {
@@ -37,6 +42,56 @@ pub fn command_completed(command: CommandId, error: Option<BleEventError>) -> Bl
         command_id: command,
         error,
     }
+}
+
+/// Emits the canonical failed-connect pair (`ConnectionStateChanged(Err)` + `CommandCompleted(Err)`).
+pub fn push_connect_failed(
+    events: &mut Vec<BleEvent>,
+    command_id: CommandId,
+    connection_id: ConnectionId,
+    error: BleEventError,
+) {
+    events.push(BleEvent::ConnectionStateChanged {
+        command_id: Some(command_id),
+        connection_id,
+        result: ConnectionStateResult::Err {
+            error: error.clone(),
+        },
+    });
+    events.push(command_completed(command_id, Some(error)));
+}
+
+/// Emits the canonical successful-disconnect pair (`ConnectionStateChanged(Disconnected)` + `CommandCompleted(Ok)`).
+pub fn push_disconnect_succeeded(
+    events: &mut Vec<BleEvent>,
+    command_id: CommandId,
+    connection_id: ConnectionId,
+) {
+    events.push(BleEvent::ConnectionStateChanged {
+        command_id: Some(command_id),
+        connection_id,
+        result: ConnectionStateResult::Ok {
+            state: ConnectionState::Disconnected,
+        },
+    });
+    events.push(command_completed(command_id, None));
+}
+
+/// Emits the canonical failed-disconnect pair (`ConnectionStateChanged(Err)` + `CommandCompleted(Err)`).
+pub fn push_disconnect_failed(
+    events: &mut Vec<BleEvent>,
+    command_id: CommandId,
+    connection_id: ConnectionId,
+    error: BleEventError,
+) {
+    events.push(BleEvent::ConnectionStateChanged {
+        command_id: Some(command_id),
+        connection_id,
+        result: ConnectionStateResult::Err {
+            error: error.clone(),
+        },
+    });
+    events.push(command_completed(command_id, Some(error)));
 }
 
 /// A local (non-platform-code) canonical event error.

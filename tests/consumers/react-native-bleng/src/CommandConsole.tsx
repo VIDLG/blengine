@@ -198,7 +198,8 @@ export function CommandConsole({ scan, writeText, setWriteText }: {
         <CommandButton identifier={Ids.controls.descriptorRead} title="Read desc"
           onPress={() => { void scan.readDescriptor() }} disabled={!scan.canReadDescriptor} />
         <CommandButton identifier={Ids.controls.descriptorWrite} title="Write desc"
-          onPress={() => { void scan.writeDescriptor(writeText) }} disabled={!scan.canWriteDescriptor} />
+          onPress={() => { void scan.writeDescriptor(writeText) }}
+          disabled={!scan.canWriteDescriptor || (!scan.isCccdTarget && writeText.length === 0)} />
       </View>
       <CommandInput identifier={Ids.controls.scanObservationTimeout} label="timeout ms"
         keyboardType="number-pad" value={scan.timeoutText}

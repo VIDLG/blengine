@@ -83,6 +83,8 @@ FORBIDDEN_IMPORTS: dict[str, tuple[str, ...]] = {
         "tools.abi",
         "tools.desktop",
     ),
+    "tools/react_native": ("tools.tauri_mobile",),
+    "tools/tauri_mobile": ("tools.react_native",),
     "tests/peripherals/nrf52840": (
         "tools.rf",
         "tools.desktop",
@@ -94,15 +96,32 @@ FORBIDDEN_IMPORTS: dict[str, tuple[str, ...]] = {
 }
 
 
-def imports(tree: ast.AST) -> set[str]:
-    """Include from-import members so importing a test via its package is visible."""
+def imports(tree: ast.AST, *, path: Path | None = None) -> set[str]:
+    """Include from-import members and resolved relative imports."""
+    package_parts: tuple[str, ...] = ()
+    if path is not None and path.is_relative_to(ROOT):
+        rel = path.relative_to(ROOT)
+        package_parts = rel.parent.parts
     result: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             result.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            result.add(node.module)
-            result.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base: str | None = node.module
+            if node.level > 0 and package_parts:
+                up = node.level - 1
+                prefix = (
+                    package_parts[: len(package_parts) - up]
+                    if up < len(package_parts)
+                    else ()
+                )
+                if prefix:
+                    base = ".".join(
+                        (*prefix, *(node.module.split(".") if node.module else ()))
+                    )
+            if base:
+                result.add(base)
+                result.update(f"{base}.{alias.name}" for alias in node.names)
     return result
 
 
@@ -127,6 +146,7 @@ class ToolingLayoutTests(unittest.TestCase):
         self,
     ) -> None:
         paths = [
+            *TOOLS.glob("*.py"),
             *(TOOLS / "io").rglob("*.py"),
             *(TOOLS / "scenes").rglob("*.py"),
             *(TOOLS / "platform").rglob("*.py"),
@@ -142,7 +162,9 @@ class ToolingLayoutTests(unittest.TestCase):
             if path.name.startswith("test_") or "support" in path.parts:
                 continue
             with self.subTest(path=path.relative_to(ROOT)):
-                dependencies = imports(ast.parse(path.read_text(encoding="utf-8")))
+                dependencies = imports(
+                    ast.parse(path.read_text(encoding="utf-8")), path=path
+                )
                 self.assertFalse(
                     {
                         name
@@ -156,9 +178,10 @@ class ToolingLayoutTests(unittest.TestCase):
                     )
 
     def test_live_fixture_consumers_leave_device_commands_to_nrfix(self) -> None:
-        # Codecs and event constants are needed for evidence. Live command and
-        # transport objects would bypass the fixture's boot and lease checks.
-        commands = {
+        # Pure-Rust PyO3 wheel exposes read-only schema/profile helpers (and `dk_inventory` in
+        # `inventory.py`). Live device commands must go through the pinned `nrfix` CLI subprocess
+        # rather than importing private native command or legacy transport handles directly.
+        retired_or_cmd_symbols = {
             "BtpSession",
             "CoreCommands",
             "FaultController",
@@ -167,10 +190,14 @@ class ToolingLayoutTests(unittest.TestCase):
             "VendorCommands",
             "FramedTransport",
             "open_serial",
+            "flash",
+            "gatt",
+            "inspect",
         }
         for directory in (TOOLS / "rf", TOOLS / "desktop", PERIPHERAL):
             for path in directory.glob("*.py"):
                 tree = ast.parse(path.read_text(encoding="utf-8"))
+                deps = imports(tree, path=path)
                 private = {
                     node.attr
                     for node in ast.walk(tree)
@@ -182,11 +209,15 @@ class ToolingLayoutTests(unittest.TestCase):
                 }
                 forbidden = {
                     dep
-                    for dep in imports(tree)
+                    for dep in deps
                     if dep.startswith("nrfix.")
                     and (
-                        dep.rsplit(".", 1)[-1] in commands
+                        dep.rsplit(".", 1)[-1] in retired_or_cmd_symbols
                         or dep.split(".")[1] in {"firmware", "setup", "tooling"}
+                        or (
+                            dep.split(".")[1] == "_native"
+                            and path.name != "inventory.py"
+                        )
                     )
                 }
                 with self.subTest(path=path.relative_to(ROOT)):
@@ -199,7 +230,9 @@ class ToolingLayoutTests(unittest.TestCase):
                 if "__pycache__" in path.parts or path.name.startswith("test_"):
                     continue
                 with self.subTest(path=path.relative_to(ROOT)):
-                    deps = imports(ast.parse(path.read_text(encoding="utf-8")))
+                    deps = imports(
+                        ast.parse(path.read_text(encoding="utf-8")), path=path
+                    )
                     violations = sorted(
                         dep
                         for dep in deps

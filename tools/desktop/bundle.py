@@ -27,6 +27,8 @@ import plistlib
 from dataclasses import dataclass
 from pathlib import Path
 
+import tomllib
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -86,14 +88,15 @@ def _load_plist(path: Path) -> dict:
 
 
 def _version_of_crate(path: Path) -> str | None:
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("version"):
-            _, _, value = stripped.partition("=")
-            candidate = value.strip().strip('"')
-            if candidate:
-                return candidate
-    return None
+    try:
+        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    package = parsed.get("package")
+    if not isinstance(package, dict):
+        return None
+    version = package.get("version")
+    return version if isinstance(version, str) and version else None
 
 
 def inspect(app: App, ui_root: Path | None = None) -> list[Check]:
@@ -138,7 +141,9 @@ def inspect(app: App, ui_root: Path | None = None) -> list[Check]:
     # The version in `package.json` has to be the one of the front end *this* app embeds. It used
     # to be the single shared dashboard; each app now names its own, so it is derived from
     # `frontendDist` instead of from a module-level constant.
-    frontend = (root / (config.get("build") or {}).get("frontendDist", "")).resolve()
+    raw_dist = (config.get("build") or {}).get("frontendDist")
+    has_frontend_dist = isinstance(raw_dist, str) and bool(raw_dist.strip())
+    frontend = (root / raw_dist).resolve() if has_frontend_dist else root.resolve()
     embedded_ui = ui_root if ui_root is not None else frontend.parent
     try:
         versions["package.json"] = _load_json(embedded_ui / "package.json").get(
@@ -155,8 +160,11 @@ def inspect(app: App, ui_root: Path | None = None) -> list[Check]:
 
     record(
         "frontendDist",
-        f"{frontend}",
-        frontend.is_dir() and any(frontend.iterdir()),
+        f"{frontend}" if has_frontend_dist else f"missing ({raw_dist!r})",
+        has_frontend_dist
+        and frontend != root.resolve()
+        and frontend.is_dir()
+        and (frontend / "index.html").is_file(),
     )
 
     icons = bundle.get("icon") or []

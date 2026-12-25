@@ -39,15 +39,22 @@ def run_command(
     cwd: Path | None = PROJECT_ROOT,
     timeout: float,
     check: bool = False,
+    merge_stderr: bool = True,
 ) -> subprocess.CompletedProcess[str]:
-    """Run one adb command with a finite budget and stderr merged into stdout.
+    """Run one adb command with a finite budget (stderr merged into stdout by default).
 
     A command that cannot start becomes `AdbError`; a command that did not finish inside
     its budget raises `subprocess.TimeoutExpired` carrying whatever output it produced, so
     callers keep the real failure and its partial evidence.
     """
     try:
-        return host_command.run(command, cwd=cwd, timeout=timeout, check=check)
+        return host_command.run(
+            command,
+            cwd=cwd,
+            timeout=timeout,
+            check=check,
+            merge_stderr=merge_stderr,
+        )
     except host_command.HostCommandError as error:
         raise AdbError(str(error)) from error.__cause__
 

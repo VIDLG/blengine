@@ -255,7 +255,7 @@ fn connect_then_cancel_transitions_connect_command_out_of_flight() {
 }
 
 #[test]
-fn disconnect_during_connecting_settles_both_connect_and_disconnect() {
+fn disconnecting_link_reissues_disconnect_on_connect_race_and_settles_on_disconnected() {
     let mut state = State::default();
     let peripheral = state.peripheral_id("AA:BB:CC:DD:EE:02").unwrap();
     let connect_cmd = CommandId { value: 10 };
@@ -266,9 +266,9 @@ fn disconnect_during_connecting_settles_both_connect_and_disconnect() {
         connect_cmd,
         "AA:BB:CC:DD:EE:02".to_owned(),
     );
+    link.connect_command = None;
     link.phase = LinkPhase::Disconnecting {
         command: disconnect_cmd,
-        pending_connect: true,
     };
     state.insert_link(2, link);
 
@@ -281,15 +281,10 @@ fn disconnect_during_connecting_settles_both_connect_and_disconnect() {
     let actions = on_connection_state(&mut state, 2, GATT_SUCCESS, STATE_CONNECTED, &mut events);
     assert_eq!(actions, vec![NativeAction::DisconnectGatt(ClientId(5))]);
 
-    // When STATE_DISCONNECTED arrives, connect settles Cancelled, disconnect settles Ok, client released.
+    // When STATE_DISCONNECTED arrives, disconnect settles Ok and client is released.
     let actions = on_connection_state(&mut state, 2, GATT_SUCCESS, STATE_DISCONNECTED, &mut events);
     assert_eq!(actions, vec![NativeAction::ReleaseClient(ClientId(5))]);
     assert!(!state.links.contains_key(&2));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        BleEvent::CommandCompleted { command_id, error: Some(err) }
-            if *command_id == connect_cmd && err.category == BleErrorCategory::Cancelled
-    )));
     assert!(events.iter().any(|e| matches!(
         e,
         BleEvent::ConnectionStateChanged {
@@ -316,9 +311,9 @@ fn watchdog_expiry_during_disconnect_settles_pending_commands_and_releases_clien
         connect_cmd,
         "AA:BB:CC:DD:EE:03".to_owned(),
     );
+    link.connect_command = None;
     link.phase = LinkPhase::Disconnecting {
         command: disconnect_cmd,
-        pending_connect: true,
     };
     state.insert_link(3, link);
     let token = state.arm_watchdog(3, WatchdogKind::Disconnect).unwrap();
@@ -333,11 +328,6 @@ fn watchdog_expiry_during_disconnect_settles_pending_commands_and_releases_clien
     let actions = expire_in_state(&mut state, 3, token, &mut events);
     assert_eq!(actions, vec![NativeAction::ReleaseClient(ClientId(8))]);
     assert!(!state.links.contains_key(&3));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        BleEvent::CommandCompleted { command_id, error: Some(err) }
-            if *command_id == connect_cmd && err.category == BleErrorCategory::Timeout
-    )));
     assert!(events.iter().any(|e| matches!(
         e,
         BleEvent::CommandCompleted { command_id, error: Some(err) }
@@ -524,10 +514,10 @@ fn invalidation_during_enable_defers_cleanup_past_submit_and_orphan_callback() {
         actions.is_empty(),
         "must not unregister before the enable returns"
     );
-    assert!(state.links[&9].orphan_watchdog.active().is_some());
+    assert!(state.links[&9].orphans.watchdog_active().is_some());
     events.clear();
     on_descriptor_write(&mut state, 9, target, GATT_SUCCESS, &mut events);
-    assert!(state.links[&9].orphan_watchdog.active().is_none());
+    assert!(state.links[&9].orphans.watchdog_active().is_none());
     assert!(events.is_empty());
     assert!(!state.links[&9].notification_work.is_empty());
     let ticket = dispatch
@@ -569,7 +559,7 @@ fn synchronous_enable_failure_shares_one_cleanup_with_invalidation() {
             1
         );
         assert_eq!(ticket.finish_submission(&mut state), Some(ticket));
-        assert!(state.links[&9].orphan_watchdog.active().is_none());
+        assert!(state.links[&9].orphans.watchdog_active().is_none());
         assert!(state.links[&9].watchdog.active().is_none());
         assert!(!state.links[&9].is_free());
         assert!(ticket.claim_cleanup(&mut state));
@@ -1195,19 +1185,19 @@ fn service_changed_retires_session_work_keeps_link_io_and_invalidates_once() {
     assert!(link.topology.is_none());
     assert!(link.subscriptions.is_empty());
     assert!(link.watchdog.active().is_none());
-    assert!(link.orphan.is_some());
-    assert!(link.orphan_watchdog.active().is_some());
+    assert!(link.orphans.has_io());
+    assert!(link.orphans.watchdog_active().is_some());
 
     // The ended subscription delivers nothing more; the late read callback is absorbed by the
     // orphan fence without emitting events and then releases `DriveIo(9)` for queued link work.
     events.clear();
     on_characteristic_changed(&mut state, 9, 10, vec![0xee], &mut events);
     assert!(events.is_empty());
-    assert!(state.links[&9].orphan.is_some());
+    assert!(state.links[&9].orphans.has_io());
     let late = on_characteristic_read(&mut state, 9, 10, GATT_SUCCESS, vec![1], &mut events);
     assert!(events.is_empty());
     assert_eq!(late, vec![NativeAction::DriveIo(9)]);
-    assert!(state.links[&9].orphan.is_none());
+    assert!(!state.links[&9].orphans.has_io());
 
     // Commands naming the dead session are refused.
     assert!(matches!(
@@ -1318,7 +1308,6 @@ fn service_changed_ignores_a_link_that_is_not_connected() {
     let mut state = subscribed_state();
     state.links.get_mut(&9).unwrap().phase = LinkPhase::Disconnecting {
         command: CommandId { value: 2 },
-        pending_connect: false,
     };
     let mut events = Vec::new();
     assert!(on_service_changed(&mut state, 9, &mut events).is_empty());
@@ -1389,7 +1378,6 @@ fn a_failed_connect_call_also_settles_a_disconnect_that_raced_in() {
     );
     link.phase = LinkPhase::Disconnecting {
         command: disconnect,
-        pending_connect: true,
     };
     state.insert_link(4, link);
     let error = bleng_backend_kit::event_error(BleErrorCategory::Backend, "connectGatt refused");
@@ -1802,7 +1790,7 @@ fn orphan_timeout_releases_the_client_for_both_discovery_and_io() {
         link.io.try_push_back(Io::Rssi { command: queued }).unwrap();
         let mut events = Vec::new();
         on_service_changed(&mut state, 9, &mut events);
-        let (token, ()) = state.links[&9].orphan_watchdog.active().unwrap();
+        let token = state.links[&9].orphans.watchdog_active().unwrap();
         events.clear();
         assert_eq!(
             expire_in_state(&mut state, 9, token, &mut events),
@@ -1886,7 +1874,7 @@ fn orphan_discovery_fences_io_lane_until_callback_arrives() {
         !actions.contains(&NativeAction::DriveIo(9)),
         "must not drive I/O while orphan_discovery fences the link: {actions:?}"
     );
-    assert_eq!(state.links[&9].orphan_discovery, Some(discovery_cmd));
+    assert_eq!(state.links[&9].orphans.discovery(), Some(&discovery_cmd));
     assert!(!state.links[&9].is_free());
     assert!(take_next_to_dispatch(&mut state, 9).is_none());
 
@@ -1894,7 +1882,7 @@ fn orphan_discovery_fences_io_lane_until_callback_arrives() {
     events.clear();
     let actions = on_services_discovered(&mut state, 9, GATT_SUCCESS, &[0, 0], false, &mut events);
     assert_eq!(actions, vec![NativeAction::DriveIo(9)]);
-    assert!(state.links[&9].orphan_discovery.is_none());
+    assert!(!state.links[&9].orphans.has_discovery());
     assert!(state.links[&9].is_free());
     let next = take_next_to_dispatch(&mut state, 9).expect("queued RSSI resumes");
     assert_eq!(next.command, rssi_cmd);
@@ -2008,7 +1996,7 @@ fn adapter_link_loss_retires_multiple_clients_bonds_and_orphans_exactly_once() {
         ));
         state.insert_link(10, second);
         on_service_changed(&mut state, 10, &mut events);
-        let (orphan, ()) = state.links[&10].orphan_watchdog.active().unwrap();
+        let orphan = state.links[&10].orphans.watchdog_active().unwrap();
         let link = state.links.get_mut(&9).unwrap();
         let address = link.address.clone();
         link.io.set_active(Io::Rssi {
@@ -2152,23 +2140,33 @@ fn adapter_power_off_during_pending_scan_start_aborts_without_premature_scan_sto
 }
 
 #[test]
-fn adapter_power_off_settles_both_connect_and_disconnect_when_disconnecting_pending_connect() {
+fn adapter_power_off_settles_disconnecting_link_and_cancels_pending_scan_start_not_cancellable() {
     let mut state = State::default();
     state.initialized = true;
     let peripheral = state.peripheral_id("AA:BB:CC:DD:EE:09").unwrap();
     let connect_cmd = CommandId { value: 130 };
     let disconnect_cmd = CommandId { value: 131 };
+    let scan_cmd = CommandId { value: 132 };
     let mut link = Link::new(
         ClientId(50),
         peripheral,
         connect_cmd,
         "AA:BB:CC:DD:EE:09".to_owned(),
     );
+    link.connect_command = None;
     link.phase = LinkPhase::Disconnecting {
         command: disconnect_cmd,
-        pending_connect: true,
     };
     state.insert_link(15, link);
+    state.scan_start = Some(crate::scan::PendingScanStart {
+        command: scan_cmd,
+        session: bleng_core::ScanSessionId { value: 8 },
+        failure: None,
+    });
+    assert_eq!(
+        cancel_queued(&mut state, scan_cmd, &mut Vec::new()).0,
+        CancelOutcome::NotCancellable
+    );
 
     let off = bleng_core::AdapterSnapshot {
         state: bleng_core::AdapterState::PoweredOff,
@@ -2180,10 +2178,6 @@ fn adapter_power_off_settles_both_connect_and_disconnect_when_disconnecting_pend
     let (_, actions) =
         crate::backend::adopt_adapter_with_actions(&mut state, &mut events, Some(off));
     assert!(actions.contains(&NativeAction::ReleaseClient(ClientId(50))));
-    assert!(events.iter().any(|e| matches!(
-        e,
-        BleEvent::CommandCompleted { command_id, error: Some(_) } if *command_id == connect_cmd
-    )));
     assert!(events.iter().any(|e| matches!(
         e,
         BleEvent::ConnectionStateChanged {
@@ -2229,7 +2223,7 @@ fn discovery_waits_for_in_flight_notification_cleanup_before_dispatch() {
     // Invalidating an undispatched discovery retires it without falsely arming orphan_discovery.
     let mut invalid_events = Vec::new();
     let _ = on_service_changed(&mut state, 9, &mut invalid_events);
-    assert!(state.links[&9].orphan_discovery.is_none());
+    assert!(!state.links[&9].orphans.has_discovery());
     assert!(matches!(
         invalid_events.as_slice(),
         [BleEvent::CommandCompleted { command_id, error: Some(err) }]
@@ -2256,4 +2250,83 @@ fn discovery_waits_for_in_flight_notification_cleanup_before_dispatch() {
         e,
         BleEvent::CommandCompleted { command_id, error: None } if *command_id == discovery_cmd2
     )));
+}
+
+#[test]
+fn link_retirement_settles_inflight_priority_and_refresh_exactly_once() {
+    let mut state = connected_state(9, ClientId(17));
+    let priority = CommandId { value: 60 };
+    let refresh = CommandId { value: 61 };
+    {
+        let link = state.links.get_mut(&9).unwrap();
+        link.pending_priority = Some(priority);
+        link.refreshing_gatt = Some(refresh);
+    }
+
+    // Neither in-flight one-shot call can be cancelled: both are already executing.
+    let mut events = Vec::new();
+    assert_eq!(
+        cancel_queued(&mut state, priority, &mut events).0,
+        CancelOutcome::NotCancellable
+    );
+    assert_eq!(
+        cancel_queued(&mut state, refresh, &mut events).0,
+        CancelOutcome::NotCancellable
+    );
+
+    events.clear();
+    let _ = on_connection_state(&mut state, 9, GATT_SUCCESS, STATE_DISCONNECTED, &mut events);
+
+    let terminals: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            BleEvent::CommandCompleted { command_id, error } => Some((*command_id, error.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        terminals.iter().filter(|(id, _)| *id == priority).count(),
+        1,
+        "{events:?}"
+    );
+    assert_eq!(
+        terminals.iter().filter(|(id, _)| *id == refresh).count(),
+        1,
+        "{events:?}"
+    );
+    for (_, error) in terminals {
+        assert_eq!(
+            error
+                .expect("a retired link settles its in-flight calls with an error")
+                .category,
+            BleErrorCategory::Connection
+        );
+    }
+    assert!(!state.links.contains_key(&9));
+}
+
+#[test]
+fn one_shot_settlement_requires_the_owning_generation_and_command() {
+    let mut state = connected_state(9, ClientId(17));
+    let priority = CommandId { value: 62 };
+    let refresh = CommandId { value: 63 };
+    let link = state.links.get_mut(&9).unwrap();
+    link.pending_priority = Some(priority);
+    link.refreshing_gatt = Some(refresh);
+
+    // A different client or command cannot claim the slot.
+    assert!(!link.settle_priority(ClientId(18), priority));
+    assert!(!link.settle_priority(ClientId(17), CommandId { value: 999 }));
+    assert_eq!(link.pending_priority, Some(priority));
+    assert!(!link.settle_refresh(ClientId(18), refresh));
+    assert!(!link.settle_refresh(ClientId(17), CommandId { value: 999 }));
+    assert_eq!(link.refreshing_gatt, Some(refresh));
+
+    // The owning generation settles each exactly once, so a late JNI result never emits twice.
+    assert!(link.settle_priority(ClientId(17), priority));
+    assert!(!link.settle_priority(ClientId(17), priority));
+    assert!(link.settle_refresh(ClientId(17), refresh));
+    assert!(!link.settle_refresh(ClientId(17), refresh));
+    assert!(link.pending_priority.is_none());
+    assert!(link.refreshing_gatt.is_none());
 }

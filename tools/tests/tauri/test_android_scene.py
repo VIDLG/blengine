@@ -134,7 +134,16 @@ class AndroidSceneTests(unittest.TestCase):
     def test_ack_app_handoff_chowns_handoff_dir_and_ack_when_using_root(self) -> None:
         commands: list[tuple[str, bool, bool]] = []
 
-        def fake_shell(serial, app_id, cmd, *, use_run_as, check=False, deadline=None):
+        def fake_shell(
+            serial,
+            app_id,
+            cmd,
+            *,
+            use_run_as,
+            check=False,
+            deadline=None,
+            merge_stderr=True,
+        ):
             commands.append((cmd, use_run_as, check))
             return ""
 
@@ -181,7 +190,16 @@ class AndroidSceneTests(unittest.TestCase):
             "steps": [],
         }
 
-        def fake_shell(serial, app_id, cmd, *, use_run_as, check=False, deadline=None):
+        def fake_shell(
+            serial,
+            app_id,
+            cmd,
+            *,
+            use_run_as,
+            check=False,
+            deadline=None,
+            merge_stderr=True,
+        ):
             shell_cmds.append(cmd)
             if cmd.startswith("ls "):
                 return android_scene._RECEIPT_SENTINEL

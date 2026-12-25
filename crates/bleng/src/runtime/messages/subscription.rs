@@ -146,11 +146,12 @@ impl OperationSpec for BeginDisableNotifications {
                 self.session,
                 self.subscription,
             )?;
-            let command_id = actor.register_operation_waiter(
+            let command_id = actor.register_teardown_waiter(
                 &self.submission,
                 CommandRoute::Connection {
                     connection_id: self.connection,
                 },
+                true,
             )?;
             actor.dispatch_command(
                 &self.submission,

@@ -211,7 +211,10 @@ impl Daemon {
                                 if let Some(error) = self.request_id_error(
                                     &owner_id, active_lease_id, &request, dispatching.as_deref(), &pending,
                                 ) {
-                                    send_frame(&tx, &error).await;
+                                    if let Some(exit) = self.try_send_oob(&owner_id, active_lease_id, &tx, error) {
+                                        self.cancel_in_flight(&slot);
+                                        break 'session exit;
+                                    }
                                 } else if let ClientRequest::Cancel { operation, request_id } = request {
                                     if let Some(id) = request_id.as_deref()
                                         && operation.is_none_or(|kind| kind == OperationKind::Connect)
@@ -220,32 +223,68 @@ impl Daemon {
                                         // No native operation exists yet. Removal settles this request
                                         // and frees its queue slot without cancelling the foreground.
                                         pending.remove(index);
-                                        self.send_cancel_outcome(&tx, OperationKind::Connect, request_id.clone(), Ok(CancelOutcome::Requested)).await;
-                                        send_frame(&tx, &ServerFrame::error(ErrorCategory::Host, BlengError::Cancelled.into()).with_connect_id(request_id)).await;
+                                        let outcome_frame = self.cancel_outcome_frame(
+                                            OperationKind::Connect,
+                                            request_id.clone(),
+                                            Ok(CancelOutcome::Requested),
+                                        );
+                                        let cancelled_frame = ServerFrame::error(
+                                            ErrorCategory::Host,
+                                            BlengError::Cancelled.into(),
+                                        )
+                                        .with_connect_id(request_id);
+                                        if let Some(exit) = self
+                                            .try_send_oob(&owner_id, active_lease_id, &tx, outcome_frame)
+                                            .or_else(|| self.try_send_oob(&owner_id, active_lease_id, &tx, cancelled_frame))
+                                        {
+                                            self.cancel_in_flight(&slot);
+                                            break 'session exit;
+                                        }
                                     } else {
-                                        self.cancel_operation(
-                                            &slot, &owner_id, active_lease_id, &tx, operation, request_id,
-                                        ).await;
+                                        let cancel_fut = self.cancel_operation_frame(
+                                            &slot, &owner_id, active_lease_id, operation, request_id,
+                                        );
+                                        let frame = tokio::select! {
+                                            biased;
+                                            _ = close.wait() => {
+                                                self.cancel_in_flight(&slot);
+                                                break 'session Exit::Abrupt;
+                                            }
+                                            _ = writer_closed.wait() => {
+                                                self.cancel_in_flight(&slot);
+                                                break 'session Exit::Abrupt;
+                                            }
+                                            () = self.wait_shutdown() => {
+                                                self.cancel_in_flight(&slot);
+                                                break 'session Exit::Shutdown;
+                                            }
+                                            frame = cancel_fut => frame,
+                                        };
+                                        if let Some(exit) = self.try_send_oob(&owner_id, active_lease_id, &tx, frame) {
+                                            self.cancel_in_flight(&slot);
+                                            break 'session exit;
+                                        }
                                     }
                                 } else if pending.len() >= MAX_PENDING_REQUESTS {
                                     let request_id = match request {
                                         ClientRequest::Connect { request_id, .. } => request_id,
                                         _ => None,
                                     };
-                                    send_frame(
-                                        &tx,
-                                        &ServerFrame::request_error(format!(
-                                            "one operation is in flight; at most \
-                                             {MAX_PENDING_REQUESTS} further requests may wait"
-                                        )).with_connect_id(request_id),
-                                    )
-                                    .await;
+                                    let frame = ServerFrame::request_error(format!(
+                                        "one operation is in flight; at most \
+                                         {MAX_PENDING_REQUESTS} further requests may wait"
+                                    ))
+                                    .with_connect_id(request_id);
+                                    if let Some(exit) = self.try_send_oob(&owner_id, active_lease_id, &tx, frame) {
+                                        self.cancel_in_flight(&slot);
+                                        break 'session exit;
+                                    }
                                 } else {
                                     pending.push_back(request);
                                 }
                             }
                             Some(Err(message)) => {
-                                send_frame(&tx, &ServerFrame::protocol_error(message)).await;
+                                let _ = tx.try_send(ServerFrame::protocol_error(message));
                                 self.cancel_in_flight(&slot);
                                 break 'session Exit::Protocol;
                             }
@@ -304,6 +343,29 @@ impl Daemon {
     /// operation's own terminal follows either way — cancelling is a request, never a fabricated
     /// result. A real fault is an `error` frame, not an outcome: it is not one of the five answers a
     /// controller can give.
+    /// Non-blocking out-of-band send used while a foreground dispatch is pinned in `select!`.
+    /// Never awaits channel space: a full queue triggers fail-closed overflow eviction immediately.
+    fn try_send_oob(
+        self: &Arc<Self>,
+        owner: &str,
+        lease_id: u64,
+        tx: &mpsc::Sender<ServerFrame>,
+        frame: ServerFrame,
+    ) -> Option<Exit> {
+        match tx.try_send(frame) {
+            Ok(()) => None,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                let daemon = Arc::clone(self);
+                let owner = owner.to_owned();
+                self.spawn_tracked(async move {
+                    daemon.handle_overflow(vec![(owner, lease_id)]).await;
+                });
+                Some(Exit::Protocol)
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => Some(Exit::Abrupt),
+        }
+    }
+
     pub(super) async fn cancel_operation(
         self: &Arc<Self>,
         slot: &OperationSlot,
@@ -313,6 +375,20 @@ impl Daemon {
         requested: Option<OperationKind>,
         request_id: Option<String>,
     ) {
+        let frame = self
+            .cancel_operation_frame(slot, owner, lease_id, requested, request_id)
+            .await;
+        send_frame(tx, &frame).await;
+    }
+
+    async fn cancel_operation_frame(
+        self: &Arc<Self>,
+        slot: &OperationSlot,
+        owner: &str,
+        lease_id: u64,
+        requested: Option<OperationKind>,
+        request_id: Option<String>,
+    ) -> ServerFrame {
         // An id always targets a connect. Without one, prefer the foreground operation,
         // except that an explicit connect can reach past a different foreground kind.
         let current = slot
@@ -333,28 +409,21 @@ impl Daemon {
             && requested.is_none_or(|kind| kind == op.kind())
         {
             let accepted = op.cancel().await;
-            self.send_cancel_outcome(tx, op.kind(), op.request_id.clone(), accepted)
-                .await;
-            return;
+            return self.cancel_outcome_frame(op.kind(), op.request_id.clone(), accepted);
         }
-        send_frame(
-            tx,
-            &ServerFrame::CancelResult {
-                request_id,
-                operation: target.map(|op| op.kind()),
-                outcome: CancelOutcome::NotInFlight,
-            },
-        )
-        .await;
+        ServerFrame::CancelResult {
+            request_id,
+            operation: target.map(|op| op.kind()),
+            outcome: CancelOutcome::NotInFlight,
+        }
     }
 
-    async fn send_cancel_outcome(
+    fn cancel_outcome_frame(
         &self,
-        tx: &mpsc::Sender<ServerFrame>,
         kind: OperationKind,
         request_id: Option<String>,
         accepted: Result<CancelOutcome, BlengError>,
-    ) {
+    ) -> ServerFrame {
         let outcome = match accepted {
             Ok(outcome) => {
                 if outcome.was_requested() {
@@ -369,28 +438,19 @@ impl Daemon {
             }
             Err(detail) => {
                 self.log("cancel.failed", &format!("operation={kind} error={detail}"));
-                send_frame(
-                    tx,
-                    &ServerFrame::Error {
-                        category: ErrorCategory::Host,
-                        failure: detail.into(),
-                        request_id: None,
-                        cancel_request_id: request_id,
-                    },
-                )
-                .await;
-                return;
+                return ServerFrame::Error {
+                    category: ErrorCategory::Host,
+                    failure: detail.into(),
+                    request_id: None,
+                    cancel_request_id: request_id,
+                };
             }
         };
-        send_frame(
-            tx,
-            &ServerFrame::CancelResult {
-                request_id,
-                operation: Some(kind),
-                outcome,
-            },
-        )
-        .await;
+        ServerFrame::CancelResult {
+            request_id,
+            operation: Some(kind),
+            outcome,
+        }
     }
 
     /// Allocates a monotonically increasing per-connection token used to fence stale grace/release
@@ -465,14 +525,7 @@ impl Daemon {
                         "too many active daemon leases".to_owned(),
                     ));
                 };
-                if let Some(lease) = state.leases.remove(&evict_id) {
-                    lease.close.signal();
-                    let owned_session = state
-                        .scan
-                        .as_ref()
-                        .filter(|active| active.owner_lease_id == lease.lease_id)
-                        .map(|active| active.session);
-                    let teardown = Teardown::from(lease);
+                if let Some((owned_session, teardown, _)) = state.remove_lease_locked(&evict_id) {
                     evicted = Some((evict_id, owned_session, teardown));
                 }
             }

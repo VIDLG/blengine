@@ -1,3 +1,7 @@
+#if !__has_feature(objc_arc)
+#error "NativeBlengBridge.mm must be compiled with Objective-C ARC (-fobjc-arc)"
+#endif
+
 #import "NativeBlengBridge.h"
 
 #import <ReactCommon/CallInvoker.h>
@@ -71,11 +75,15 @@ private:
     if (!rt.global().hasProperty(rt, "HermesInternal")) {
       return jsi::Value(-1);
     }
-    NativeBlengCore::registerModule(rt, self.callInvoker_);
-    NativeBlengFfi::registerModule(rt, self.callInvoker_);
-    self.contractVersion_ = static_cast<int64_t>(ffi_bleng_ffi_uniffi_contract_version());
-    self.installed_ = true;
-    return jsi::Value(static_cast<double>(self.contractVersion_));
+    try {
+      NativeBlengCore::registerModule(rt, self.callInvoker_);
+      NativeBlengFfi::registerModule(rt, self.callInvoker_);
+      self.contractVersion_ = static_cast<int64_t>(ffi_bleng_ffi_uniffi_contract_version());
+      self.installed_ = true;
+      return jsi::Value(static_cast<double>(self.contractVersion_));
+    } catch (...) {
+      return jsi::Value(-1);
+    }
   }
 
   static bool parseOwnerId(const std::string& text, uint64_t& out) {
@@ -109,22 +117,41 @@ private:
     // allow `dispatch_group_wait` to return before a superseded token's retirement starts.
     int64_t supersededToken = 0;
     dispatch_group_t supersededGroup = nullptr;
+    int64_t lateTornDownToken = 0;
+    dispatch_group_t lateTornDownGroup = nullptr;
+    bool wasTornDown = false;
     {
       std::lock_guard<std::mutex> lock(self.tokensMutex_);
       if (self.tornDown_) {
-        return jsi::Value(false);
+        wasTornDown = true;
+        // Retire a Central constructed concurrently with React runtime teardown so its
+        // CoreBluetooth process lease cannot outlive teardown.
+        const int64_t token = bleng_central_retain(ownerId);
+        if (token > 0) {
+          lateTornDownToken = token;
+          lateTornDownGroup = self.retireGroup_;
+          dispatch_group_enter(lateTornDownGroup);
+        }
+      } else {
+        const int64_t token = bleng_central_retain(ownerId);
+        if (token <= 0) {
+          return jsi::Value(false);
+        }
+        auto it = self.tokens_.find(ownerId);
+        if (it != self.tokens_.end() && it->second != token) {
+          supersededToken = it->second;
+          supersededGroup = self.retireGroup_;
+          dispatch_group_enter(supersededGroup);
+        }
+        self.tokens_[ownerId] = token;
       }
-      const int64_t token = bleng_central_retain(ownerId);
-      if (token <= 0) {
-        return jsi::Value(false);
-      }
-      auto it = self.tokens_.find(ownerId);
-      if (it != self.tokens_.end() && it->second != token) {
-        supersededToken = it->second;
-        supersededGroup = self.retireGroup_;
-        dispatch_group_enter(supersededGroup);
-      }
-      self.tokens_[ownerId] = token;
+    }
+    if (lateTornDownToken > 0) {
+      dispatchRetireEntered(lateTornDownToken, lateTornDownGroup);
+      return jsi::Value(false);
+    }
+    if (wasTornDown) {
+      return jsi::Value(false);
     }
     if (supersededToken > 0) {
       dispatchRetireEntered(supersededToken, supersededGroup);

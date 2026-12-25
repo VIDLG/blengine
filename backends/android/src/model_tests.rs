@@ -83,7 +83,6 @@ fn disposal_detaches_only_this_owners_clients_once_in_every_link_phase() {
             3,
             LinkPhase::Disconnecting {
                 command: CommandId { value: 99 },
-                pending_connect: false,
             },
         ),
     ] {
@@ -206,4 +205,103 @@ fn the_observation_carries_what_the_seam_forwarded() {
         "0000fe00-0000-1000-8000-00805f9b34fb"
     );
     assert_eq!(advertisement.service_data[0].payload, vec![0xb1, 0xeb]);
+}
+
+#[test]
+fn scan_event_normalizes_mac_address_casing_to_single_peripheral_id() {
+    let mut state = State {
+        scan_client: Some(ClientId(7)),
+        ..State::default()
+    };
+    state.scans.start(
+        bleng_core::ScanSessionId { value: 1 },
+        bleng_core::ScanOptions {
+            allow_duplicates: true,
+            ..bleng_core::ScanOptions::default()
+        },
+    );
+    let lower = ScanObservation {
+        identity: "aa:bb:cc:dd:ee:ff",
+        local_name: Some("Peer"),
+        service_uuids: &[],
+        manufacturer_data: &[],
+        service_data: &[],
+        rssi: Some(-55),
+        connectable: Some(true),
+    };
+    let upper = ScanObservation {
+        identity: "AA:BB:CC:DD:EE:FF",
+        ..lower
+    };
+    let first = match scan_event(&mut state, ClientId(7), &lower).unwrap() {
+        BleEvent::AdvertisementObserved { advertisement } => advertisement.peripheral_id,
+        other => panic!("unexpected event: {other:?}"),
+    };
+    let second = match scan_event(&mut state, ClientId(7), &upper).unwrap() {
+        BleEvent::AdvertisementObserved { advertisement } => advertisement.peripheral_id,
+        other => panic!("unexpected event: {other:?}"),
+    };
+    assert_eq!(
+        first, second,
+        "mixed-case MAC addresses must share one PeripheralId"
+    );
+    assert_eq!(state.address_of(first), Some("AA:BB:CC:DD:EE:FF"));
+}
+
+#[test]
+fn active_resource_counts_tracks_initializing_and_avoids_double_counting_cleanup_after_submit() {
+    let mut state = State {
+        initializing: true,
+        ..State::default()
+    };
+    let counts = state.active_resource_counts();
+    assert!(
+        counts
+            .iter()
+            .any(|(name, count)| name == "callbacks" && *count == 1),
+        "initializing backend must report active callback handle: {counts:?}"
+    );
+    state.initializing = false;
+    state.initialized = true;
+    let peer = state.peripheral_id("AA:BB:CC:DD:EE:99").unwrap();
+    let mut link = Link::new(
+        ClientId(99),
+        peer,
+        CommandId { value: 1 },
+        "AA:BB:CC:DD:EE:99".to_owned(),
+    );
+    link.phase = LinkPhase::Connected;
+    link.connect_command = None;
+    link.notification_work
+        .insert(10, crate::io::NotificationPhase::CleanupAfterSubmit);
+    link.io.set_active(crate::io::Io::Subscribe {
+        command: CommandId { value: 2 },
+        subscription: bleng_core::SubscriptionId { value: 1 },
+        characteristic: bleng_core::GattCharacteristicId { value: 1 },
+        target: crate::topology::DescriptorTarget {
+            characteristic_instance: 10,
+            descriptor_index: 0,
+        },
+        mode: Some(bleng_core::NotificationMode::Notification),
+        value: vec![0x01, 0x00],
+    });
+    state.insert_link(1, link);
+    let counts = state.active_resource_counts();
+    assert!(
+        counts
+            .iter()
+            .any(|(name, count)| name == "pending_io" && *count == 1),
+        "CleanupAfterSubmit must not double-count alongside its matching Subscribe item: {counts:?}"
+    );
+    // Once Subscribe retires and no Subscribe targets instance 10, pending CleanupAfterSubmit must
+    // still report pending_io > 0 so resource-zero never passes while local cleanup is pending.
+    let link = state.links.get_mut(&1).unwrap();
+    link.io.take_active();
+    let counts = state.active_resource_counts();
+    assert!(
+        counts
+            .iter()
+            .any(|(name, count)| name == "pending_io" && *count == 1),
+        "CleanupAfterSubmit without a covering Subscribe must stay counted: {counts:?}"
+    );
 }

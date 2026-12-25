@@ -64,6 +64,7 @@ impl<T: Send + 'static> ResultSlot<T> {
             match claimed {
                 ClaimedWait::Ready(result) => result,
                 ClaimedWait::Scheduled {
+                    claim_id: _,
                     future,
                     delivery_rx,
                 } => {
@@ -72,6 +73,7 @@ impl<T: Send + 'static> ResultSlot<T> {
                         .await
                         .unwrap_or(Err(WaiterError::TransportFault))
                 }
+                ClaimedWait::Aborting(_) => Err(WaiterError::OperationResultConsumed),
             }
         })
     }
@@ -280,4 +282,133 @@ async fn expired_pending_claim_keeps_success_on_either_side_of_close() {
             Err(WaiterError::OperationResultConsumed)
         );
     }
+}
+
+#[tokio::test]
+async fn dropped_wait_on_immediate_retry_awaits_unwind_without_spurious_consumed() {
+    let owner = Arc::new(crate::runtime::RuntimeOwner::new().unwrap());
+    let (submission, operation) = pending_operation();
+    let (_, _, slot) = operation.into_parts();
+    let (entered_rx, release_tx) = slot.pause_wait_for_test(false);
+
+    // Start wait_on and pause inside the private runtime worker while `ResultClaim` is held.
+    let wait_slot = slot.clone();
+    let wait_owner = Arc::clone(&owner);
+    let first = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        wait_slot.wait_on(&wait_owner, deadline).await
+    });
+    entered_rx.await.unwrap();
+
+    // Cancel the caller task (dropping DeliveryGuard -> transitions Claimed to Aborting).
+    first.abort();
+    let _ = first.await;
+
+    // Start a retry immediately while the previous private task is still paused before unwinding,
+    // then release the pause and settle the operation.
+    let retry_slot = slot.clone();
+    let retry_owner = Arc::clone(&owner);
+    let retry = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        retry_slot.wait_on(&retry_owner, deadline).await
+    });
+    tokio::task::yield_now().await;
+    let _ = release_tx.send(());
+    submission
+        .state
+        .result_tx
+        .send(Ok(WaiterSuccess::Disconnected(42.into())));
+
+    assert_eq!(
+        retry.await.unwrap().unwrap(),
+        WaiterSuccess::Disconnected(42.into())
+    );
+    owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_delivery_guard_drop_cannot_overwrite_newer_claim() {
+    let owner = Arc::new(crate::runtime::RuntimeOwner::new().unwrap());
+    let (_submission, operation) = pending_operation();
+    let (_, _, slot) = operation.into_parts();
+
+    // Claim A times out and restores the slot to Pending, leaving DeliveryGuard A alive with
+    // `claim_id = 1` and a buffered `Err(WaiterError::Timeout)` in `delivery_rx_a`.
+    let ClaimedWait::Scheduled {
+        claim_id: claim_a,
+        future: future_a,
+        delivery_rx: delivery_rx_a,
+    } = slot
+        .claim_cancel_safe_wait_until(Instant::now() + Duration::from_millis(10))
+        .unwrap()
+    else {
+        panic!("expected scheduled claim A");
+    };
+    let guard_a = DeliveryGuard {
+        slot: slot.clone(),
+        claim_id: claim_a,
+        rx: Some(delivery_rx_a),
+    };
+    future_a.await;
+
+    // Claim B now legitimately owns the slot (`claim_id = 2`).
+    let ClaimedWait::Scheduled {
+        claim_id: claim_b,
+        future: _future_b,
+        delivery_rx: _delivery_rx_b,
+    } = slot
+        .claim_cancel_safe_wait_until(Instant::now() + Duration::from_secs(5))
+        .unwrap()
+    else {
+        panic!("expected scheduled claim B");
+    };
+    assert_ne!(claim_a, claim_b);
+
+    // Dropping stale DeliveryGuard A must NOT overwrite Claim B into `Aborting`: a third
+    // concurrent caller must fail fast with `OperationResultConsumed`.
+    drop(guard_a);
+    assert!(matches!(
+        slot.claim_cancel_safe_wait_until(Instant::now() + Duration::from_secs(5)),
+        Err(WaiterError::OperationResultConsumed)
+    ));
+    owner.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn decode_panic_does_not_wedge_slot_in_aborting() {
+    let owner = Arc::new(crate::runtime::RuntimeOwner::new().unwrap());
+    let (tx, rx) = crate::waiter::WaiterSender::new();
+    let submission = OperationSubmission::<()>::new(1.into(), tx, true);
+    let mut waiter = WaiterTicket::new(
+        submission.id,
+        rx,
+        ActorHandle::test_dummy(),
+        Arc::new(RuntimeLifecycle::new()),
+    );
+    waiter.submission = Some(Arc::clone(&submission.state));
+    let ticket: OperationTicket<WaiterSuccess> = OperationTicket {
+        waiter,
+        decode: Box::new(|_| panic!("synthetic decode panic")),
+    };
+    let (_, _, slot) = ticket.into_handoff().into_parts();
+
+    submission
+        .state
+        .result_tx
+        .send(Ok(WaiterSuccess::Disconnected(1.into())));
+    let first = slot
+        .wait_on(&owner, Instant::now() + Duration::from_secs(5))
+        .await;
+    assert!(first.is_err());
+
+    // Subsequent waits must fail immediately with OperationResultConsumed instead of hanging
+    // forever on an orphaned `SlotState::Aborting`.
+    let second = slot
+        .wait_on(&owner, Instant::now() + Duration::from_secs(5))
+        .await;
+    assert!(
+        matches!(second, Err(crate::BlengError::OperationResultConsumed)),
+        "{second:?}"
+    );
+    owner.close().await.unwrap();
 }

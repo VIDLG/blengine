@@ -83,6 +83,10 @@ fn clone_from_owner_id(owner_id: u64) -> Option<Arc<Central>> {
 /// indefinitely past `budget`. Uses `force_retire()` so an abandoned foreign `RustFuture` in
 /// `Starting` or `ShuttingDown` never wedges the process lease.
 pub(crate) fn retire_owned_with_budget(central: Arc<Central>, budget: Duration) -> i32 {
+    if let Some(outcome) = central.settled_close_outcome() {
+        drop(central);
+        return if outcome.is_ok() { RETIRED } else { FAILED };
+    }
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("bleng-ffi-retire".to_owned())

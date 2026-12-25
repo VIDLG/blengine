@@ -21,6 +21,7 @@ Usage::
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from . import handoffs
@@ -162,7 +163,12 @@ def validate_plan(document: Any, *, lane: str, source: str = "plan") -> list[str
 
 
 def _positive_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    )
 
 
 def _check_step(

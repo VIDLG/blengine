@@ -395,6 +395,15 @@ fn uuid_eq_rejects_empty_non_hex_and_arbitrary_short_prefixes() {
     }
     assert!(uuid_eq("fff3", full));
     assert!(uuid_eq("fff30000", full));
+
+    // Bluetooth SIG base UUIDs must match only their canonical 16/32-bit expansion,
+    // never a raw 4-hex prefix like `"0000"` or an unrelated 32-bit SIG UUID.
+    let heart_rate = "0000180d00001000800000805f9b34fb";
+    let sig_32bit = "180d000000001000800000805f9b34fb";
+    assert!(uuid_eq("180d", heart_rate));
+    assert!(uuid_eq("0000180d", heart_rate));
+    assert!(!uuid_eq("0000", heart_rate));
+    assert!(!uuid_eq("180d", sig_32bit));
 }
 
 #[tokio::test]
@@ -471,5 +480,150 @@ async fn resolve_peer_watching_another_scan_does_not_send_scan_stop() {
         .await
         .unwrap();
     assert_eq!(conn, "7");
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn resolve_peer_retries_scan_start_when_watch_hits_no_active_scan() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let mut daemon_side = Framed::new(server, bleng_server::frame::ServerCodec::new());
+    let mut session = Session {
+        framed: Framed::new(client, ClientCodec::new()),
+        hello: HelloReport {
+            client_id: "retry".into(),
+            contract_version: bleng_core::BLENG_CONTRACT_VERSION,
+            platform: Platform::Apple,
+            adapter: AdapterSnapshot {
+                state: bleng_wire::AdapterState::PoweredOn,
+                scan_authorization: bleng_wire::AuthorizationState::NotRequired,
+                connection_authorization: bleng_wire::AuthorizationState::NotRequired,
+                name: None,
+            },
+            scan_session: None,
+            connections: vec![],
+        },
+    };
+    let server_task = tokio::spawn(async move {
+        assert!(matches!(
+            daemon_side.next().await.unwrap().unwrap(),
+            ClientRequest::ScanStart { .. }
+        ));
+        daemon_side
+            .send(ServerFrame::Busy {
+                owner: "other".into(),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            daemon_side.next().await.unwrap().unwrap(),
+            ClientRequest::ScanWatch
+        ));
+        daemon_side
+            .send(ServerFrame::Error {
+                request_id: None,
+                cancel_request_id: None,
+                category: ErrorCategory::Request,
+                failure: OperationFailure {
+                    domain: FailureDomain::Input,
+                    code: "invalid_request".into(),
+                    message: "no active scan".into(),
+                    platform_details: None,
+                },
+            })
+            .await
+            .unwrap();
+        // Client must retry ScanStart now that the competing scan ended.
+        assert!(matches!(
+            daemon_side.next().await.unwrap().unwrap(),
+            ClientRequest::ScanStart { .. }
+        ));
+        daemon_side
+            .send(ServerFrame::ScanStarted {
+                session: "2".into(),
+            })
+            .await
+            .unwrap();
+        daemon_side
+            .send(ServerFrame::Event {
+                peripheral: "99".into(),
+                name: Some("Target-Retry".into()),
+                rssi: Some(-48),
+                services: vec![],
+                manufacturer_data: vec![],
+                service_data: vec![],
+                connectable: Some(true),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            daemon_side.next().await.unwrap().unwrap(),
+            ClientRequest::ScanStop
+        ));
+        // Simulate natural scan expiry racing ScanStop: ScanDone + "no active scan" error.
+        daemon_side
+            .send(ServerFrame::ScanDone {
+                session: "2".into(),
+            })
+            .await
+            .unwrap();
+        daemon_side
+            .send(ServerFrame::Error {
+                request_id: None,
+                cancel_request_id: None,
+                category: ErrorCategory::Request,
+                failure: OperationFailure {
+                    domain: FailureDomain::Input,
+                    code: "invalid_request".into(),
+                    message: "no active scan".into(),
+                    platform_details: None,
+                },
+            })
+            .await
+            .unwrap();
+    });
+    let selector = PeerSelector {
+        peripheral: None,
+        name: Some("Target".into()),
+        scan_timeout: Duration::from_secs(2),
+    };
+    let peer = resolve_peer(&mut session, &selector).await.unwrap();
+    assert_eq!(peer, "99");
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn session_close_awaits_bye_before_dropping_socket() {
+    let (client_end, server_end) = UnixStream::pair().expect("unix stream pair");
+    let mut daemon_side = Framed::new(server_end, bleng_server::frame::ServerCodec::new());
+    let server_task = tokio::spawn(async move {
+        assert!(matches!(
+            daemon_side.next().await.unwrap().unwrap(),
+            ClientRequest::Quit
+        ));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // Must succeed without EPIPE because Session::close() waits for Bye before dropping.
+        daemon_side
+            .send(ServerFrame::Bye)
+            .await
+            .expect("sending Bye must not fail with EPIPE");
+    });
+
+    let session = Session {
+        framed: Framed::new(client_end, ClientCodec::new()),
+        hello: HelloReport {
+            client_id: "c1".into(),
+            contract_version: bleng_core::BLENG_CONTRACT_VERSION,
+            platform: Platform::Apple,
+            adapter: AdapterSnapshot {
+                state: bleng_wire::AdapterState::PoweredOn,
+                scan_authorization: bleng_wire::AuthorizationState::NotRequired,
+                connection_authorization: bleng_wire::AuthorizationState::NotRequired,
+                name: None,
+            },
+            scan_session: None,
+            connections: vec![],
+        },
+    };
+    session.close().await;
     server_task.await.unwrap();
 }

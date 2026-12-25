@@ -14,6 +14,7 @@ const MAX_BOND_LANES: usize = 32;
 /// Bookkeeping for one unconsumed submission.
 struct SubmissionSlot {
     submitted: Submitted,
+    owner_webview: Option<String>,
     last_touched: Instant,
     active_waits: usize,
     wait_epoch: u64,
@@ -83,7 +84,7 @@ impl SubmissionTable {
                                 )
                             ))
                 }
-                Submitted::ScanStart { delivery, .. } => delivery.is_native_ended(),
+                Submitted::ScanStart { delivery, .. } => expired && delivery.is_native_ended(),
                 Submitted::Plain(_)
                 | Submitted::DiscoverGatt { .. }
                 | Submitted::RefreshGatt { .. }
@@ -110,6 +111,7 @@ impl SubmissionTable {
 pub(crate) struct SubmissionReservation<'a> {
     state: &'a HostState,
     generation: u64,
+    owner_webview: Option<String>,
     committed: bool,
 }
 
@@ -125,6 +127,7 @@ impl SubmissionReservation<'_> {
                     operation,
                     SubmissionSlot {
                         submitted,
+                        owner_webview: self.owner_webview.take(),
                         last_touched: Instant::now(),
                         active_waits: 0,
                         wait_epoch: 0,
@@ -158,17 +161,12 @@ pub(crate) struct WaitGuard {
     state: Arc<HostState>,
     generation: u64,
     operation: u64,
-    submitted: Submitted,
     had_concurrent_wait: bool,
     wait_epoch: u64,
     finished: bool,
 }
 
 impl WaitGuard {
-    pub(crate) fn clone_submitted(&self) -> Submitted {
-        self.submitted.clone()
-    }
-
     /// Keep the claim and publication together if the invoking webview disappears. Only
     /// the primary waiter may spawn, so these tasks are bounded by the submission table.
     pub(crate) async fn wait_and_install<T, V>(
@@ -187,6 +185,34 @@ impl WaitGuard {
             install,
         )
         .await
+    }
+
+    /// Cancel-safe generic wait (`Plain`, `StopScan`, `DisableSubscription`) so dropping a
+    /// webview IPC future never abandons host-side scan/subscription retirement.
+    pub(crate) async fn wait_generic(
+        self,
+        pending: Arc<dyn crate::pending::Pending>,
+        budget: u64,
+        completion: GenericCompletion,
+    ) -> CommandResult<serde_json::Value> {
+        let kind = pending.cancel_handle().kind();
+        if self.had_concurrent_wait {
+            return Err(Failure::terminal(
+                kind,
+                bleng::BlengError::OperationResultConsumed,
+            ));
+        }
+        tauri::async_runtime::spawn(async move {
+            let result = pending.wait(budget).await;
+            let state = Arc::clone(&self.state);
+            let owner = lock(&state.owner);
+            if owner.live.is_none() || state.owner_generation() != self.generation {
+                return Err(Failure::shutting_down());
+            }
+            state.finish_generic_wait(self, completion, result)
+        })
+        .await
+        .map_err(|_| Failure::host(bleng::BlengError::WorkerStopped))?
     }
 
     pub(crate) async fn wait_and_install_with<T, V>(
@@ -264,9 +290,18 @@ impl HostState {
     /// Checks `is_retired()` and capacity under the submission lock so a full or retiring host
     /// never dispatches an unhandleable native operation. When at capacity, prunes ended unwaited
     /// scans and expired abandoned submissions before rejecting.
+    #[cfg(test)]
     pub(crate) fn reserve_submission(
         &self,
         owner: &Arc<Bleng>,
+    ) -> CommandResult<SubmissionReservation<'_>> {
+        self.reserve_submission_for_webview(owner, None)
+    }
+
+    pub(crate) fn reserve_submission_for_webview(
+        &self,
+        owner: &Arc<Bleng>,
+        owner_webview: Option<&str>,
     ) -> CommandResult<SubmissionReservation<'_>> {
         let generation = {
             let slot = lock(&self.owner);
@@ -295,6 +330,7 @@ impl HostState {
                     Ok(SubmissionReservation {
                         state: self,
                         generation,
+                        owner_webview: owner_webview.map(str::to_owned),
                         committed: false,
                     })
                 }
@@ -351,9 +387,26 @@ impl HostState {
         }
     }
 
-    /// Starts an active `wait_*` on one submission, keeping it protected from idle pruning while
-    /// awaited and allowing `cancel_operation` to reach the same operation concurrently.
-    pub(crate) fn begin_wait(self: &Arc<Self>, operation: u64) -> Result<WaitGuard, Failure> {
+    /// Starts an active `wait_*` on one submission after verifying it matches `verb`, keeping
+    /// it protected from idle pruning while awaited and never bumping `wait_epoch` on a mismatched
+    /// verb or invalid timeout.
+    #[cfg(test)]
+    pub(crate) fn begin_wait_matching<T>(
+        self: &Arc<Self>,
+        operation: u64,
+        verb: &'static str,
+        extract: impl FnOnce(Submitted) -> Result<T, bleng_core::OperationKind>,
+    ) -> Result<(WaitGuard, T), Failure> {
+        self.begin_wait_matching_for_webview(operation, None, verb, extract)
+    }
+
+    pub(crate) fn begin_wait_matching_for_webview<T>(
+        self: &Arc<Self>,
+        operation: u64,
+        owner_webview: Option<&str>,
+        verb: &'static str,
+        extract: impl FnOnce(Submitted) -> Result<T, bleng_core::OperationKind>,
+    ) -> Result<(WaitGuard, T), Failure> {
         let mut table = lock(&self.submissions);
         let generation = self.owner_generation();
         if self.is_retired() {
@@ -362,28 +415,47 @@ impl HostState {
         let Some(slot) = table.entries.get_mut(&operation) else {
             return Err(Failure::unknown_operation(operation));
         };
+        if slot.owner_webview.as_deref() != owner_webview {
+            return Err(Failure::unknown_operation(operation));
+        }
+        let extracted = extract(slot.submitted.clone())
+            .map_err(|kind| Failure::wrong_operation(operation, kind, verb))?;
         let had_concurrent_wait = slot.active_waits > 0;
         slot.active_waits += 1;
         slot.wait_epoch = slot.wait_epoch.wrapping_add(1);
         let wait_epoch = slot.wait_epoch;
         slot.last_touched = Instant::now();
-        Ok(WaitGuard {
-            state: Arc::clone(self),
-            generation,
-            operation,
-            submitted: slot.submitted.clone(),
-            had_concurrent_wait,
-            wait_epoch,
-            finished: false,
-        })
+        Ok((
+            WaitGuard {
+                state: Arc::clone(self),
+                generation,
+                operation,
+                had_concurrent_wait,
+                wait_epoch,
+                finished: false,
+            },
+            extracted,
+        ))
     }
 
     /// One submission by the id the window was given, or the typed "unknown" failure.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn submission_or_unknown(&self, operation: u64) -> Result<Submitted, Failure> {
+        self.submission_or_unknown_for_webview(operation, None)
+    }
+
+    pub(crate) fn submission_or_unknown_for_webview(
+        &self,
+        operation: u64,
+        owner_webview: Option<&str>,
+    ) -> Result<Submitted, Failure> {
         let mut table = lock(&self.submissions);
         let Some(slot) = table.entries.get_mut(&operation) else {
             return Err(Failure::unknown_operation(operation));
         };
+        if slot.owner_webview.as_deref() != owner_webview {
+            return Err(Failure::unknown_operation(operation));
+        }
         slot.last_touched = Instant::now();
         Ok(slot.submitted.clone())
     }
@@ -428,10 +500,21 @@ impl HostState {
         result
     }
 
+    #[cfg(test)]
     pub(crate) fn put_bond_lane(
         &self,
         generation: u64,
         operation: u64,
+        lane: Arc<BondProgressDelivery>,
+    ) -> CommandResult<()> {
+        self.put_bond_lane_for_webview(generation, operation, None, lane)
+    }
+
+    pub(crate) fn put_bond_lane_for_webview(
+        &self,
+        generation: u64,
+        operation: u64,
+        owner_webview: Option<&str>,
         lane: Arc<BondProgressDelivery>,
     ) -> CommandResult<()> {
         let mut guard = lock(&self.bond_lanes);
@@ -444,12 +527,30 @@ impl HostState {
             };
             guard.remove(&oldest);
         }
-        guard.insert(operation, lane);
+        guard.insert(
+            operation,
+            BondLaneEntry {
+                lane,
+                owner_webview: owner_webview.map(str::to_owned),
+            },
+        );
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn bond_lane(&self, operation: u64) -> Option<Arc<BondProgressDelivery>> {
-        lock(&self.bond_lanes).get(&operation).cloned()
+        self.bond_lane_for_webview(operation, None)
+    }
+
+    pub(crate) fn bond_lane_for_webview(
+        &self,
+        operation: u64,
+        owner_webview: Option<&str>,
+    ) -> Option<Arc<BondProgressDelivery>> {
+        lock(&self.bond_lanes)
+            .get(&operation)
+            .filter(|entry| entry.owner_webview.as_deref() == owner_webview)
+            .map(|entry| Arc::clone(&entry.lane))
     }
 
     pub(crate) fn retire_bond_lane(&self, operation: u64) {

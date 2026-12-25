@@ -30,7 +30,7 @@ class IosCandidateTests(unittest.TestCase):
     )
 
     def setUp(self) -> None:
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.app = self.root / "FormalHost.app"
         self.app.mkdir()
         self.info = {
@@ -50,6 +50,9 @@ class IosCandidateTests(unittest.TestCase):
         self.challenge = None
         self.enterContext(patch("time.monotonic", side_effect=lambda: self.clock))
         self.sdk = self.enterContext(
+            patch.object(ios_sdk.subprocess, "Popen", side_effect=self._popen)
+        )
+        self.enterContext(
             patch.object(ios_sdk.subprocess, "run", side_effect=self.command)
         )
         self.phone = IosRadioLease(
@@ -104,6 +107,32 @@ class IosCandidateTests(unittest.TestCase):
     def test_a_session_id_must_be_canonical(self) -> None:
         with self.assertRaises(ValueError):
             self.owner(session_id="session-1")
+
+    def _popen(self, command: list[str], **popen_kwargs: object):
+        test_case = self
+
+        class _FakeLoggedProcess:
+            def __init__(self) -> None:
+                self.pid = 0
+                self.returncode: int | None = None
+
+            def poll(self) -> int | None:
+                return self.returncode
+
+            def terminate(self) -> None:
+                self.returncode = -15
+
+            def kill(self) -> None:
+                self.returncode = -9
+
+            def wait(self, timeout: float | None = None) -> int:
+                if self.returncode is not None:
+                    return self.returncode
+                completed = test_case.command(command, **popen_kwargs, timeout=timeout)
+                self.returncode = completed.returncode
+                return completed.returncode
+
+        return _FakeLoggedProcess()
 
     def command(self, command: list[str], **kwargs: object):
         self.assertEqual(command[:3], ["xcrun", "devicectl", "device"])

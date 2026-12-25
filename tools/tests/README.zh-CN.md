@@ -4,7 +4,7 @@
 
 `tools/tests/` 是全仓所有无硬件 Python 工具链测试的**唯一发现根目录**，其子目录结构与 `tools/` 一一镜像对应：
 
-- 根目录（`test_clean_work.py`、`test_layering.py`、`test_layout.py`、`test_loc.py`）：校验 Cargo 分层依赖边、`tools/` 无环分层、`.work/` 清理策略与源码行数统计；
+- 根目录（`test_clean_work.py`、`test_layering.py`、`test_layout.py`、`test_loc.py`、`test_naming.py`）：校验 Cargo 分层依赖边、`tools/` 无环分层、`.work/` 清理策略、源码行数统计与引擎词汇/命名守卫；
 - `abi/`：6 份 API 快照校验、RN / Tauri / Flutter 三端方法与错误码对齐、人可读冻结清单与冻结闭环检查；
 - `desktop/`：前端构建指纹印章、macOS `.app` 包结构与图标校验；
 - `io/`：有界子进程日志捕获、超时进程树终止与安静进度运行器；

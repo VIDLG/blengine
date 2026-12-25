@@ -77,6 +77,7 @@ pub(crate) enum PendingScanFailure {
 /// A start registered in state whose framework call has not returned yet.
 #[derive(Debug)]
 pub(crate) struct PendingScanStart {
+    pub(crate) command: CommandId,
     pub(crate) session: ScanSessionId,
     /// A failure that landed before the framework call returned.
     pub(crate) failure: Option<PendingScanFailure>,
@@ -118,6 +119,7 @@ pub(crate) fn begin_start(
         .scans
         .start(command.scan_session_id, command.options.clone());
     state.scan_start = Some(PendingScanStart {
+        command: command.command_id,
         session: command.scan_session_id,
         failure: None,
     });
@@ -219,14 +221,7 @@ pub(crate) fn on_scan_failed(
         pending.failure = Some(PendingScanFailure::ScanFailed(error_code));
         return;
     }
-    let Some(active) = state.scans.take_active() else {
-        return;
-    };
-    state.scans.finish_stop(active.session_id);
-    events.push(BleEvent::ScanStopped {
-        scan_id: active.session_id,
-        result: bleng_core::ScanStopResult::Err {
-            error: crate::mapper::scan_failed_error(error_code),
-        },
-    });
+    state
+        .scans
+        .fail_active(crate::mapper::scan_failed_error(error_code), events);
 }

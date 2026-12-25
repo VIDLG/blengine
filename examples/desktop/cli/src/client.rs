@@ -136,21 +136,25 @@ pub enum SubscriptionEvent {
     },
 }
 
+async fn next_wire_frame(
+    framed: &mut Framed<UnixStream, ClientCodec>,
+    timeout: Duration,
+) -> Result<ServerFrame, ClientError> {
+    match tokio::time::timeout(timeout, framed.next()).await {
+        Ok(Some(Ok(frame))) => Ok(frame),
+        Ok(Some(Err(error))) => Err(ClientError::Protocol(error.to_string())),
+        Ok(None) => Err(ClientError::Protocol(
+            "the daemon closed the connection without answering".to_owned(),
+        )),
+        Err(_) => Err(ClientError::Timeout),
+    }
+}
+
 async fn next_raw_frame(
     framed: &mut Framed<UnixStream, ClientCodec>,
     timeout: Duration,
 ) -> Result<ServerFrame, ClientError> {
-    let raw = match tokio::time::timeout(timeout, framed.next()).await {
-        Ok(Some(Ok(frame))) => frame,
-        Ok(Some(Err(error))) => return Err(ClientError::Protocol(error.to_string())),
-        Ok(None) => {
-            return Err(ClientError::Protocol(
-                "the daemon closed the connection without answering".to_owned(),
-            ));
-        }
-        Err(_) => return Err(ClientError::Timeout),
-    };
-    reject_error_frame(raw)
+    reject_error_frame(next_wire_frame(framed, timeout).await?)
 }
 
 impl Session {
@@ -212,6 +216,10 @@ impl Session {
         next_raw_frame(&mut self.framed, timeout).await
     }
 
+    async fn next_unfiltered(&mut self, timeout: Duration) -> Result<ServerFrame, ClientError> {
+        next_wire_frame(&mut self.framed, timeout).await
+    }
+
     /// Send `request` and wait until `extract` maps the matching response, skipping unsolicited
     /// observations.
     pub async fn exchange<T>(
@@ -252,9 +260,20 @@ impl Session {
         }
     }
 
-    /// Leave the lease. Best effort: the reply is already read and the socket closes.
+    /// Leave the lease cleanly, awaiting the daemon's `Bye` (or EOF) briefly so the daemon
+    /// does not observe an abrupt `EPIPE` write failure and retain the lease for the grace window.
     pub async fn close(mut self) {
-        let _ = self.send(ClientRequest::Quit).await;
+        if self.send(ClientRequest::Quit).await.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_millis(500), async {
+                while let Some(frame) = self.framed.next().await {
+                    match frame {
+                        Ok(ServerFrame::Bye) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            })
+            .await;
+        }
     }
 }
 
@@ -297,12 +316,26 @@ pub async fn resolve_peer(
             "give --peripheral <id> or --name <substring>".to_owned(),
         ));
     };
+    if needle.is_empty() || needle.len() > bleng_core::MAX_LOCAL_NAME_BYTES {
+        return Err(ClientError::Protocol(format!(
+            "peer name selector must be between 1 and {} bytes",
+            bleng_core::MAX_LOCAL_NAME_BYTES
+        )));
+    }
     let needle = needle.to_lowercase();
+    let max_scan = Duration::from_secs(86_400);
+    if selector.scan_timeout.is_zero() || selector.scan_timeout > max_scan {
+        return Err(ClientError::Protocol(format!(
+            "scan timeout must be between 1s and {}s",
+            max_scan.as_secs()
+        )));
+    }
     let deadline = tokio::time::Instant::now()
         .checked_add(selector.scan_timeout)
         .ok_or_else(|| ClientError::Protocol("scan timeout duration out of range".to_owned()))?;
     let millis = selector.scan_timeout.as_millis().min(u128::from(u64::MAX)) as u64;
     let mut owns_scan = true;
+    let mut retried_after_watch = false;
     session.send(ClientRequest::scan(Some(millis))).await?;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -312,7 +345,7 @@ pub async fn resolve_peer(
                 selector.scan_timeout.as_secs()
             )));
         }
-        match session.next(remaining).await {
+        match session.next_unfiltered(remaining).await {
             Ok(frame) => match frame {
                 ServerFrame::Event {
                     peripheral,
@@ -320,27 +353,42 @@ pub async fn resolve_peer(
                     ..
                 } if name.to_lowercase().contains(&needle) => {
                     if owns_scan {
-                        let _ = session.send(ClientRequest::ScanStop).await;
+                        session.send(ClientRequest::ScanStop).await?;
                         // Drain the scan's terminal within the daemon's 10s stop budget, or
                         // `StopRequested`/`ScanDone` arrive as unexpected frames at the next request.
-                        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                        let stop_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                         let mut stopped = false;
                         let mut done = false;
                         while !(stopped && done) {
-                            let remaining =
-                                deadline.saturating_duration_since(tokio::time::Instant::now());
+                            let remaining = stop_deadline
+                                .saturating_duration_since(tokio::time::Instant::now());
                             if remaining.is_zero() {
                                 break;
                             }
-                            match session.next(remaining).await {
+                            match session.next_unfiltered(remaining).await {
                                 Ok(ServerFrame::StopRequested { .. }) => stopped = true,
                                 Ok(ServerFrame::ScanDone { .. }) => done = true,
+                                Ok(ServerFrame::Error {
+                                    ref category,
+                                    ref failure,
+                                    ..
+                                }) if *category == bleng_wire::ErrorCategory::Request
+                                    && failure.message.contains("no active scan") =>
+                                {
+                                    // Benign race: the scan's own timer expired before ScanStop ran.
+                                    stopped = true;
+                                }
                                 Ok(
                                     ServerFrame::Event { .. }
                                     | ServerFrame::Adapter { .. }
                                     | ServerFrame::GattInvalidated { .. },
                                 ) => {}
-                                Ok(_) | Err(_) => break,
+                                Ok(other) => {
+                                    let _ = reject_error_frame(other)?;
+                                    break;
+                                }
+                                Err(ClientError::Timeout) => break,
+                                Err(error) => return Err(error),
                             }
                         }
                     }
@@ -355,7 +403,24 @@ pub async fn resolve_peer(
                 // Another lease owns the scan: watch it instead of failing.
                 ServerFrame::Busy { .. } => {
                     owns_scan = false;
-                    let _ = session.send(ClientRequest::ScanWatch).await;
+                    session.send(ClientRequest::ScanWatch).await?;
+                }
+                ServerFrame::Error {
+                    ref category,
+                    ref failure,
+                    ..
+                } if !owns_scan
+                    && !retried_after_watch
+                    && *category == bleng_wire::ErrorCategory::Request
+                    && failure.message.contains("no active scan") =>
+                {
+                    // The other client's scan ended between Busy and ScanWatch: start our own.
+                    retried_after_watch = true;
+                    owns_scan = true;
+                    let remaining_ms = remaining.as_millis().clamp(1, u128::from(u64::MAX)) as u64;
+                    session
+                        .send(ClientRequest::scan(Some(remaining_ms)))
+                        .await?;
                 }
                 ServerFrame::ScanDone { .. } => {
                     return Err(ClientError::Protocol(format!(
@@ -363,6 +428,7 @@ pub async fn resolve_peer(
                     )));
                 }
                 other => {
+                    let other = reject_error_frame(other)?;
                     return Err(ClientError::Protocol(format!(
                         "unexpected frame while scanning: {other:?}"
                     )));
@@ -391,15 +457,24 @@ pub async fn connect_peer(
     auto_connect: bool,
     timeout: Duration,
 ) -> Result<String, ClientError> {
+    let timeout_ms =
+        auto_connect.then(|| timeout.as_millis().clamp(1, u128::from(u32::MAX)) as u32);
+    // Give the daemon's own auto_connect deadline headroom so its typed error frame arrives
+    // before the client-side exchange timeout fires.
+    let exchange_timeout = if auto_connect {
+        timeout.saturating_add(Duration::from_secs(5))
+    } else {
+        timeout
+    };
     session
         .exchange(
             ClientRequest::Connect {
                 request_id: None,
                 peripheral: peripheral.to_owned(),
                 auto_connect,
-                timeout_ms: None,
+                timeout_ms,
             },
-            timeout,
+            exchange_timeout,
             |frame| match frame {
                 ServerFrame::Connected { connection, .. } => Ok(Some(connection)),
                 _ => Ok(None),
@@ -486,11 +561,30 @@ fn normalize_uuid(uuid: &str) -> String {
         .collect()
 }
 
-/// Bluetooth base-UUID suffix, so `fff3` and the full 128-bit text compare equal.
-const BASE_UUID_SUFFIX: &str = "00001000800000805f9b34fb";
-
 fn is_short_uuid(value: &str) -> bool {
     matches!(value.len(), 4 | 8) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn canonical_hex(uuid: &str) -> Option<String> {
+    bleng_core::BluetoothUuid::canonicalize(uuid).map(|canonical| normalize_uuid(&canonical.value))
+}
+
+fn is_bluetooth_base_uuid(normalized: &str) -> bool {
+    normalized.len() == 32 && normalized.ends_with("00001000800000805f9b34fb")
+}
+
+fn matches_short_against_full(short: &str, full: &str) -> bool {
+    if !is_short_uuid(short) || full.len() != 32 {
+        return false;
+    }
+    if canonical_hex(short).as_deref() == Some(full) {
+        return true;
+    }
+    // For Bluetooth SIG base UUIDs (`0000XXXX-0000-1000-8000-00805f9b34fb`), never fall back to
+    // raw prefix matching so `"0000"` cannot match every standard service and `"180d"` cannot
+    // match an unrelated 32-bit SIG UUID. Custom 128-bit UUIDs still accept a 4- or 8-hex-digit
+    // leading prefix (e.g. `fff3` or `fff30000` for `fff30000-0000-4000-8000-000000000000`).
+    !is_bluetooth_base_uuid(full) && full.starts_with(short)
 }
 
 fn uuid_eq(left: &str, right: &str) -> bool {
@@ -500,26 +594,7 @@ fn uuid_eq(left: &str, right: &str) -> bool {
     if left == right {
         return true;
     }
-    // A short form must be 4 hex digits (16-bit Bluetooth base-UUID alias, e.g. `fff1`) or
-    // 8 hex digits (32-bit Bluetooth base-UUID alias or leading 32 bits of a custom 128-bit
-    // UUID like `fff30000`). Empty or arbitrary-length prefixes are rejected.
-    if is_short_uuid(left) && right.len() == 32 {
-        return *right == expand_short(left) || right.starts_with(left);
-    }
-    if is_short_uuid(right) && left.len() == 32 {
-        return *left == expand_short(right) || left.starts_with(right);
-    }
-    false
-}
-
-fn expand_short(uuid: &str) -> String {
-    if uuid.len() >= 8 && uuid.ends_with(BASE_UUID_SUFFIX) {
-        return uuid.to_owned();
-    }
-    if uuid.len() <= 8 {
-        return format!("{:0>8}{BASE_UUID_SUFFIX}", uuid);
-    }
-    uuid.to_owned()
+    matches_short_against_full(left, right) || matches_short_against_full(right, left)
 }
 
 /// Disconnect one connection and wait for the daemon's confirmation.

@@ -4,7 +4,15 @@
 //! read what the platform says now — and, because the adapter lane is what a window renders, a
 //! snapshot that moved has to reach it exactly once. The optional host JNI probe runs separately.
 
+use std::sync::Mutex;
+
 use super::{State, adopt_adapter_with_actions};
+use crate::io::Io;
+use bleng_core::{
+    AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, DiscoverGattCommand, MtuCommand,
+    NotificationAction, ReadCharacteristicCommand, ReadRssiCommand, RefreshGattCacheCommand,
+    SetNotificationsCommand, WriteCharacteristicCommand, WriteType,
+};
 
 fn adopt_adapter(
     state: &mut State,
@@ -13,7 +21,6 @@ fn adopt_adapter(
 ) -> Option<bleng_core::AdapterSnapshot> {
     adopt_adapter_with_actions(state, events, read).0
 }
-use bleng_core::{AdapterSnapshot, AdapterState, AuthorizationState, BleEvent};
 
 // Called only by tests/jni/DisconnectProbe.java in a host cdylib built with cfg(test).
 #[unsafe(no_mangle)]
@@ -44,9 +51,8 @@ fn test_backend() -> (
     use bleng_core::BackendGate;
     let backend = Arc::new(AndroidBackend {
         shared: Arc::new(Shared::new(State::default())),
-        lease: Mutex::new(None),
         timers: TimerService::start(|_, _| {}).unwrap(),
-        scan_gate: Mutex::new(()),
+        lifetime: SeamLifetime::new(None),
     });
     let sink = Arc::new(Sink::default());
     let gate = BackendGate::new(backend.clone(), sink.clone()).unwrap();
@@ -326,7 +332,7 @@ fn discovery_queues_link_io_and_hands_off_one_watchdog_in_fifo_order() {
         assert!(events.is_empty());
         let link = &state.links[&9];
         assert_eq!(link.io.len(), 2);
-        assert!(link.io.active().is_none() && link.orphan_watchdog.active().is_none());
+        assert!(link.io.active().is_none() && link.orphans.watchdog_active().is_none());
         assert_eq!(
             link.watchdog.active(),
             Some((token, WatchdogKind::Discovery))
@@ -438,7 +444,7 @@ fn discovery_only_releases_queued_mtu_for_its_own_refusal_or_orphan_callback() {
             )
         };
         let link = &state.links[&9];
-        let deadline = (link.watchdog.active(), link.orphan_watchdog.active());
+        let deadline = (link.watchdog.active(), link.orphans.watchdog_active());
         assert_eq!(deadline.0.is_some(), !invalidate);
         assert_eq!(deadline.1.is_some(), invalidate);
         assert!(refuse(&mut state, ClientId(18), 2.into(), &mut events).is_empty());
@@ -451,7 +457,7 @@ fn discovery_only_releases_queued_mtu_for_its_own_refusal_or_orphan_callback() {
         assert!(take_next_to_dispatch(&mut state, 9).is_none());
         let link = &state.links[&9];
         assert_eq!(
-            (link.watchdog.active(), link.orphan_watchdog.active()),
+            (link.watchdog.active(), link.orphans.watchdog_active()),
             deadline
         );
         events.clear();
@@ -468,7 +474,7 @@ fn discovery_only_releases_queued_mtu_for_its_own_refusal_or_orphan_callback() {
                 matches!(events.as_slice(), [BleEvent::CommandCompleted { command_id, error: Some(_) }] if command_id.value == 2)
             );
         }
-        assert!(state.links[&9].orphan_watchdog.active().is_none());
+        assert!(state.links[&9].orphans.watchdog_active().is_none());
         let next = take_next_to_dispatch(&mut state, 9).unwrap();
         assert_eq!(
             (next.command.value, next.call),
@@ -538,7 +544,7 @@ fn discovery_does_not_bypass_the_queue_limit_or_an_orphan_io() {
 
 #[test]
 fn native_lane_rejects_overflow_before_admission() {
-    use super::{ClientId, CommandDispatchError, CommandId, Io, Link, LinkPhase, enqueue_io};
+    use super::{ClientId, CommandDispatchError, CommandId, Link, LinkPhase, enqueue_io};
 
     let mut state = State::default();
     let address = "AA:BB:CC:DD:EE:FF";
@@ -677,9 +683,8 @@ fn rediscovery_after_cancelled_disable_preserves_the_live_ccc_owner() {
     events.clear();
     let backend = super::AndroidBackend {
         shared: std::sync::Arc::new(super::Shared::new(state)),
-        lease: std::sync::Mutex::new(None),
         timers: super::TimerService::start(|_, _| {}).unwrap(),
-        scan_gate: std::sync::Mutex::new(()),
+        lifetime: super::SeamLifetime::new(None),
     };
     let result = backend.discover_gatt(DiscoverGattCommand {
         command_id: CommandId { value: 21 },
@@ -913,7 +918,7 @@ fn refreshing_gatt_fences_discovery_and_session_io_until_cleared() {
                 }],
             }],
         });
-        link.refreshing_gatt = true;
+        link.refreshing_gatt = Some(CommandId { value: 90 });
         // Pre-existing queued RSSI stays queued while refresh runs, without dispatching early.
         link.io
             .try_push_back(Io::Rssi {
@@ -956,17 +961,60 @@ fn refreshing_gatt_fences_discovery_and_session_io_until_cleared() {
             .is_none()
     );
 
+    // Cancelling the in-flight refresh command must report NotCancellable, not NotInFlight.
+    let (outcome, _) = backend
+        .shared
+        .act(|state, events| crate::io::cancel_queued(state, CommandId { value: 90 }, events));
+    assert_eq!(outcome, CancelOutcome::NotCancellable);
+
     // Clearing `refreshing_gatt` lifts the fence so queued link-level RSSI dispatches cleanly.
     backend.shared.act(|state, _| {
         state
             .links
             .get_mut(&connection_id.value)
             .unwrap()
-            .refreshing_gatt = false;
+            .refreshing_gatt = None;
         let dispatched = take_next_to_dispatch(state, connection_id.value).unwrap();
         assert_eq!(dispatched.call, IoNativeCall::Rssi);
         let _ = state.take_disposal();
     });
+}
+
+#[test]
+fn a_concurrent_connection_priority_request_is_rejected_before_jni() {
+    use super::*;
+
+    let (backend, _sink, gate) = test_backend();
+    let connection_id = ConnectionId { value: 12 };
+    backend.shared.act(|state, _| {
+        state.initialized = true;
+        let peer = state.peripheral_id("AA:BB:CC:DD:EE:12").unwrap();
+        let mut link = Link::new(
+            ClientId(3),
+            peer,
+            CommandId { value: 1 },
+            "AA:BB:CC:DD:EE:12".to_owned(),
+        );
+        link.phase = LinkPhase::Connected;
+        link.connect_command = None;
+        link.pending_priority = Some(CommandId { value: 90 });
+        state.insert_link(connection_id.value, link);
+    });
+
+    // A second priority request on the same link is refused at dispatch, before any JNI call.
+    assert!(matches!(
+        gate.dispatch(bleng_core::SetConnectionPriorityCommand {
+            command_id: CommandId { value: 4 },
+            connection_id,
+            priority: bleng_core::ConnectionPriority::High,
+        }),
+        Err(CommandDispatchError::InvalidState { .. })
+    ));
+    let (outcome, _) = backend
+        .shared
+        .act(|state, events| crate::io::cancel_queued(state, CommandId { value: 90 }, events));
+    assert_eq!(outcome, CancelOutcome::NotCancellable);
+    let _ = backend.shared.lock().take_disposal();
 }
 
 #[test]
@@ -988,7 +1036,7 @@ fn link_has_undispatched_work_detects_deferred_pending_discovery_when_io_empty()
         );
         link.phase = LinkPhase::Connected;
         link.connect_command = None;
-        link.refreshing_gatt = true;
+        link.refreshing_gatt = Some(CommandId { value: 91 });
         link.pending_discovery = Some(PendingDiscovery {
             command: CommandId { value: 7 },
             session: GattSessionId { value: 3 },
@@ -1006,7 +1054,7 @@ fn link_has_undispatched_work_detects_deferred_pending_discovery_when_io_empty()
             .links
             .get_mut(&connection_id.value)
             .unwrap()
-            .refreshing_gatt = false;
+            .refreshing_gatt = None;
         assert!(state.links[&connection_id.value].has_undispatched_work());
         assert_eq!(
             take_pending_discovery_to_dispatch(state, connection_id.value),
@@ -1015,4 +1063,271 @@ fn link_has_undispatched_work_detects_deferred_pending_discovery_when_io_empty()
         assert!(!state.links[&connection_id.value].has_undispatched_work());
         let _ = state.take_disposal();
     });
+}
+
+#[test]
+fn retire_create_bond_for_link_only_retires_matching_connection_create_bond() {
+    use crate::bond::{BondRequestKind, PendingBond};
+    use crate::io::NativeAction;
+    use bleng_core::{BleErrorCategory, CommandId};
+
+    let mut state = State::default();
+    let address = "AA:BB:CC:DD:EE:22";
+    state.pending_bonds.insert(
+        address.to_owned(),
+        PendingBond {
+            command: CommandId { value: 41 },
+            connection: 100,
+            kind: BondRequestKind::Create,
+            pin_token: 7,
+            watchdog: bleng_backend_kit::timer::WatchdogSlot::default(),
+        },
+    );
+    let err = bleng_backend_kit::event_error(BleErrorCategory::Connection, "link lost");
+    let mut events = Vec::new();
+    let mut actions = Vec::new();
+
+    // A different connection id on the same address must NOT retire connection 100's CreateBond.
+    state.retire_create_bond_for_link(address, 200, err.clone(), &mut events, &mut actions);
+    assert!(state.pending_bonds.contains_key(address));
+    assert!(events.is_empty());
+    assert!(actions.is_empty());
+
+    // The matching connection id retires CreateBond, clears its PIN, and unwatches bonds.
+    state.retire_create_bond_for_link(address, 100, err.clone(), &mut events, &mut actions);
+    assert!(!state.pending_bonds.contains_key(address));
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            NativeAction::ClearPendingPin { token: 7, .. },
+            NativeAction::UnwatchBonds
+        ]
+    ));
+
+    // RemoveBond on the matching connection id must stay pending (Android disconnects ACL first).
+    state.pending_bonds.insert(
+        address.to_owned(),
+        PendingBond {
+            command: CommandId { value: 42 },
+            connection: 100,
+            kind: BondRequestKind::Remove,
+            pin_token: 8,
+            watchdog: bleng_backend_kit::timer::WatchdogSlot::default(),
+        },
+    );
+    events.clear();
+    actions.clear();
+    state.retire_create_bond_for_link(address, 100, err, &mut events, &mut actions);
+    assert!(state.pending_bonds.contains_key(address));
+    assert!(events.is_empty());
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn recursive_command_gate_does_not_deadlock_against_concurrent_dispose_and_defers_lease() {
+    use super::*;
+    use bleng_core::BackendGate;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Barrier, mpsc};
+
+    // 1. Recursive command_gate() re-entry while another thread blocks in command_gate.write()
+    //    must NOT deadlock, and instance scoping must keep two backends independent.
+    let (backend_a, _sink_a, _gate_a) = test_backend();
+    let (backend_b, _sink_b, _gate_b) = test_backend();
+
+    let entered_read = Arc::new(Barrier::new(2));
+    let writer_started = Arc::new(AtomicBool::new(false));
+
+    let outer = backend_a.lifetime.command_guard(&backend_a.shared);
+    assert!(backend_a.lifetime.in_command_gate());
+    assert!(
+        !backend_b.lifetime.in_command_gate(),
+        "command_gate TLS tracking must be scoped per AndroidBackend instance"
+    );
+
+    let b_writer = Arc::clone(&backend_a);
+    let b_barrier = Arc::clone(&entered_read);
+    let b_flag = Arc::clone(&writer_started);
+    let (done_tx, done_rx) = mpsc::channel();
+    let writer_thread = std::thread::spawn(move || {
+        b_barrier.wait();
+        b_flag.store(true, Ordering::Release);
+        let _w = b_writer.lifetime.command_gate.write().unwrap();
+        let _ = done_tx.send(());
+    });
+
+    entered_read.wait();
+    // Give the writer thread time to park in `command_gate.write()`.
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(writer_started.load(Ordering::Acquire));
+
+    // Re-entering `command_guard()` on the same thread/instance must succeed immediately without
+    // deadlocking against the parked writer.
+    let inner = backend_a.lifetime.command_guard(&backend_a.shared);
+    assert!(backend_a.lifetime.in_command_gate());
+    drop(inner);
+    assert!(backend_a.lifetime.in_command_gate());
+    drop(outer);
+    assert!(!backend_a.lifetime.in_command_gate());
+
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("writer thread must acquire command_gate.write() once outer guard drops");
+    writer_thread.join().unwrap();
+
+    // 2. Re-entrant dispose_inner() called from inside `on_event` (while `command_gate` is held)
+    //    must NOT release `ProcessLease` until the outer `CommandGateGuard` exits.
+    static TEST_LEASE: AtomicBool = AtomicBool::new(false);
+    let lease = ProcessLease::acquire(&TEST_LEASE, "busy").expect("acquire test lease");
+    let backend = Arc::new(AndroidBackend {
+        shared: Arc::new(Shared::new(State::default())),
+        timers: TimerService::start(|_, _| {}).unwrap(),
+        lifetime: SeamLifetime::new(Some(lease)),
+    });
+
+    let lease_held_during_reentrant_callback = Arc::new(AtomicBool::new(false));
+    struct ReentrantDisposeSink {
+        backend: Arc<AndroidBackend>,
+        observed_held: Arc<AtomicBool>,
+    }
+    impl bleng_core::BleEventSink for ReentrantDisposeSink {
+        fn on_event(&self, _event: BleEvent) -> Result<(), bleng_core::EventSinkError> {
+            self.backend.dispose().expect("reentrant dispose");
+            // While still inside the outer command_gate, ProcessLease must STILL be held!
+            self.observed_held
+                .store(TEST_LEASE.load(Ordering::Acquire), Ordering::Release);
+            Ok(())
+        }
+    }
+    let sink = Arc::new(ReentrantDisposeSink {
+        backend: Arc::clone(&backend),
+        observed_held: Arc::clone(&lease_held_during_reentrant_callback),
+    });
+    let gate = BackendGate::new(backend.clone(), sink).unwrap();
+    backend.shared.act(|state, _| {
+        state.initialized = true;
+        let peer = state.peripheral_id("AA:BB:CC:DD:EE:99").unwrap();
+        let mut link = Link::new(ClientId(7), peer, 1.into(), "AA:BB:CC:DD:EE:99".to_owned());
+        link.phase = LinkPhase::Connected;
+        link.connect_command = None;
+        state.insert_link(9, link);
+    });
+    // Querying cached MTU emits MtuRead + CommandCompleted synchronously inside `command_gate`.
+    gate.dispatch(MtuCommand {
+        command_id: 2.into(),
+        connection_id: 9.into(),
+        request: None,
+    })
+    .unwrap();
+    assert!(
+        lease_held_during_reentrant_callback.load(Ordering::Acquire),
+        "ProcessLease must remain held while outer command_gate is active"
+    );
+    assert!(
+        !TEST_LEASE.load(Ordering::Acquire),
+        "ProcessLease must be released once outer command_gate exits"
+    );
+
+    // 3. Re-entrant scan_gate() on the same thread must not self-deadlock, and two instances
+    //    must stay independent.
+    let outer_scan = backend_a.lifetime.scan_guard(&backend_a.shared);
+    assert!(backend_a.lifetime.in_scan_gate());
+    assert!(!backend_b.lifetime.in_scan_gate());
+    let inner_scan = backend_a.lifetime.scan_guard(&backend_a.shared);
+    assert!(backend_a.lifetime.in_scan_gate());
+    drop(inner_scan);
+    assert!(backend_a.lifetime.in_scan_gate());
+    drop(outer_scan);
+    assert!(!backend_a.lifetime.in_scan_gate());
+
+    // 4. Repeat non-reentrant dispose() after a re-entrant dispose() must block until the outer
+    //    command guard exits and ProcessLease is actually released.
+    static REPEAT_LEASE: AtomicBool = AtomicBool::new(false);
+    let repeat_lease = ProcessLease::acquire(&REPEAT_LEASE, "busy").expect("acquire repeat lease");
+    let repeat_backend = Arc::new(AndroidBackend {
+        shared: Arc::new(Shared::new(State::default())),
+        timers: TimerService::start(|_, _| {}).unwrap(),
+        lifetime: SeamLifetime::new(Some(repeat_lease)),
+    });
+    let cmd_guard = repeat_backend
+        .lifetime
+        .command_guard(&repeat_backend.shared);
+    repeat_backend.dispose().expect("re-entrant dispose");
+    assert!(
+        REPEAT_LEASE.load(Ordering::Acquire),
+        "re-entrant dispose must defer ProcessLease release while command_gate is held"
+    );
+    let ext_backend = Arc::clone(&repeat_backend);
+    let (ext_tx, ext_rx) = mpsc::channel();
+    let ext_thread = std::thread::spawn(move || {
+        ext_backend.dispose().expect("external repeat dispose");
+        // Immediately acquiring the same lease flag after non-reentrant dispose() MUST succeed.
+        let reacquired = ProcessLease::acquire(&REPEAT_LEASE, "still held")
+            .expect("ProcessLease must be released before non-reentrant dispose returns");
+        drop(reacquired);
+        ext_tx.send(()).unwrap();
+    });
+    assert!(
+        ext_rx.recv_timeout(Duration::from_millis(60)).is_err(),
+        "non-reentrant repeat dispose() must wait while command_gate is still active"
+    );
+    drop(cmd_guard);
+    ext_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("non-reentrant repeat dispose() must complete once command_gate drops");
+    ext_thread.join().unwrap();
+
+    // 5. Re-entrant dispose() from `bleng-watchdogs` must NOT release ProcessLease before a
+    //    non-reentrant dispose() joins the watchdog thread.
+    static WATCHDOG_LEASE: AtomicBool = AtomicBool::new(false);
+    let wd_lease = ProcessLease::acquire(&WATCHDOG_LEASE, "busy").expect("acquire wd lease");
+    let wd_disposed_tx_slot = Arc::new(Mutex::new(None::<mpsc::Sender<()>>));
+    let wd_release_rx_slot = Arc::new(Mutex::new(None::<mpsc::Receiver<()>>));
+    let wd_backend_slot: Arc<Mutex<Option<Arc<AndroidBackend>>>> = Arc::new(Mutex::new(None));
+    let wd_held_in_cb = Arc::new(AtomicBool::new(false));
+    let cb_disposed = Arc::clone(&wd_disposed_tx_slot);
+    let cb_release = Arc::clone(&wd_release_rx_slot);
+    let cb_backend = Arc::clone(&wd_backend_slot);
+    let cb_held = Arc::clone(&wd_held_in_cb);
+    let wd_timers = TimerService::start(move |_, _| {
+        let backend = cb_backend.lock().unwrap().clone().expect("backend set");
+        backend.dispose().expect("reentrant watchdog dispose");
+        cb_held.store(WATCHDOG_LEASE.load(Ordering::Acquire), Ordering::Release);
+        if let Some(tx) = cb_disposed.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = cb_release.lock().unwrap().take() {
+            let _ = rx.recv_timeout(Duration::from_secs(5));
+        }
+    })
+    .unwrap();
+    let wd_handle = wd_timers.handle();
+    let wd_backend = Arc::new(AndroidBackend {
+        shared: Arc::new(Shared::new(State::default())),
+        timers: wd_timers,
+        lifetime: SeamLifetime::new(Some(wd_lease)),
+    });
+    *wd_backend_slot.lock().unwrap() = Some(Arc::clone(&wd_backend));
+    let (wd_disp_tx, wd_disp_rx) = mpsc::channel();
+    let (wd_rel_tx, wd_rel_rx) = mpsc::channel();
+    *wd_disposed_tx_slot.lock().unwrap() = Some(wd_disp_tx);
+    *wd_release_rx_slot.lock().unwrap() = Some(wd_rel_rx);
+    wd_handle.arm(Instant::now() + Duration::from_millis(1), 1, 1);
+    wd_disp_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        wd_held_in_cb.load(Ordering::Acquire),
+        "re-entrant watchdog dispose() must NOT release ProcessLease while watchdog thread runs"
+    );
+    assert!(WATCHDOG_LEASE.load(Ordering::Acquire));
+    wd_rel_tx.send(()).unwrap();
+    wd_backend.dispose().expect("external watchdog dispose");
+    assert!(
+        !WATCHDOG_LEASE.load(Ordering::Acquire),
+        "external dispose() must release ProcessLease after joining watchdog thread"
+    );
+    *wd_backend_slot.lock().unwrap() = None;
+
+    let _ = backend_a.shared.lock().take_disposal();
+    let _ = backend_b.shared.lock().take_disposal();
 }

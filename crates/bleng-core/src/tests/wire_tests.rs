@@ -113,6 +113,15 @@ fn unusable_scan_filters_are_rejected() {
         mismatched_mask.scan_options(),
         Err(ScanFilterError::InvalidFilter(_))
     ));
+
+    let over_limit_filters = ScanFilters {
+        service_uuids: vec!["not-a-uuid".to_owned(); crate::MAX_SERVICE_UUIDS + 1],
+        ..ScanFilters::default()
+    };
+    assert!(matches!(
+        over_limit_filters.scan_options(),
+        Err(ScanFilterError::InvalidFilter(msg)) if msg.contains(&crate::MAX_SERVICE_UUIDS.to_string())
+    ));
 }
 
 #[test]
@@ -124,6 +133,14 @@ fn uuid_lists_and_decimal_ids_have_one_rule() {
     assert_eq!(
         canonical_uuids(&["nope".to_owned()]).expect_err("not a UUID"),
         "`nope` is not a valid Bluetooth UUID"
+    );
+    let too_many: Vec<String> = (0..=crate::MAX_SERVICE_UUIDS)
+        .map(|_| "180d".to_owned())
+        .collect();
+    assert!(
+        canonical_uuids(&too_many)
+            .expect_err("over-limit UUID list must fail")
+            .contains(&crate::MAX_SERVICE_UUIDS.to_string())
     );
 
     assert_eq!(parse_id("connection", "42"), Ok(42));

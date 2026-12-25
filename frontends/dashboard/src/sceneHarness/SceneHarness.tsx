@@ -70,7 +70,10 @@ function SnapshotCard(props: { snapshot: AdapterView; prefix?: string }) {
 
 export function SceneHarness(props: { client?: TauriBlengClient }) {
   const [controller] = useState(() => new SceneHarnessController(props.client));
-  useEffect(() => () => controller.dispose(), [controller]);
+  useEffect(() => {
+    controller.mount();
+    return () => controller.dispose();
+  }, [controller]);
   const snap = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,

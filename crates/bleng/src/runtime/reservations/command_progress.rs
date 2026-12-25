@@ -132,6 +132,29 @@ impl CommandProgress {
         })
     }
 
+    pub(super) fn has_buffered_link_end(
+        &self,
+        connection_id: bleng_core::ConnectionId,
+        connect_cmd: CommandId,
+        last_failed_disconnect: Option<CommandId>,
+    ) -> bool {
+        self.dispatch_pending_events.iter().any(|event| {
+            super::is_connection_lost(event, connection_id)
+                || super::is_connect_loss(event, connection_id, connect_cmd)
+                || super::is_failed_disconnect_loss(event, connection_id, last_failed_disconnect)
+                || matches!(
+                    event,
+                    BleEvent::ConnectionStateChanged {
+                        command_id: Some(id),
+                        connection_id: event_connection,
+                        result: bleng_core::ConnectionStateResult::Ok {
+                            state: bleng_core::ConnectionState::Disconnected,
+                        } | bleng_core::ConnectionStateResult::Err { .. },
+                    } if *event_connection == connection_id && self.owns_command(*id)
+                )
+        })
+    }
+
     pub(super) fn buffer_dispatch_pending_event(
         &mut self,
         event: BleEvent,
@@ -155,6 +178,19 @@ impl CommandProgress {
     /// Transfers evidence without acknowledging dispatch or choosing a replay policy.
     fn take_dispatch_pending_events(&mut self) -> Vec<BleEvent> {
         self.dispatch_pending_events.take()
+    }
+
+    pub(super) fn has_discarded_notification(
+        &self,
+        connection_id: bleng_core::ConnectionId,
+        session_id: bleng_core::GattSessionId,
+        subscription_id: bleng_core::SubscriptionId,
+    ) -> bool {
+        self.dispatch_pending_events.has_discarded_subscription((
+            connection_id,
+            session_id,
+            subscription_id,
+        ))
     }
 
     /// Acknowledges acceptance and transfers early callbacks for ordered replay.

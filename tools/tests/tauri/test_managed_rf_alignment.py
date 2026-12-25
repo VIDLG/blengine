@@ -72,7 +72,7 @@ class ManagedRfAlignmentTests(unittest.TestCase):
     def test_apk_native_image_guards_enforce_exact_surface_libraries(self) -> None:
         deadline = time.monotonic() + 30.0
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             rn_apk = root / "rn.apk"
             _make_apk(
                 rn_apk,

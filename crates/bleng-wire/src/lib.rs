@@ -33,6 +33,8 @@
 //!    [`WireManufacturerData`], [`WireServiceData`]).
 //! 4. [`to_json`] / [`parse_request`] — the text form the WebSocket carrier uses.
 //!
+
+#![deny(unsafe_code)]
 //! # Parsing is lenient about unknown fields, strict about everything else
 //!
 //! `serde` ignores a key it does not know, so a client that misspells an optional field gets the
@@ -82,7 +84,7 @@ pub const MAX_RESPONSE_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// each verb has a different result frame (`read` vs `descriptor_read`) and a different argument
 /// set (`write` needs value + write type), so folding them together would trade an exhaustive
 /// `switch` in every front end for a bag of optional fields.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(TS))]
 #[serde(
     tag = "type",
@@ -232,6 +234,193 @@ pub enum ClientRequest {
         subscription: String,
     },
     Quit,
+}
+
+impl std::fmt::Debug for ClientRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Hello {
+                protocol_version,
+                client_id,
+            } => f
+                .debug_struct("Hello")
+                .field("protocol_version", protocol_version)
+                .field("client_id", client_id)
+                .finish(),
+            Self::Status => f.write_str("Status"),
+            Self::Cancel {
+                request_id,
+                operation,
+            } => f
+                .debug_struct("Cancel")
+                .field("request_id", request_id)
+                .field("operation", operation)
+                .finish(),
+            Self::ScanStart { millis, filters } => f
+                .debug_struct("ScanStart")
+                .field("millis", millis)
+                .field("filters", filters)
+                .finish(),
+            Self::ScanWatch => f.write_str("ScanWatch"),
+            Self::ScanStop => f.write_str("ScanStop"),
+            Self::Connect {
+                request_id,
+                peripheral,
+                auto_connect,
+                timeout_ms,
+            } => f
+                .debug_struct("Connect")
+                .field("request_id", request_id)
+                .field("peripheral", peripheral)
+                .field("auto_connect", auto_connect)
+                .field("timeout_ms", timeout_ms)
+                .finish(),
+            Self::Disconnect { connection } => f
+                .debug_struct("Disconnect")
+                .field("connection", connection)
+                .finish(),
+            Self::DiscoverGatt { connection } => f
+                .debug_struct("DiscoverGatt")
+                .field("connection", connection)
+                .finish(),
+            Self::ReadCharacteristic {
+                connection,
+                session,
+                characteristic,
+            } => f
+                .debug_struct("ReadCharacteristic")
+                .field("connection", connection)
+                .field("session", session)
+                .field("characteristic", characteristic)
+                .finish(),
+            Self::WriteCharacteristic {
+                connection,
+                session,
+                characteristic,
+                value,
+                write_type,
+            } => f
+                .debug_struct("WriteCharacteristic")
+                .field("connection", connection)
+                .field("session", session)
+                .field("characteristic", characteristic)
+                .field("value", value)
+                .field("write_type", write_type)
+                .finish(),
+            Self::ReadDescriptor {
+                connection,
+                session,
+                characteristic,
+                descriptor,
+            } => f
+                .debug_struct("ReadDescriptor")
+                .field("connection", connection)
+                .field("session", session)
+                .field("characteristic", characteristic)
+                .field("descriptor", descriptor)
+                .finish(),
+            Self::WriteDescriptor {
+                connection,
+                session,
+                characteristic,
+                descriptor,
+                value,
+            } => f
+                .debug_struct("WriteDescriptor")
+                .field("connection", connection)
+                .field("session", session)
+                .field("characteristic", characteristic)
+                .field("descriptor", descriptor)
+                .field("value", value)
+                .finish(),
+            Self::ReadRssi { connection } => f
+                .debug_struct("ReadRssi")
+                .field("connection", connection)
+                .finish(),
+            Self::QueryMtu { connection } => f
+                .debug_struct("QueryMtu")
+                .field("connection", connection)
+                .finish(),
+            Self::RequestMtu { connection, mtu } => f
+                .debug_struct("RequestMtu")
+                .field("connection", connection)
+                .field("mtu", mtu)
+                .finish(),
+            Self::QueryPhy { connection } => f
+                .debug_struct("QueryPhy")
+                .field("connection", connection)
+                .finish(),
+            Self::RequestPhy {
+                connection,
+                preference,
+            } => f
+                .debug_struct("RequestPhy")
+                .field("connection", connection)
+                .field("preference", preference)
+                .finish(),
+            Self::SetConnectionPriority {
+                connection,
+                priority,
+            } => f
+                .debug_struct("SetConnectionPriority")
+                .field("connection", connection)
+                .field("priority", priority)
+                .finish(),
+            Self::RefreshGattCache { connection } => f
+                .debug_struct("RefreshGattCache")
+                .field("connection", connection)
+                .finish(),
+            Self::CreateBond {
+                connection,
+                pin,
+                timeout_ms,
+            } => f
+                .debug_struct("CreateBond")
+                .field("connection", connection)
+                .field("pin", &pin.as_ref().map(|_| "<redacted>"))
+                .field("timeout_ms", timeout_ms)
+                .finish(),
+            Self::RemoveBond { connection } => f
+                .debug_struct("RemoveBond")
+                .field("connection", connection)
+                .finish(),
+            Self::QueryDevices { kind, services } => f
+                .debug_struct("QueryDevices")
+                .field("kind", kind)
+                .field("services", services)
+                .finish(),
+            Self::AdoptPeripheral { key } => {
+                f.debug_struct("AdoptPeripheral").field("key", key).finish()
+            }
+            Self::AdoptPlatform { platform_id } => f
+                .debug_struct("AdoptPlatform")
+                .field("platform_id", platform_id)
+                .finish(),
+            Self::Subscribe {
+                connection,
+                session,
+                characteristic,
+                mode,
+            } => f
+                .debug_struct("Subscribe")
+                .field("connection", connection)
+                .field("session", session)
+                .field("characteristic", characteristic)
+                .field("mode", mode)
+                .finish(),
+            Self::Unsubscribe {
+                connection,
+                session,
+                subscription,
+            } => f
+                .debug_struct("Unsubscribe")
+                .field("connection", connection)
+                .field("session", session)
+                .field("subscription", subscription)
+                .finish(),
+            Self::Quit => f.write_str("Quit"),
+        }
+    }
 }
 
 impl ClientRequest {

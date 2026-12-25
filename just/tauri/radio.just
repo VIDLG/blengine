@@ -18,8 +18,8 @@ scenes-radio: apple-window-build
 # Run one real-radio scene in the Tauri workbench window (pair with a live Rust DK when needed).
 scene-radio name="radio-connect": apple-window-build
     BLENG_DESKTOP_BACKEND=apple {{ quote(apple_workbench_dir + "/debug/bleng-desktop-window") }} \
-        --scene {{ scene_root }}/{{ name }}.json \
-        --scene-out .work/desktop-scenes/{{ name }}.json
+        --scene {{ quote(scene_root + "/" + name + ".json") }} \
+        --scene-out {{ quote(".work/desktop-scenes/" + name + ".json") }}
 
 # Run thin Tauri WebView RF smoke against a pinned Rust `nrfix gatt` DK-A (full 21-scene RF: `just rf::rust-apple`).
 [macos]

@@ -60,7 +60,12 @@ class _ConditionCheck {
 bool _matchesStatus(String raw, Map<String, Object?> expected) {
   final parsed = parseStatusMap(raw);
   for (final entry in expected.entries) {
-    if (parsed[entry.key] != entry.value?.toString()) {
+    final actual = parsed[entry.key];
+    final value = entry.value;
+    if (actual == null ||
+        value == null ||
+        (value is num && !value.isFinite) ||
+        actual != value.toString()) {
       return false;
     }
   }
@@ -72,6 +77,21 @@ _ConditionCheck _checkCondition(
   Map<String, Object?> spec,
 ) {
   final id = (spec['id'] as String?) ?? '';
+  if (spec.containsKey('exists') && spec['exists'] is! bool) {
+    throw StateError('condition exists must be a boolean');
+  }
+  if (spec.containsKey('enabled') && spec['enabled'] is! bool) {
+    throw StateError('condition enabled must be a boolean');
+  }
+  if (spec.containsKey('label') && spec['label'] is! String) {
+    throw StateError('condition label must be a string');
+  }
+  if (spec.containsKey('labelContains') && spec['labelContains'] is! String) {
+    throw StateError('condition labelContains must be a string');
+  }
+  if (spec.containsKey('status') && spec['status'] is! Map<String, Object?>) {
+    throw StateError('condition status must be an object');
+  }
   final node = registry.getNode(id);
   if (spec['exists'] == false) {
     return _ConditionCheck(node == null, node == null ? 'absent' : 'present');
@@ -81,7 +101,7 @@ _ConditionCheck _checkCondition(
   }
   final text = node.text?.call() ?? '';
   final disabled = node.disabled?.call() ?? false;
-  if (spec.containsKey('enabled') && spec['enabled'] is bool) {
+  if (spec.containsKey('enabled')) {
     final isEnabled = !disabled;
     if (isEnabled != spec['enabled']) {
       return _ConditionCheck(false, isEnabled ? 'enabled' : 'disabled');
@@ -115,19 +135,80 @@ int _readAdvanceCounter(SceneHarnessRegistry registry, String key) {
   return int.tryParse(parsed[key] ?? '') ?? 0;
 }
 
+const int _maxStepTimeoutMs = 86400000;
+const int _maxStepTimeoutSecs = _maxStepTimeoutMs ~/ 1000;
+const int _maxTapAttempts = 10000;
+
+int _normalizeTimeoutMs(num raw) {
+  if (!raw.isFinite || raw >= _maxStepTimeoutMs) {
+    return _maxStepTimeoutMs;
+  }
+  final ms = raw.ceil();
+  return ms < 1 ? 1 : ms;
+}
+
+int _normalizeDurationSecsToMs(num secs) {
+  if (!secs.isFinite || secs >= _maxStepTimeoutSecs) {
+    return _maxStepTimeoutMs;
+  }
+  return _normalizeTimeoutMs(secs * 1000.0);
+}
+
+double _normalizeDurationSecs(Object? raw, double fallbackSecs) {
+  if (raw is! num || !raw.isFinite || raw <= 0) {
+    return fallbackSecs;
+  }
+  return raw >= _maxStepTimeoutSecs
+      ? _maxStepTimeoutSecs.toDouble()
+      : raw.toDouble();
+}
+
+int _normalizeMaxTaps(Object? raw, int fallback) {
+  if (raw is! num || !raw.isFinite || raw <= 0) {
+    return fallback;
+  }
+  if (raw >= _maxTapAttempts) {
+    return _maxTapAttempts;
+  }
+  final taps = raw.ceil();
+  return taps < 1 ? 1 : taps;
+}
+
 int _stepTimeoutMs(Map<String, Object?> step, int defaultMs) {
   final ms = step['timeout_ms'];
   if (ms is num && ms.isFinite && ms > 0) {
-    return ms.round();
+    return _normalizeTimeoutMs(ms);
   }
   final secs = step['timeout'];
   if (secs is num && secs.isFinite && secs > 0) {
-    return (secs * 1000).round();
+    return _normalizeDurationSecsToMs(secs);
   }
   return defaultMs;
 }
 
 String _padSeq(int seq) => seq.toString().padLeft(3, '0');
+
+Object? _sanitizeJsonValue(Object? value) {
+  if (value is double && !value.isFinite) {
+    return null;
+  }
+  if (value is List) {
+    return value.map(_sanitizeJsonValue).toList(growable: false);
+  }
+  if (value is Map) {
+    return <String, Object?>{
+      for (final entry in value.entries)
+        entry.key.toString(): _sanitizeJsonValue(entry.value),
+    };
+  }
+  return value;
+}
+
+Map<String, Object?> _sanitizeJsonMap(Map<String, Object?> map) =>
+    <String, Object?>{
+      for (final entry in map.entries)
+        entry.key: _sanitizeJsonValue(entry.value),
+    };
 
 Future<void> _performHandoff(
   SceneBridge bridge, {
@@ -142,16 +223,16 @@ Future<void> _performHandoff(
   final reqName = sequenced
       ? '$_handoffDir/${_padSeq(seq)}-$action.req'
       : '$_handoffDir/$action';
-  await bridge.writeText(reqName, '${jsonEncode(payload)}\n');
+  await bridge.writeText(reqName, '${jsonEncode(_sanitizeJsonMap(payload))}\n');
   // A reader may first see a gate after the receipt. The next plan clears stale files.
   if (!acked) return;
 
   final ackName = sequenced
       ? '$_handoffDir/${_padSeq(seq)}-$action.ack'
       : '$_handoffDir/$action-applied';
-  final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+  final clock = Stopwatch()..start();
   try {
-    while (DateTime.now().millisecondsSinceEpoch < deadline) {
+    while (clock.elapsedMilliseconds < timeoutMs) {
       if (await bridge.exists(ackName)) return;
       await Future<void>.delayed(_pollInterval);
     }
@@ -174,15 +255,28 @@ Future<Map<String, Object?>> executeHarnessPlan(
   Future<BlengCentral> Function() createCentral = createBlengCentral,
 }) async {
   final startedAt = DateTime.now().millisecondsSinceEpoch;
+  final runClock = Stopwatch()..start();
   final records = <Map<String, Object?>>[];
   final observations = <String, String>{};
   String? failure;
-  final rawSteps = (plan['steps'] as List<Object?>?) ?? const <Object?>[];
-  final steps = rawSteps.cast<Map<String, Object?>>();
+  final rawStepsValue = plan['steps'];
+  if (rawStepsValue != null && rawStepsValue is! List) {
+    throw const FormatException('plan steps must be a JSON array');
+  }
+  final rawSteps = (rawStepsValue as List<Object?>?) ?? const <Object?>[];
+  final steps = <Map<String, Object?>>[];
+  for (var i = 0; i < rawSteps.length; i += 1) {
+    final entry = rawSteps[i];
+    if (entry is! Map<String, Object?>) {
+      throw FormatException('plan step $i must be a JSON object');
+    }
+    steps.add(entry);
+  }
   final rawDefaultTimeout = plan['step_timeout_ms'];
-  final defaultTimeout = rawDefaultTimeout is num && rawDefaultTimeout > 0
-      ? rawDefaultTimeout.round()
-      : _defaultStepTimeoutMs;
+  final defaultTimeout =
+      rawDefaultTimeout is num && rawDefaultTimeout.isFinite && rawDefaultTimeout > 0
+          ? _normalizeTimeoutMs(rawDefaultTimeout)
+          : _defaultStepTimeoutMs;
   final sequenced = plan['sequenced_handoffs'] == true;
   final runId = plan['run_id'] as String?;
   final scene = (plan['scene'] as String?) ?? 'unknown';
@@ -192,20 +286,27 @@ Future<Map<String, Object?>> executeHarnessPlan(
 
   await bridge.deletePath(_handoffDir);
   if (resetBeforeRun) {
-    await registry.resetSurface();
+    final resetOk = await registry.resetSurface();
+    if (!resetOk) {
+      failure = 'previous native owner is still open; cannot start next scene';
+    }
   }
 
   final dual = DualProbe.supports(scene) ? DualProbe(createCentral) : null;
-  if (dual != null) {
+  if (failure == null && dual != null) {
     failure = dual.prepare(plan, steps);
   }
   var index = 0;
   while (failure == null && index < steps.length) {
     final step = steps[index];
-    final op = (step['op'] as String?) ?? '';
-    final stepStart = DateTime.now().millisecondsSinceEpoch;
-    final timeoutMs = _stepTimeoutMs(step, defaultTimeout);
+    final rawOp = step['op'];
+    final op = rawOp is String ? rawOp : '';
+    final stepStart = runClock.elapsedMilliseconds;
     try {
+      if (rawOp is! String) {
+        throw StateError('scene step op must be a string');
+      }
+      final timeoutMs = _stepTimeoutMs(step, defaultTimeout);
       switch (op) {
         case 'dualProbe':
           if (dual == null) throw StateError('unexpected dualProbe in $scene');
@@ -215,7 +316,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': observed,
           });
           index += 1;
@@ -231,7 +332,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{
               'answered': false,
               'reason': 'inproc-dart',
@@ -258,7 +359,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{'active': true},
           });
           index += 1;
@@ -287,14 +388,13 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{'handoff': action},
           });
           index += 1;
 
         case 'background':
-          final rawFor = step['for'];
-          final seconds = rawFor is num && rawFor > 0 ? rawFor.toDouble() : 3.0;
+          final seconds = _normalizeDurationSecs(step['for'], 3.0);
           const managedAfterDwell = <String>{'publish'};
           final afterDwell = <String>[];
           final coalescedIndices = <int>[];
@@ -333,7 +433,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
           };
           final bgTimeout = _maxInt(
             _maxInt(timeoutMs, maxCoalescedTimeoutMs),
-            ((seconds + 45) * 1000).round(),
+            _normalizeDurationSecsToMs(seconds + 45.0),
           );
           await _performHandoff(
             bridge,
@@ -344,7 +444,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             sequenced: sequenced,
           );
           inBackground = !afterDwell.contains('activate');
-          final elapsed = DateTime.now().millisecondsSinceEpoch - stepStart;
+          final elapsed = runClock.elapsedMilliseconds - stepStart;
           records.add(<String, Object?>{
             'index': index,
             'op': op,
@@ -374,10 +474,10 @@ Future<Map<String, Object?>> executeHarnessPlan(
 
         case 'tap':
           final id = (step['id'] as String?) ?? '';
-          final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final deadline = runClock.elapsedMilliseconds + timeoutMs;
           var tapped = false;
           var lastReason = 'node $id absent';
-          while (DateTime.now().millisecondsSinceEpoch < deadline) {
+          while (runClock.elapsedMilliseconds < deadline) {
             final node = registry.getNode(id);
             if (node?.press != null) {
               final isDisabled = node!.disabled?.call() ?? false;
@@ -400,7 +500,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{'tapped': id},
           });
           await Future<void>.delayed(const Duration(milliseconds: 1));
@@ -409,9 +509,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
         case 'setText':
           final id = (step['id'] as String?) ?? '';
           final value = (step['text'] as String?) ?? '';
-          final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final deadline = runClock.elapsedMilliseconds + timeoutMs;
           var applied = false;
-          while (DateTime.now().millisecondsSinceEpoch < deadline) {
+          while (runClock.elapsedMilliseconds < deadline) {
             final node = registry.getNode(id);
             if (node?.setText != null) {
               node!.setText!(value);
@@ -430,7 +530,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{'typed': id, 'value': value},
           });
           await Future<void>.delayed(const Duration(milliseconds: 1));
@@ -439,9 +539,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
         case 'read':
           final id = (step['id'] as String?) ?? '';
           final alias = (step['as'] as String?) ?? id;
-          final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final deadline = runClock.elapsedMilliseconds + timeoutMs;
           String? text;
-          while (DateTime.now().millisecondsSinceEpoch < deadline) {
+          while (runClock.elapsedMilliseconds < deadline) {
             final node = registry.getNode(id);
             if (node?.text != null) {
               text = node!.text!();
@@ -460,7 +560,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{
               'text': text,
               if (id.isNotEmpty) id: text,
@@ -469,10 +569,10 @@ Future<Map<String, Object?>> executeHarnessPlan(
           index += 1;
 
         case 'wait':
-          final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final deadline = runClock.elapsedMilliseconds + timeoutMs;
           var matched = false;
           var lastObserved = '';
-          while (DateTime.now().millisecondsSinceEpoch < deadline) {
+          while (runClock.elapsedMilliseconds < deadline) {
             final check = _checkCondition(registry, step);
             lastObserved = check.observed;
             if (check.matched) {
@@ -492,7 +592,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{
               'text': lastObserved,
               if (id != null && id.isNotEmpty) id: lastObserved,
@@ -506,10 +606,10 @@ Future<Map<String, Object?>> executeHarnessPlan(
           if (candidates.isEmpty) {
             throw StateError('waitAny requires non-empty any list');
           }
-          final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final deadline = runClock.elapsedMilliseconds + timeoutMs;
           var matchedBranch = -1;
           var lastObserved = '';
-          while (DateTime.now().millisecondsSinceEpoch < deadline) {
+          while (runClock.elapsedMilliseconds < deadline) {
             for (var branch = 0; branch < candidates.length; branch += 1) {
               final check = _checkCondition(registry, candidates[branch]);
               lastObserved = check.observed;
@@ -531,7 +631,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{
               'waitAny': matchedBranch.toString(),
               'text': lastObserved,
@@ -545,12 +645,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
           if (until == null) {
             throw StateError('tapUntil requires an until condition');
           }
-          final rawMaxTaps = step['maxTaps'];
-          final maxTaps = rawMaxTaps is num && rawMaxTaps > 0
-              ? rawMaxTaps.round()
-              : 40;
+          final maxTaps = _normalizeMaxTaps(step['maxTaps'], 40);
           final advanceKey = step['advance'] as String?;
-          final deadline = DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final deadline = runClock.elapsedMilliseconds + timeoutMs;
           var matched = false;
           var lastObserved = '';
           var taps = 0;
@@ -558,7 +655,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
               ? _readAdvanceCounter(registry, advanceKey)
               : 0;
 
-          while (DateTime.now().millisecondsSinceEpoch < deadline) {
+          while (runClock.elapsedMilliseconds < deadline) {
             if (advanceKey == null ||
                 _readAdvanceCounter(registry, advanceKey) > initialAdvance) {
               final check = _checkCondition(registry, until);
@@ -571,9 +668,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
             if (taps >= maxTaps) {
               final finalGrace = _minInt(
                 deadline,
-                DateTime.now().millisecondsSinceEpoch + 1500,
+                runClock.elapsedMilliseconds + 1500,
               );
-              while (DateTime.now().millisecondsSinceEpoch < finalGrace) {
+              while (runClock.elapsedMilliseconds < finalGrace) {
                 if (advanceKey == null ||
                     _readAdvanceCounter(registry, advanceKey) >
                         initialAdvance) {
@@ -597,10 +694,10 @@ Future<Map<String, Object?>> executeHarnessPlan(
               taps += 1;
               final settleDeadline = _minInt(
                 deadline,
-                DateTime.now().millisecondsSinceEpoch +
+                runClock.elapsedMilliseconds +
                     (advanceKey != null ? 15000 : 120),
               );
-              while (DateTime.now().millisecondsSinceEpoch < settleDeadline) {
+              while (runClock.elapsedMilliseconds < settleDeadline) {
                 await Future<void>.delayed(_pollInterval);
                 if (advanceKey != null) {
                   if (_readAdvanceCounter(registry, advanceKey) > beforeTap) {
@@ -625,7 +722,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{
               if (untilId != null && untilId.isNotEmpty)
                 untilId: 'exists label=$lastObserved',
@@ -636,13 +733,11 @@ Future<Map<String, Object?>> executeHarnessPlan(
           index += 1;
 
         case 'still':
-          final rawFor = step['for'];
-          final seconds = rawFor is num && rawFor > 0 ? rawFor.toDouble() : 1.0;
-          final waitDeadline =
-              DateTime.now().millisecondsSinceEpoch + timeoutMs;
+          final seconds = _normalizeDurationSecs(step['for'], 1.0);
+          final waitDeadline = runClock.elapsedMilliseconds + timeoutMs;
           var lastObserved = '';
           var entered = false;
-          while (DateTime.now().millisecondsSinceEpoch < waitDeadline) {
+          while (runClock.elapsedMilliseconds < waitDeadline) {
             final check = _checkCondition(registry, step);
             lastObserved = check.observed;
             if (check.matched) {
@@ -656,9 +751,9 @@ Future<Map<String, Object?>> executeHarnessPlan(
               'still ${step['id'] ?? ''} never matched within ${timeoutMs}ms (last=$lastObserved)',
             );
           }
-          final holdStart = DateTime.now().millisecondsSinceEpoch;
-          final holdDeadline = holdStart + (seconds * 1000).round();
-          while (DateTime.now().millisecondsSinceEpoch < holdDeadline) {
+          final holdStart = runClock.elapsedMilliseconds;
+          final holdDeadline = holdStart + _normalizeDurationSecsToMs(seconds);
+          while (runClock.elapsedMilliseconds < holdDeadline) {
             final check = _checkCondition(registry, step);
             lastObserved = check.observed;
             if (!check.matched) {
@@ -676,14 +771,14 @@ Future<Map<String, Object?>> executeHarnessPlan(
             );
           }
           final heldSecs =
-              ((DateTime.now().millisecondsSinceEpoch - holdStart) / 1000.0)
+              ((runClock.elapsedMilliseconds - holdStart) / 1000.0)
                   .toStringAsFixed(2);
           records.add(<String, Object?>{
             'index': index,
             'op': op,
             'step': step,
             'ok': true,
-            'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+            'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
             'observed': <String, Object?>{
               'still': '${heldSecs}s',
               'text': lastObserved,
@@ -702,7 +797,7 @@ Future<Map<String, Object?>> executeHarnessPlan(
         'op': op,
         'step': step,
         'ok': false,
-        'elapsed_ms': DateTime.now().millisecondsSinceEpoch - stepStart,
+        'elapsed_ms': runClock.elapsedMilliseconds - stepStart,
         if (op == 'dualProbe') 'observed': {'phase': step['phase']},
         'failure': message,
       });
@@ -724,14 +819,16 @@ Future<Map<String, Object?>> executeHarnessPlan(
       // Preserve the primary scene failure receipt even if teardown throws.
     }
   }
-  final durationMs = DateTime.now().millisecondsSinceEpoch - startedAt;
+  final durationMs = runClock.elapsedMilliseconds;
   return <String, Object?>{
     'schema_version': 1,
     'driver': flutterDriverName(platformOS),
     'scene': scene,
     if (runId != null && runId.isNotEmpty) 'run_id': runId,
     'verdict': failure == null ? 'passed' : 'failed',
-    'steps': records,
+    'steps': <Map<String, Object?>>[
+      for (final record in records) _sanitizeJsonMap(record),
+    ],
     'observations': observations,
     'failure': failure,
     'started_at_ms': startedAt,
@@ -748,6 +845,7 @@ void Function() startSceneWatcher(
   var stopped = false;
   var running = false;
   final seenRunIds = <String>[];
+  final watcherClock = Stopwatch()..start();
   int? parseFailureSince;
 
   void rememberRunId(String runId) {
@@ -806,7 +904,7 @@ void Function() startSceneWatcher(
           plan = decoded;
           parseFailureSince = null;
         } catch (err) {
-          final now = DateTime.now().millisecondsSinceEpoch;
+          final now = watcherClock.elapsedMilliseconds;
           if (parseFailureSince == null) {
             parseFailureSince = now;
             return;
@@ -819,7 +917,68 @@ void Function() startSceneWatcher(
           await planError('invalid plan JSON: $err');
           return;
         }
-        final runId = plan['run_id'] as String?;
+        final rawRunId = plan['run_id'];
+        final rawScene = plan['scene'];
+        final rawSteps = plan['steps'];
+        final validRunIdPattern = RegExp(r'^[A-Za-z0-9._-]+$');
+        if (rawRunId != null &&
+            (rawRunId is! String ||
+                rawRunId.isEmpty ||
+                rawRunId.startsWith('.') ||
+                rawRunId.endsWith('.') ||
+                rawRunId.contains('..') ||
+                !validRunIdPattern.hasMatch(rawRunId))) {
+          await bridge.deletePath(_planName).catchError((_) {});
+          await planError(
+            'invalid plan: run_id must be a safe non-empty filename token',
+            scene: rawScene is String ? rawScene : null,
+          );
+          return;
+        }
+        final runId = rawRunId as String?;
+        if (runId != null &&
+            runId.isNotEmpty &&
+            (seenRunIds.contains(runId) ||
+                await bridge.exists(receiptFileName(runId)))) {
+          await removeCurrentPlan(runId);
+          return;
+        }
+        if (rawScene != null && rawScene is! String) {
+          if (runId != null && runId.isNotEmpty) {
+            await planError(
+              'invalid plan: scene must be a string',
+              runId: runId,
+            );
+            rememberRunId(runId);
+            await removeCurrentPlan(runId);
+          } else {
+            await bridge.deletePath(_planName).catchError((_) {});
+            await planError('invalid plan: scene must be a string');
+          }
+          return;
+        }
+        final sceneName = rawScene as String?;
+        final stepsMalformed =
+            rawSteps is! List ||
+            rawSteps.any((entry) => entry is! Map<String, Object?>);
+        if (stepsMalformed) {
+          if (runId != null && runId.isNotEmpty) {
+            await planError(
+              'invalid plan: steps must be an array of step objects',
+              scene: sceneName,
+              runId: runId,
+            );
+            rememberRunId(runId);
+            await removeCurrentPlan(runId);
+          } else {
+            await bridge.deletePath(_planName).catchError((_) {});
+            await planError(
+              'invalid plan: steps must be an array of step objects',
+              scene: sceneName,
+            );
+          }
+          return;
+        }
         if (runId != null && runId.isNotEmpty) {
           final bool duplicate;
           try {
@@ -831,7 +990,7 @@ void Function() startSceneWatcher(
           } catch (err) {
             await planError(
               'cannot claim scene: $err',
-              scene: plan['scene'] as String?,
+              scene: sceneName,
               runId: runId,
             );
             await removeCurrentPlan(runId);
@@ -845,16 +1004,24 @@ void Function() startSceneWatcher(
         } else {
           await bridge.deletePath(_planName).catchError((_) {});
         }
-        final receipt = await executeHarnessPlan(
-          plan,
-          bridge,
-          registry,
-          platformOS: platformOS,
-        );
-        await bridge.writeText(
-          receiptFileName(runId),
-          '${const JsonEncoder.withIndent('  ').convert(receipt)}\n',
-        );
+        try {
+          final receipt = await executeHarnessPlan(
+            plan,
+            bridge,
+            registry,
+            platformOS: platformOS,
+          );
+          await bridge.writeText(
+            receiptFileName(runId),
+            '${const JsonEncoder.withIndent('  ').convert(receipt)}\n',
+          );
+        } catch (err) {
+          await planError(
+            'scene execution failed: $err',
+            scene: sceneName,
+            runId: runId,
+          );
+        }
         if (runId != null && runId.isNotEmpty) await removeCurrentPlan(runId);
       } else {
         parseFailureSince = null;

@@ -32,7 +32,9 @@ import {
   formatAdvertisementSummary,
   formatBinaryBytes,
   formatFailureText,
+  isCccdDescriptorTarget,
   isNotSupportedCode,
+  matchesDescriptorUuid,
   parseScanFilter,
 } from '@blengine/scene-contract'
 import type { ScanAction } from '@blengine/scene-contract'
@@ -200,6 +202,7 @@ interface LiveLink {
   observation: object
   discovery?: object
   gatt?: GattProjection
+  gattSession?: object
   reads: OutstandingRead[]
   cancelReadPending: boolean
   notifications?: BlengSubscription
@@ -218,7 +221,7 @@ interface LiveLink {
 
 interface ScanRun {
   central: BlengCentral
-  scan: BlengScan
+  scan?: BlengScan
   stop?: BlengOperation<void>
   // Latest opaque observation capability; never a device ID and never a retained payload.
   peripheral?: BlengPeripheral
@@ -318,6 +321,11 @@ export function scanFailureText(failure: BlengFailureInfo): string {
 
 const isNotSupported = (failure: BlengFailureInfo | undefined): boolean =>
   isNotSupportedCode(failure?.code)
+const MAX_EARLY_TIMEOUTS = 3
+const monotonicNow = (): number =>
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
 
 export function useManualScan({ centralRef, centralReady, controlsEnabled, record, settle }: Inputs) {
   const runRef = useRef<ScanRun | undefined>(undefined)
@@ -379,6 +387,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   }
   const withdrawGatt = (link: LiveLink): Partial<ScanView> => {
     link.gatt = undefined
+    link.gattSession = undefined
     const carriedSubscription = link.notifications !== undefined && !link.notifyTerminal
     detachSafely(link.notifications)
     link.notifications = undefined
@@ -388,6 +397,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     return {
       gatt: undefined,
       gattPhase: link.discovery ? 'discovering' : 'none',
+      gattError: undefined,
       gattRead: 'none',
       descriptorPhase: 'none',
       descriptorValue: undefined,
@@ -444,17 +454,33 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     detachSafely(link.notifications)
     link.notifications = undefined
     link.gatt = undefined
+    link.gattSession = undefined
     link.reads = []
     if (carriedSubscription) link.notifyTerminal = true
     run.connection = undefined
     const detail = failure && scanFailureText(failure)
-    publish(run, {
-      link: 'disconnected', linkEnd: by, gattRead: 'none',
+    if (!current(run)) return
+    setView(previous => ({
+      ...previous,
+      link: 'disconnected',
+      linkEnd: by,
+      gattPhase: 'none',
+      gatt: undefined,
+      gattRead: 'none',
+      mtuPhase: previous.mtuPhase === 'pending' ? 'none' : previous.mtuPhase,
+      mtuRequestPhase: previous.mtuRequestPhase === 'pending' ? 'none' : previous.mtuRequestPhase,
+      phyPhase: previous.phyPhase === 'pending' ? 'none' : previous.phyPhase,
+      phyRequestPhase: previous.phyRequestPhase === 'pending' ? 'none' : previous.phyRequestPhase,
+      priorityPhase: previous.priorityPhase === 'pending' ? 'none' : previous.priorityPhase,
+      refreshPhase: previous.refreshPhase === 'pending' ? 'none' : previous.refreshPhase,
+      bondPhase: previous.bondPhase === 'creating' || previous.bondPhase === 'removing'
+        ? 'none'
+        : previous.bondPhase,
       ...(carriedSubscription
         ? { notifyPhase: 'ended' as const, notifyError: undefined }
         : {}),
       ...(detail === undefined ? {} : { error: detail }),
-    })
+    }))
   }
   const ownerClosing = (): void => {
     const run = runRef.current
@@ -467,6 +493,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         detachSafely(run.connection.notifications)
         run.connection.notifications = undefined
         run.connection.gatt = undefined
+        run.connection.gattSession = undefined
         run.connection.reads = []
       }
       run.connection = undefined
@@ -479,28 +506,56 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   const ownerClosed = (): void => {
     const run = runRef.current
     if (run) {
-      // Withdraw live claims using the latest state snapshot (never a stale closure over `view`).
-      // Preserve an observed disconnect rather than resetting it back to `none`.
       run.phase = 'ownerClosed'
       runRef.current = undefined
-      setView(previous => ({
-        ...previous,
-        phase: 'ownerClosed',
-        retained: false,
-        gatt: undefined,
-        gattPhase: 'none',
-        link: previous.link === 'disconnected' ? 'disconnected' : 'none',
-        notifyPhase: previous.notifyPhase === 'subscribed' || previous.notifyPhase === 'enabling'
-          ? 'none'
-          : previous.notifyPhase,
-      }))
     }
+    // Withdraw all live / in-flight claims using the latest state snapshot (even when no scan
+    // run existed, e.g. owner-scoped inventory probes). Preserve observed disconnect history.
+    setView(previous => ({
+      ...previous,
+      ...(run ? { phase: 'ownerClosed' as const, retained: false } : {}),
+      gatt: undefined,
+      gattPhase: 'none',
+      gattRead: previous.gattRead === 'waiting' ? 'none' : previous.gattRead,
+      link: previous.link === 'disconnected' ? 'disconnected' : 'none',
+      notifyPhase: previous.notifyPhase === 'subscribed' || previous.notifyPhase === 'enabling'
+        ? 'none'
+        : previous.notifyPhase,
+      mtuPhase: previous.mtuPhase === 'pending' ? 'none' : previous.mtuPhase,
+      mtuRequestPhase: previous.mtuRequestPhase === 'pending' ? 'none' : previous.mtuRequestPhase,
+      phyPhase: previous.phyPhase === 'pending' ? 'none' : previous.phyPhase,
+      phyRequestPhase: previous.phyRequestPhase === 'pending' ? 'none' : previous.phyRequestPhase,
+      priorityPhase: previous.priorityPhase === 'pending' ? 'none' : previous.priorityPhase,
+      refreshPhase: previous.refreshPhase === 'pending' ? 'none' : previous.refreshPhase,
+      deviceQueryPhase: previous.deviceQueryPhase === 'pending' ? 'none' : previous.deviceQueryPhase,
+      adoptPhase: previous.adoptPhase === 'pending' ? 'none' : previous.adoptPhase,
+      platformAdoptPhase: previous.platformAdoptPhase === 'pending' ? 'none' : previous.platformAdoptPhase,
+      autoPhase: previous.autoPhase === 'pending' ? 'none' : previous.autoPhase,
+      bondPhase: previous.bondPhase === 'creating' || previous.bondPhase === 'removing'
+        ? 'none'
+        : previous.bondPhase,
+    }))
   }
+  const hasLiveLink = (): boolean =>
+    runRef.current?.connection !== undefined ||
+    view.link === 'connected' ||
+    view.link === 'disconnecting' ||
+    view.link === 'connecting' ||
+    (runRef.current?.connectPending ?? false) ||
+    (runRef.current?.autoPending ?? false)
   const canStart = centralReady && validTimeout && validFilter
+    && !hasLiveLink()
     && (!runRef.current || runRef.current.terminal)
   const start = async (): Promise<void> => {
     const central = centralRef.current
-    if (!centralReady || !validTimeout || !validFilter || !central || (runRef.current && !runRef.current.terminal)) return
+    if (
+      !centralReady ||
+      !validTimeout ||
+      !validFilter ||
+      !central ||
+      hasLiveLink() ||
+      (runRef.current && !runRef.current.terminal)
+    ) return
     detachSafely(runRef.current?.scan)
     detachSafely(runRef.current?.connection?.notifications)
     runRef.current = undefined
@@ -537,10 +592,9 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       // Historical evidence settles even when this observation can no longer update the scan UI.
       settle(sequence, 'succeeded')
       if (!current(run, observation)) return
-      if (!run.terminal) publish(run, {
-        ...(!run.stop && run.phase !== 'stopPending' ? { phase: 'running' } : {}),
-        error: undefined,
-      })
+      if (!run.terminal && !run.stop && !run.stopPending && run.phase === 'starting') {
+        publish(run, { phase: 'running', error: undefined })
+      }
     } catch (cause) {
       const detail = operationFailureText(cause)
       settle(sequence, 'failed', detail)
@@ -553,21 +607,24 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   }
   const pull = async (): Promise<void> => {
     const run = usable()
-    if (!run || run.pullPending || !validTimeout) return
+    const scan = run?.scan
+    if (!run || !scan || run.pullPending || !validTimeout) return
     run.pullPending = true
     const observation = run.observation
     const sequence = record('scan-pull')
     publish(run)
     try {
-      const result = await run.scan.nextEvent(timeout)
+      const result = await scan.nextEvent(timeout)
       if (result.kind === 'ended') {
         const end = result.ended
         const detail = end.failure ? scanFailureText(end.failure) : end.reason === 'failed' ? 'Scan ended: failed (no failure details reported)' : undefined
         settle(sequence, detail === undefined ? 'succeeded' : 'failed', detail ?? `ended: ${end.reason}`)
         if (!current(run, observation)) return
-        run.terminal = true
-        publish(run, { phase: end.reason === 'ownerClosed' ? 'ownerClosed' : detail ? 'failed'
-          : end.reason === 'requested' ? 'stopped' : 'ended', ended: end.reason, error: detail, retained: false })
+        if (!run.terminal) {
+          run.terminal = true
+          publish(run, { phase: end.reason === 'ownerClosed' ? 'ownerClosed' : detail ? 'failed'
+            : end.reason === 'requested' ? 'stopped' : 'ended', ended: end.reason, error: detail, retained: false })
+        }
       } else {
         settle(sequence, 'succeeded')
         if (!current(run, observation)) return
@@ -583,14 +640,27 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
             manufacturerData: ad.manufacturerData,
             serviceData: ad.serviceData,
           })
-          setView(previous => ({ ...previous, total: previous.total + 1, samples: [...previous.samples, sample].slice(-8) }))
+          setView(previous => ({
+            ...previous,
+            total: previous.total + 1,
+            samples: [...previous.samples, sample].slice(-8),
+            ...(run.phase === 'running' ? { error: undefined } : {}),
+          }))
         }
       }
     } catch (cause) {
       const detail = operationFailureText(cause)
       settle(sequence, 'failed', detail)
       if (!current(run, observation)) return
-      if (!run.terminal) publish(run, { error: detail, phase: run.stopPending ? 'stopPending' : 'failed' })
+      if (!run.terminal) {
+        const timedOut = isBlengTimeout(cause)
+        const nextPhase: Phase = run.stopPending
+          ? 'stopPending'
+          : timedOut && run.phase === 'running'
+            ? 'running'
+            : 'failed'
+        publish(run, { error: detail, phase: nextPhase })
+      }
     } finally {
       run.pullPending = false
       if (current(run, observation)) publish(run)
@@ -598,14 +668,15 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   }
   const stop = async (): Promise<void> => {
     const run = usable()
-    if (!run || run.stopPending || !validTimeout) return
+    const scan = run?.scan
+    if (!run || !scan || run.stopPending || !validTimeout) return
     const observation = run.observation
     const sequence = record('scan-stop')
     run.stopPending = true
     publish(run, { phase: 'stopPending' })
     try {
       if (!run.stop || run.stopWaitConsumed) {
-        run.stop = run.scan.beginStop()
+        run.stop = scan.beginStop()
       }
       // A wait consumes its result even on timeout/failure; retain the handle for cancel.
       run.stopWaitConsumed = true
@@ -632,18 +703,29 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   const cancel = async (target: 'start' | 'stop'): Promise<void> => {
     const run = usable()
     const key = target === 'start' ? 'cancelStartPending' : 'cancelStopPending'
-    if (!run || run[key] || (target === 'stop' && !run.stop)) return
+    if (
+      !run ||
+      run[key] ||
+      (target === 'start' && !run.scan) ||
+      (target === 'stop' && !run.stop)
+    ) return
     run[key] = true
     const observation = run.observation
+    const stopHandle = target === 'stop' ? run.stop : undefined
+    const wasStartPending = target === 'start' && run.startPending
     const sequence = record(target === 'start' ? 'scan-cancel-start' : 'scan-cancel-stop')
     publish(run)
     try {
-      await (target === 'start' ? run.scan.cancelStart() : run.stop!.cancel())
+      await (target === 'start' ? run.scan!.cancelStart() : stopHandle!.cancel())
       settle(sequence, 'succeeded')
     } catch (cause) {
       const detail = operationFailureText(cause)
       settle(sequence, 'failed', detail)
       if (!current(run, observation)) return
+      if (target === 'stop' && run.stop !== stopHandle) return
+      if (target === 'start' && wasStartPending && !run.startPending && run.phase === 'running') {
+        return
+      }
       if (!run.terminal) publish(run, { error: detail })
     } finally {
       run[key] = false
@@ -676,16 +758,22 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
    */
   const observeLinkEnd = async (run: ScanRun, link: LiveLink):
   Promise<void> => {
+    let early = 0
     for (;;) {
       let ended: BlengEnd
+      const liveTimeout = Number.isSafeInteger(timeoutRef.current) && timeoutRef.current > 0
+        ? Math.min(timeoutRef.current, 86_400_000)
+        : Number(DEFAULT_OBSERVATION_TIMEOUT_TEXT)
+      const started = monotonicNow()
       try {
-        const liveTimeout = Number.isSafeInteger(timeoutRef.current) && timeoutRef.current > 0
-          ? Math.min(timeoutRef.current, 86_400_000)
-          : Number(DEFAULT_OBSERVATION_TIMEOUT_TEXT)
         ended = await link.connection.awaitEnd(liveTimeout)
       } catch (cause) {
         if (!currentLink(run, link)) return
-        if (isBlengTimeout(cause)) continue
+        if (isBlengTimeout(cause)) {
+          early = monotonicNow() - started < liveTimeout / 2 ? early + 1 : 0
+          if (early < MAX_EARLY_TIMEOUTS) continue
+        }
+        publish(run, { error: `Link observation lost: ${operationFailureText(cause)}` })
         return
       }
       if (!currentLink(run, link)) return
@@ -829,7 +917,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     } catch (cause) {
       const detail = operationFailureText(cause)
       settle(sequence, 'failed', detail)
-      if (!current(run, observation)) return
+      if (!current(run, observation) || run.connectHandle !== handle) return
       publish(run, { error: detail })
     } finally {
       run.cancelConnectPending = false
@@ -992,11 +1080,14 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         const retired = withdrawGatt(link)
         const projection = projectGatt(session)
         link.gatt = projection
+        link.gattSession = {}
         publish(run, { ...retired, gattPhase: 'ready', gatt: projection, gattError: undefined })
         // Observe peer-driven GATT invalidation (e.g. Service Changed / cache refresh) so the UI
         // clears stale characteristic handles immediately instead of claiming `gattPhase = ready`.
         void (async () => {
+          let early = 0
           while (currentGatt(run, link, projection)) {
+            const started = monotonicNow()
             try {
               await session.awaitInvalidated(30_000)
               if (currentGatt(run, link, projection)) {
@@ -1004,9 +1095,25 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
               }
               return
             } catch (err) {
-              if (err instanceof BlengOperationError && err.failure.code === 'bleng.timeout') {
-                continue
+              if (!currentGatt(run, link, projection)) return
+              if (isBlengTimeout(err)) {
+                early = monotonicNow() - started < 15_000 ? early + 1 : 0
+                if (early < MAX_EARLY_TIMEOUTS) continue
               }
+              link.gatt = undefined
+              link.reads = []
+              const hadSubscription = link.notifications !== undefined && !link.notifyTerminal
+              if (hadSubscription) link.unverifiedNotification = true
+              publish(run, {
+                gatt: undefined,
+                gattPhase: link.discovery ? 'discovering' : 'failed',
+                gattError: `GATT observation lost: ${operationFailureText(err)}`,
+                gattRead: 'none',
+                descriptorPhase: 'none',
+                descriptorValue: undefined,
+                descriptorWritePhase: 'none',
+                ...(hadSubscription ? { notifyPhase: 'unverified' as const } : {}),
+              })
               return
             }
           }
@@ -1064,7 +1171,11 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         publish(run, { gattError: 'native bridge returned no value', gattRead: 'failed' })
         return
       }
-      publish(run, { gattResult: `${entry.uuid}: ${formatBinaryBytes(value)}`, gattRead: 'done' })
+      publish(run, {
+        gattResult: `${entry.uuid}: ${formatBinaryBytes(value)}`,
+        gattRead: 'done',
+        gattError: undefined,
+      })
     } catch (cause) {
       const failure = cause instanceof BlengOperationError ? cause.failure : undefined
       const detail = failure ? scanFailureText(failure) : message(cause)
@@ -1103,8 +1214,9 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   const cancelRead = async (): Promise<void> => {
     const run = discoverable()
     const link = run?.connection
+    const gatt = link?.gatt
     const target = link?.reads[link.reads.length - 1]
-    if (!run || !link || !target || link.cancelReadPending) return
+    if (!run || !link || !gatt || !target || link.cancelReadPending) return
     link.cancelReadPending = true
     target.cancelRequested = true
     const sequence = record('gatt-read-cancel')
@@ -1115,7 +1227,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     } catch (cause) {
       const detail = operationFailureText(cause)
       settle(sequence, 'failed', detail)
-      if (!currentLink(run, link)) return
+      if (!currentGatt(run, link, gatt) || !link.reads.includes(target)) return
       publish(run, { gattError: detail })
     } finally {
       link.cancelReadPending = false
@@ -1166,6 +1278,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         // A completion receipt is not a read-back; the UI never claims the peer stored the value.
         publish(run, {
           gattResult: `${entry.uuid}: wrote ${payload.byteLength} bytes (${writeType})`,
+          gattError: undefined,
         })
       } catch (cause) {
         const detail = operationFailureText(cause)
@@ -1239,13 +1352,13 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       | 'priorityPhase'
       | 'refreshPhase',
     submit: (connection: BlengConnection) => BlengOperation<TResult>,
-    applied: (result: TResult, link: LiveLink, targetGatt: GattProjection | undefined) => Partial<ScanView>,
+    applied: (result: TResult, link: LiveLink, targetSession: object | undefined) => Partial<ScanView>,
   ): Promise<void> => {
     const run = discoverable()
     const link = run?.connection
     if (!run || !link || link.linkFactPending || !validTimeout) return
     link.linkFactPending = true
-    const targetGatt = link.gatt
+    const targetSession = link.gattSession
     const targetDiscovery = link.discovery
     const submission = record(action)
     publish(run, { [field]: 'pending', error: undefined } as Partial<ScanView>)
@@ -1262,6 +1375,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         const detail = operationFailureText(cause)
         settle(submission, 'failed', detail)
         if (!currentLink(run, link)) return
+        if (action === 'mtu-query') run.mtuQueryTotal += 1
         if (action === 'phy-query') run.phyQueryTotal += 1
         const failure = cause instanceof BlengOperationError ? cause.failure : undefined
         publish(run, terminal(detail, failure))
@@ -1278,7 +1392,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
           link.discovery = undefined
           link.gattPending = false
         }
-        publish(run, { ...applied(result, link, targetGatt), [field]: 'done', error: undefined } as Partial<ScanView>)
+        publish(run, { ...applied(result, link, targetSession), [field]: 'done', error: undefined } as Partial<ScanView>)
       } catch (cause) {
         const detail = operationFailureText(cause)
         settle(sequence, 'failed', detail)
@@ -1340,8 +1454,8 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     'refresh',
     'refreshPhase',
     connection => connection.beginGattCacheRefresh(),
-    (_result, link, targetGatt) =>
-      (link.gatt === targetGatt || link.gatt === undefined) ? withdrawGatt(link) : {},
+    (_result, link, targetSession) =>
+      link.gattSession === targetSession ? withdrawGatt(link) : {},
   )
   /**
    * Read the platform's own `connected` inventory and check it against the live link.
@@ -1498,8 +1612,8 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
         publishAdopt({ adoptPhase: 'failed', error: detail })
         return
       }
-      if (runRef.current && centralRef.current === central) {
-        runRef.current.peripheral = adopted
+      if (centralRef.current === central && adoptRef.current === request) {
+        ensureRun(central).peripheral = adopted
       }
       settle(submission, 'succeeded')
       request.pending = false
@@ -1524,17 +1638,44 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
    * wait, and its answer is `done`, a typed failure, or `unsupported` for a backend that cannot
    * resolve identities at all. Nothing is connected, and the live link must survive it.
    */
+  const ensureRun = (central: BlengCentral): ScanRun => {
+    if (!runRef.current) {
+      runRef.current = {
+        central,
+        observation: {},
+        phase: view.phase,
+        terminal: true,
+        startPending: false,
+        pullPending: false,
+        stopPending: false,
+        stopWaitConsumed: false,
+        cancelStartPending: false,
+        cancelStopPending: false,
+        connectPending: false,
+        cancelConnectPending: false,
+        linkEnded: false,
+        deviceQueryPending: false,
+        autoPending: false,
+        platformAdoptPending: false,
+        readTotal: 0,
+        mtuQueryTotal: 0,
+        phyQueryTotal: 0,
+        descriptorReadTotal: 0,
+      }
+    }
+    return runRef.current
+  }
   const adoptPlatform = async (): Promise<void> => {
-    const run = runRef.current
     const central = centralRef.current
     if (!central || !validTimeout || !controlsEnabled) return
-    if (!run || run.platformAdoptPending) return
+    if (runRef.current?.platformAdoptPending) return
     const platforms = view.devicePlatforms
     if (platforms === undefined) return
-    const peerKey = run.peripheral?.key
+    const peerKey = runRef.current?.peripheral?.key
     const platformId = (peerKey !== undefined ? platforms[peerKey] : undefined)
       ?? Object.values(platforms)[0]
     if (platformId === undefined) return
+    const run = ensureRun(central)
     const inventoryEpoch = inventoryEpochRef.current
     run.platformAdoptPending = true
     adoptRef.current = undefined
@@ -1603,22 +1744,25 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
    * it is the one descriptor whose value the App itself is responsible for, and the only one
    * a subscription claim can be checked against.
    */
-  const [descriptorTarget, setDescriptorTarget] = useState(CCCD_UUID)
+  const [descriptorTarget, setDescriptorTargetState] = useState(CCCD_UUID)
+  const setDescriptorTarget = (next: string): void => {
+    if (next !== descriptorTarget) {
+      setDescriptorTargetState(next)
+      setView(prev => (prev.descriptorValue === undefined ? prev : { ...prev, descriptorValue: undefined }))
+    }
+  }
   const descriptorCapability = () => {
     const entry = resolveGattTarget(runRef.current?.connection?.gatt, gattTarget).entry
-    const target = (descriptorTarget.trim() || CCCD_UUID).toLowerCase()
-    return entry?.descriptorCapabilities.find(descriptor => {
-      const candidate = descriptor.uuid.toLowerCase()
-      return candidate === target || candidate.startsWith(target)
-    })
+    return entry?.descriptorCapabilities.find(descriptor =>
+      matchesDescriptorUuid(descriptor.uuid, descriptorTarget, CCCD_UUID),
+    )
   }
-  const isCccdTarget = (): boolean => {
-    const target = (descriptorTarget.trim() || CCCD_UUID).toLowerCase()
-    return target === CCCD_UUID || target === '2902' || target.startsWith('00002902')
-  }
+  const isCccdTarget = (): boolean => isCccdDescriptorTarget(descriptorTarget, CCCD_UUID)
   const descriptorWriteBytes = (writeText?: string): Uint8Array | undefined => {
-    if (!isCccdTarget() && writeText !== undefined && writeText.length > 0) {
-      return new TextEncoder().encode(writeText)
+    if (!isCccdTarget()) {
+      return writeText !== undefined && writeText.length > 0
+        ? new TextEncoder().encode(writeText)
+        : undefined
     }
     const value = view.descriptorValue
     if (value === undefined) return undefined
@@ -1864,12 +2008,12 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       try {
         const actualMode = await notifications.waitUntilEnabled(timeout)
         settle(sequence, 'succeeded')
-        if (!currentGatt(run, link, gatt) || link.notifications !== notifications) {
+        if (!currentLink(run, link) || link.notifications !== notifications) {
           detachSafely(notifications)
           return
         }
         publish(run, {
-          notifyPhase: 'subscribed',
+          notifyPhase: currentGatt(run, link, gatt) ? 'subscribed' : 'unverified',
           // An unreported mode stays absent rather than being guessed from the request.
           notifyMode: actualMode,
           notifyError: undefined,
@@ -1877,8 +2021,12 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       } catch (cause) {
         const detail = operationFailureText(cause)
         settle(sequence, 'failed', detail)
+        if (typeof notifications.cancelEnable === 'function') {
+          void Promise.resolve().then(() => notifications.cancelEnable()).catch(() => {})
+        }
+        const wasActive = link.notifications === notifications
         abandonLane()
-        if (!currentGatt(run, link, gatt)) return
+        if (!currentLink(run, link) || (!currentGatt(run, link, gatt) && !wasActive)) return
         publish(run, { notifyPhase: 'failed', notifyError: detail })
       }
     } finally {
@@ -1913,11 +2061,13 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
           notifyTotal: previous.notifyTotal + 1,
           notifySamples: [...previous.notifySamples, sample].slice(-8),
         }))
-        // A delivered value is proof that the subscription is live: it resolves the
-        // uncertainty a refused disable left, and it retires that refusal's detail.
-        if (link.unverifiedNotification) {
+        // A delivered value is proof that the subscription is live ONLY while the GATT session
+        // itself is still verified; never re-certify after GATT invalidation observation loss.
+        if (link.unverifiedNotification && link.gatt !== undefined) {
           link.unverifiedNotification = false
           publish(run, { notifyPhase: 'subscribed', notifyError: undefined })
+        } else {
+          publish(run, { notifyError: undefined })
         }
       }
     } catch (cause) {
@@ -1977,7 +2127,13 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
   }
   // The characteristic the action strip acts on, declared by UUID. The App resolves it
   // against its own bounded projection; nothing outside the App needs to know a row key.
-  const [gattTarget, setGattTarget] = useState('')
+  const [gattTarget, setGattTargetState] = useState('')
+  const setGattTarget = (next: string): void => {
+    if (next !== gattTarget) {
+      setGattTargetState(next)
+      setView(prev => (prev.descriptorValue === undefined ? prev : { ...prev, descriptorValue: undefined }))
+    }
+  }
   const liveLink = runRef.current?.connection
   const resolution = resolveGattTarget(liveLink?.gatt, gattTarget)
   const resolved = resolution.entry
@@ -2030,6 +2186,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     // itself, so they share one gate rather than four near-identical ones.
     canLinkFact: linked() && validTimeout && !liveLink?.linkFactPending,
     canReadDescriptor: linked() && validTimeout && !!resolved && !liveLink?.descriptorPending,
+    isCccdTarget: isCccdTarget(),
     canWriteDescriptor: linked() && validTimeout && !!resolved && !liveLink?.descriptorPending
       && (!isCccdTarget() || view.descriptorValue !== undefined),
     descriptorReadTotal: runRef.current?.descriptorReadTotal ?? 0,
@@ -2040,7 +2197,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       && !adoptPendingFor(centralRef.current),
     // The platform-identity path needs a completed inventory that carried a platform id, and a
     // live run to publish into; it does not need a link (resolving an identity connects nothing).
-    canAdoptPlatform: controlsEnabled && !!runRef.current && validTimeout
+    canAdoptPlatform: controlsEnabled && validTimeout
       && Object.keys(view.devicePlatforms ?? {}).length > 0
       && !runRef.current?.platformAdoptPending,
     // Inventory probes other than `connected` are adapter facts: they need the owner, not a link.
@@ -2056,7 +2213,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     canEnableNotifications: linked() && validTimeout
       && !!(resolved?.properties.notifiable || resolved?.properties.indicatable)
       && !liveLink?.notifyPending,
-    canPullNotification: linked() && validTimeout && !!liveLink?.notifications
+    canPullNotification: linked() && validTimeout && !!liveLink?.gatt && !!liveLink?.notifications
       && !liveLink.notifyPending && !liveLink.notifyTerminal,
     canDisableNotifications: linked() && validTimeout && !liveLink?.notifyPending
       && !!liveLink?.notifications && !liveLink.notifyTerminal,

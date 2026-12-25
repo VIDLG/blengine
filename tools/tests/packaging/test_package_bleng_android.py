@@ -342,6 +342,35 @@ class BlengPackagingTests(unittest.TestCase):
             (aar.parent / "bleng-tests.jar").touch()
             with self.assertRaisesRegex(RuntimeError, "unexpected Maven artifact"):
                 package.audit_maven(root)
+            (aar.parent / "bleng-tests.jar").unlink()
+            # Valid maven-metadata.xml and sidecar checksums pass; tampered ones fail closed.
+            metadata_xml = aar.parent.parent / "maven-metadata.xml"
+            metadata_xml.write_text(
+                "<metadata><groupId>dev.blengine</groupId><artifactId>bleng</artifactId>"
+                f"<versioning><latest>{package.BLENG_VERSION}</latest>"
+                f"<release>{package.BLENG_VERSION}</release>"
+                f"<versions><version>{package.BLENG_VERSION}</version></versions>"
+                "</versioning></metadata>\n",
+                encoding="utf-8",
+            )
+            import hashlib
+
+            aar_sha = aar.with_name(aar.name + ".sha256")
+            aar_sha.write_text(
+                hashlib.sha256(aar.read_bytes()).hexdigest(), encoding="utf-8"
+            )
+            package.audit_maven(root)
+            aar_sha.write_text("0" * 64, encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                package.audit_maven(root)
+            aar_sha.unlink()
+            metadata_xml.write_text(
+                "<metadata><groupId>dev.blengine</groupId><artifactId>bleng</artifactId>"
+                "<versioning><versions><version>9.9.9</version></versions></versioning></metadata>\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "unexpected version list"):
+                package.audit_maven(root)
 
     def test_native_builder_routes_features_and_outputs_only_to_selected_target(
         self,
@@ -403,7 +432,7 @@ class BlengPackagingTests(unittest.TestCase):
 
     def test_native_builder_keeps_default_production_feature_selection(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             ndk = root / "ndk"
             host, suffix = native._ndk_host_tag()
             for target in native.TARGETS:
@@ -451,6 +480,204 @@ class BlengPackagingTests(unittest.TestCase):
                         root / "jni" / target.abi / native.DEFAULT_LIBRARY_NAME
                     ).read_bytes(),
                 )
+
+    def test_manifest_rejects_sdk23_permission_and_audit_maven_rejects_malformed_module_json(
+        self,
+    ) -> None:
+        sdk23_manifest = (
+            b'<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+            b'<uses-permission-sdk-23 android:name="android.permission.BLUETOOTH_SCAN"/>'
+            b'<uses-feature android:name="android.software.companion_device_setup" android:required="false"/>'
+            b'<application><service android:name="dev.blengine.bleng.rust.CompanionDeviceService" '
+            b'android:exported="true" android:permission="android.permission.BIND_COMPANION_DEVICE_SERVICE">'
+            b'<intent-filter><action android:name="android.companion.CompanionDeviceService"/></intent-filter>'
+            b"</service></application></manifest>"
+        )
+        with self.assertRaisesRegex(RuntimeError, "host-owned permissions"):
+            package.validate_manifest(sdk23_manifest)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            aar = write_release_android(root, package.BLENG_VERSION)
+            module = aar.with_suffix(".module")
+            for bad_json in [
+                "[]",
+                '{"component": null}',
+                '{"component": {"group": "dev.blengine", "module": "bleng", "version": "'
+                + package.BLENG_VERSION
+                + '"}, "variants": "not-a-list"}',
+                '{"component": {"group": "dev.blengine", "module": "bleng", "version": "'
+                + package.BLENG_VERSION
+                + '"}, "variants": [{"attributes": null, "files": []}]}',
+            ]:
+                module.write_text(bad_json, encoding="utf-8")
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "invalid Android Maven metadata|unexpected Gradle module coordinate",
+                ):
+                    package.audit_maven(root)
+
+    def test_run_step_streams_progress_and_gives_run_quiet_full_drain_grace(
+        self,
+    ) -> None:
+        import io
+        from unittest.mock import MagicMock
+
+        # 1. Normal completion streams output from stdout.readline before returning.
+        fake_proc = MagicMock()
+        fake_proc.stdout = io.BytesIO(b"progress line 1\nquiet command passed\n")
+        fake_proc.wait.return_value = 0
+        fake_proc.returncode = 0
+        captured = io.StringIO()
+        with (
+            patch.object(package.host_command, "start", return_value=fake_proc),
+            patch.object(package.sys, "stdout", captured),
+        ):
+            package.run_step("demo", ["true"], {})
+        self.assertIn("progress line 1", captured.getvalue())
+
+        # 2. Timeout passes grace >= 12.0s so run_quiet can finish its 5s+5s child-group drain.
+        timed_proc = MagicMock()
+        timed_proc.stdout = io.BytesIO(b"")
+        timed_proc.wait.side_effect = subprocess.TimeoutExpired(["demo"], 1800)
+        with (
+            patch.object(package.host_command, "start", return_value=timed_proc),
+            patch.object(package.host_command, "stop") as stop_mock,
+            self.assertRaisesRegex(RuntimeError, "timed out after 1800s"),
+        ):
+            package.run_step("demo-timeout", ["sleep", "9999"], {})
+        stop_mock.assert_called_once()
+        self.assertGreaterEqual(stop_mock.call_args.kwargs["grace"], 12.0)
+
+        # 3. _forward_stream keeps draining stream to EOF even if sys.stdout raises BrokenPipeError.
+        class _BrokenStdout:
+            def write(self, _text: str) -> int:
+                raise BrokenPipeError("broken pipe")
+
+            def flush(self) -> None:
+                pass
+
+        pipe = io.BytesIO(b"line1\nline2\nline3\n")
+        with patch.object(package.sys, "stdout", _BrokenStdout()):
+            package._forward_stream(pipe)
+        self.assertEqual(pipe.read(), b"")
+
+        # 4. SIGTERM during run_step stops the detached child before propagating SystemExit.
+        import signal
+
+        term_proc = MagicMock()
+        term_proc.stdout = io.BytesIO(b"")
+
+        def _send_sigterm(timeout: float | None = None) -> int:
+            del timeout
+            signal.raise_signal(signal.SIGTERM)
+            return 0
+
+        term_proc.wait.side_effect = _send_sigterm
+        with (
+            patch.object(package.host_command, "start", return_value=term_proc),
+            patch.object(package.host_command, "stop") as term_stop,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            package.run_step("demo-sigterm", ["sleep", "9999"], {})
+        self.assertEqual(ctx.exception.code, 128 + int(signal.SIGTERM))
+        term_stop.assert_called_once()
+        self.assertGreaterEqual(term_stop.call_args.kwargs["grace"], 12.0)
+
+        # 5. Exception during reader.start() still stops child, does not crash on unstarted join(),
+        #    and restores the original SIGTERM handler.
+        orig_handler = signal.getsignal(signal.SIGTERM)
+        start_fail_proc = MagicMock()
+        start_fail_proc.stdout = io.BytesIO(b"")
+        with (
+            patch.object(package.host_command, "start", return_value=start_fail_proc),
+            patch.object(package.host_command, "stop") as start_fail_stop,
+            patch.object(
+                package.threading.Thread,
+                "start",
+                side_effect=RuntimeError("thread limit"),
+            ),
+            self.assertRaisesRegex(RuntimeError, "thread limit"),
+        ):
+            package.run_step("demo-thread-fail", ["sleep", "9999"], {})
+        start_fail_stop.assert_called_once()
+        self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
+        # 6. SIGTERM arriving during host_command.start() is deferred until `process` is bound,
+        #    so the detached child is stopped before SystemExit(143) unwinds.
+        spawn_term_proc = MagicMock()
+        spawn_term_proc.stdout = io.BytesIO(b"")
+
+        def _start_and_term(*_args: object, **_kwargs: object) -> MagicMock:
+            signal.raise_signal(signal.SIGTERM)
+            return spawn_term_proc
+
+        with (
+            patch.object(package.host_command, "start", side_effect=_start_and_term),
+            patch.object(package.host_command, "stop") as spawn_term_stop,
+            self.assertRaises(SystemExit) as spawn_ctx,
+        ):
+            package.run_step("demo-spawn-sigterm", ["sleep", "9999"], {})
+        self.assertEqual(spawn_ctx.exception.code, 128 + int(signal.SIGTERM))
+        spawn_term_stop.assert_called_once_with(spawn_term_proc, grace=12.0)
+        self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
+        # 7. SIGTERM arriving during handler install, during except's SIG_IGN swap, or during
+        #    normal-exit restore never aborts child teardown or leaks the SIGTERM handler.
+        real_signal = signal.signal
+
+        def _term_on_install(sig: int, handler: object) -> object:
+            prev = real_signal(sig, handler)
+            if sig == signal.SIGTERM and callable(handler):
+                signal.raise_signal(signal.SIGTERM)
+            return prev
+
+        with (
+            patch.object(package.signal, "signal", side_effect=_term_on_install),
+            patch.object(package.host_command, "start") as start_mock,
+            self.assertRaises(SystemExit) as inst_ctx,
+        ):
+            package.run_step("demo-install-sigterm", ["true"], {})
+        self.assertEqual(inst_ctx.exception.code, 128 + int(signal.SIGTERM))
+        start_mock.assert_not_called()
+        self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
+        def _term_on_ign(sig: int, handler: object) -> object:
+            if sig == signal.SIGTERM and handler == signal.SIG_IGN:
+                signal.raise_signal(signal.SIGTERM)
+            return real_signal(sig, handler)
+
+        ign_proc = MagicMock()
+        ign_proc.stdout = io.BytesIO(b"")
+        ign_proc.wait.side_effect = SystemExit(128 + int(signal.SIGTERM))
+        with (
+            patch.object(package.signal, "signal", side_effect=_term_on_ign),
+            patch.object(package.host_command, "start", return_value=ign_proc),
+            patch.object(package.host_command, "stop") as ign_stop,
+            self.assertRaises(SystemExit) as ign_ctx,
+        ):
+            package.run_step("demo-ign-sigterm", ["sleep", "9999"], {})
+        self.assertEqual(ign_ctx.exception.code, 128 + int(signal.SIGTERM))
+        ign_stop.assert_called_once_with(ign_proc, grace=12.0)
+        self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
+        def _term_on_restore(sig: int, handler: object) -> object:
+            if sig == signal.SIGTERM and handler is orig_handler:
+                signal.raise_signal(signal.SIGTERM)
+            return real_signal(sig, handler)
+
+        ok_proc = MagicMock()
+        ok_proc.stdout = io.BytesIO(b"")
+        ok_proc.wait.return_value = 0
+        ok_proc.returncode = 0
+        with (
+            patch.object(package.signal, "signal", side_effect=_term_on_restore),
+            patch.object(package.host_command, "start", return_value=ok_proc),
+            self.assertRaises(SystemExit) as rest_ctx,
+        ):
+            package.run_step("demo-restore-sigterm", ["true"], {})
+        self.assertEqual(rest_ctx.exception.code, 128 + int(signal.SIGTERM))
+        self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
 
 
 if __name__ == "__main__":

@@ -235,7 +235,7 @@ it('detaches the lane after a refused enable and subscribes on the retry', async
   const detach = jest.fn()
   current.beginSubscription.mockReturnValue({
     waitUntilEnabled: current.enableWait,
-    cancel: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
+    cancelEnable: jest.fn<Promise<BlengCancelOutcome>, []>().mockResolvedValue('requested'),
     nextEvent: current.nextEvent,
     beginDisable: current.beginDisable,
     detach,
@@ -291,11 +291,17 @@ it('counts values from the stream and keeps only the latest eight', async () => 
 
 it('keeps an observation timeout as an error without ending the subscription', async () => {
   await subscribed()
-  current.nextEvent.mockRejectedValue(new BlengOperationError(deadline))
+  current.nextEvent
+    .mockRejectedValueOnce(new BlengOperationError(deadline))
+    .mockResolvedValueOnce({ kind: 'value', value: new Uint8Array([0x42]) })
   await press('pull-notification')
   expect(screen.getByTestId('notify-error')).toHaveTextContent(/observation\/bleng.timeout/)
   expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
   expect(screen.getByTestId('pull-notification')).toBeEnabled()
+  // A subsequent delivered notification clears the transient observation timeout error.
+  await press('pull-notification')
+  expect(screen.getByTestId('notify-state')).toHaveTextContent(/^subscribed$/)
+  expect(screen.queryByTestId('notify-error')).toBeNull()
 })
 
 it('reports a refused disable as unverified, then resolves it from a delivered value', async () => {

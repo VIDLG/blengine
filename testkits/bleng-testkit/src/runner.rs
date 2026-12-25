@@ -41,9 +41,7 @@ impl ScenarioRunner {
 
         let result = (|| {
             if disposed {
-                return Err(CommandDispatchError::InvalidState {
-                    detail: "fake backend is disposed".to_owned(),
-                });
+                return Err(CommandDispatchError::Closed);
             }
             let Some(scenario) = self.scenarios.lock().unwrap().pop_front() else {
                 return Err(CommandDispatchError::InvalidState {

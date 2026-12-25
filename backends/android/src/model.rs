@@ -82,7 +82,7 @@ pub(crate) fn expire_in_state(
     let Some(link) = state.links.get_mut(&connection_value) else {
         return actions;
     };
-    if link.orphan_watchdog.take_if_matching(token).is_none()
+    if !link.orphans.expire_matching(token)
         && link.notification_watchdog.take_if_matching(token).is_none()
         && link.watchdog.take_if_matching(token).is_none()
     {
@@ -109,27 +109,13 @@ pub(crate) fn expire_in_state(
     );
 
     match link.phase {
-        LinkPhase::Disconnecting {
-            command,
-            pending_connect,
-        } => {
-            if pending_connect && let Some(connect_cmd) = link.connect_command {
-                events.push(bleng_backend_kit::command_completed(
-                    connect_cmd,
-                    Some(timeout.clone()),
-                ));
-            }
-            events.push(BleEvent::ConnectionStateChanged {
-                command_id: None,
-                connection_id,
-                result: bleng_core::ConnectionStateResult::Err {
-                    error: timeout.clone(),
-                },
-            });
-            events.push(bleng_backend_kit::command_completed(
+        LinkPhase::Disconnecting { command } => {
+            bleng_backend_kit::push_disconnect_failed(
+                events,
                 command,
-                Some(timeout.clone()),
-            ));
+                connection_id,
+                timeout.clone(),
+            );
         }
         LinkPhase::Connecting => {
             events.push(BleEvent::ConnectionStateChanged {
@@ -157,24 +143,13 @@ pub(crate) fn expire_in_state(
         }
     }
 
-    if state
-        .pending_bonds
-        .get(&link.address)
-        .is_some_and(|pending| pending.kind == crate::bond::BondRequestKind::Create)
-        && let Some(pending) = state.remove_pending_bond(&link.address)
-    {
-        events.push(bleng_backend_kit::command_completed(
-            pending.command,
-            Some(timeout),
-        ));
-        actions.push(NativeAction::ClearPendingPin {
-            address: link.address.clone(),
-            token: pending.pin_token,
-        });
-        if state.pending_bonds.is_empty() {
-            actions.push(NativeAction::UnwatchBonds);
-        }
-    }
+    state.retire_create_bond_for_link(
+        &link.address,
+        connection_value,
+        timeout,
+        events,
+        &mut actions,
+    );
 
     actions.push(NativeAction::ReleaseClient(link.client));
     actions
@@ -316,6 +291,35 @@ impl State {
         Some(link)
     }
 
+    /// Retires an in-flight `CreateBond` bound to `connection` when that link terminates.
+    /// Leaves `RemoveBond` untouched because Android disconnects the ACL link before broadcasting
+    /// `BOND_NONE`.
+    pub(crate) fn retire_create_bond_for_link(
+        &mut self,
+        address: &str,
+        connection: u64,
+        error: bleng_core::BleEventError,
+        events: &mut Vec<BleEvent>,
+        actions: &mut Vec<NativeAction>,
+    ) {
+        if self.pending_bonds.get(address).is_some_and(|pending| {
+            pending.kind == crate::bond::BondRequestKind::Create && pending.connection == connection
+        }) && let Some(pending) = self.remove_pending_bond(address)
+        {
+            events.push(bleng_backend_kit::command_completed(
+                pending.command,
+                Some(error),
+            ));
+            actions.push(NativeAction::ClearPendingPin {
+                address: address.to_owned(),
+                token: pending.pin_token,
+            });
+            if self.pending_bonds.is_empty() {
+                actions.push(NativeAction::UnwatchBonds);
+            }
+        }
+    }
+
     pub(crate) fn connection_for(&self, client: ClientId) -> Option<u64> {
         self.links
             .iter()
@@ -340,10 +344,9 @@ impl State {
         let timeout = self.io_timeout;
         let next_token = &mut self.next_watchdog;
         let link = self.links.get_mut(&connection)?;
-        Some(
-            link.orphan_watchdog
-                .arm(timers.as_ref(), connection, (), timeout, next_token),
-        )
+        link.orphans
+            .arm_watchdog(timers.as_ref(), connection, timeout, next_token);
+        link.orphans.watchdog_active()
     }
 
     pub(crate) fn cancel_watchdog(&mut self, connection: u64) {
@@ -450,16 +453,38 @@ impl State {
             .map(|link| {
                 link.io.len()
                     + usize::from(link.pending_discovery.is_some())
-                    + usize::from(link.orphan_discovery.is_some())
-                    + usize::from(link.orphan.is_some())
-                    + usize::from(link.refreshing_gatt)
-                    // The lane already counts a subscription while it is being submitted.
-                    + link.notification_work.values().filter(|phase| !matches!(phase, crate::io::NotificationPhase::Submitting)).count()
+                    + link.orphans.pending_count()
+                    + usize::from(link.refreshing_gatt.is_some())
+                    // Exclude a `Submitting` / `CleanupAfterSubmit` entry only while an active or
+                    // orphaned `Io::Subscribe` targeting the same characteristic instance still
+                    // accounts for it; once `onDescriptorWrite` retires `Io::Subscribe`, the
+                    // pending local `ClearNotification` cleanup must keep `pending_io > 0`.
+                    + link
+                        .notification_work
+                        .iter()
+                        .filter(|&(&instance, phase)| {
+                            let covered_by_subscribe = matches!(
+                                phase,
+                                crate::io::NotificationPhase::Submitting
+                                    | crate::io::NotificationPhase::CleanupAfterSubmit
+                            ) && [link.io.active(), link.orphans.io()]
+                                .into_iter()
+                                .flatten()
+                                .any(|op| {
+                                    matches!(
+                                        op,
+                                        crate::io::Io::Subscribe { target, .. }
+                                            if target.characteristic_instance == instance
+                                    )
+                                });
+                            !covered_by_subscribe
+                        })
+                        .count()
             })
             .sum::<usize>()
             + self.pending_bonds.len();
         bleng_backend_kit::resource_counts(
-            u64::from(!self.disposed && self.initialized),
+            u64::from(!self.disposed && (self.initialized || self.initializing)),
             self.links.len() as u64,
             self.identities.len() as u64,
             pending_io as u64,
@@ -502,6 +527,10 @@ pub(crate) fn scan_event(
         rssi: observation.rssi,
         connectable: observation.connectable,
     };
+    let normalized_identity = observation.identity.trim().to_uppercase();
+    if normalized_identity.is_empty() {
+        return None;
+    }
     let scan_session_id = {
         let scan = state.scans.active_mut()?;
         if !bleng_backend_kit::scan::matches(
@@ -514,12 +543,12 @@ pub(crate) fn scan_event(
         ) {
             return None;
         }
-        if !scan.should_deliver_advertisement(observation.identity, &provisional) {
+        if !scan.should_deliver_advertisement(&normalized_identity, &provisional) {
             return None;
         }
         scan.session_id
     };
-    let peripheral_id = state.peripheral_id(observation.identity)?;
+    let peripheral_id = state.peripheral_id(&normalized_identity)?;
     Some(BleEvent::AdvertisementObserved {
         advertisement: AdvertisementObservation {
             scan_session_id,

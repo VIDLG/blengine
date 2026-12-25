@@ -38,6 +38,7 @@ BLEngine 在整个 Apple 生态只有**唯一一套**低功耗蓝牙实现：[`b
 | `pixi run just apple::ios-device-doctor` | 只读体检：检查 Xcode 工具链、配置的 Team ID、Apple Development 证书或现成签名 `.app` 描述文件匹配度 |
 | `pixi run just react-native::formal-host-ios-device-build <udid>` | 使用本机现有签名材料构建 RN 真机候选包 `BlengHost.app` |
 | `pixi run just flutter::consumer-ios-device-build` | 读取本地 `blengine.local.toml` 中的 `[apple].development_team` 自动签名构建 Release Flutter `Runner.app` |
+| `pixi run just tauri::ios-build release` | 读取 `APPLE_DEVELOPMENT_TEAM` 或本地 `blengine.local.toml` 中的 `[apple].development_team` 签名构建 Tauri 工作台 iOS 应用 |
 | `pixi run just rf::rust-apple` | Layer 1 纯 Rust 直连射频（21 个真机场景）：直接驱动 Mac CoreBluetooth 对接 1–2 块 Rust/Embassy `nrfix` nRF52840 开发板 |
 | `pixi run just desktop::apple-scan` / `apple-scenes` / `apple-native-basic-scenes` | Mac 内置蓝牙控制器 + 轻量浏览器消费者 UI/WebSocket 射频冒烟（对接单轨 Rust `nrfix gatt` DK-A） |
 | `pixi run just tauri::scenes-radio` / `apple-native-basic-scenes` | Mac 内置蓝牙控制器 + 轻量 Tauri 窗口射频冒烟（另有 LaunchServices 打包权限门禁 `bundle-radio-*`） |

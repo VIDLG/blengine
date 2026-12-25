@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 mod backend;
 mod contract;
 mod gate;

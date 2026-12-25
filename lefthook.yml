@@ -56,6 +56,8 @@ pre-commit:
         - "integrations/**"
         - "tools/abi/**"
         - "crates/bleng-ffi/**"
+        - "crates/bleng-core/src/contract/types.rs"
+        - "testkits/facade-contract.json"
       run: pixi run just binding::api-parity
 
     - name: freeze-inventory

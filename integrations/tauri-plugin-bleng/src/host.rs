@@ -26,14 +26,15 @@ mod adapter;
 mod links;
 mod scan;
 mod submissions;
+mod subscriptions;
 
 use adapter::AdapterWatch;
 use links::LinkRegistry;
-pub(crate) use links::SubscriptionEntry;
 use scan::ScanLane;
 pub(crate) use scan::ScanTimer;
 pub(crate) use submissions::SubmissionReservation;
 use submissions::SubmissionTable;
+pub(crate) use subscriptions::SubscriptionEntry;
 
 /// Remove handles under the individual table locks, then detach outside the owner lock.
 struct DrainedLanes {
@@ -76,6 +77,11 @@ struct CompanionSlot {
     lane: Option<Arc<CompanionPresenceDelivery>>,
 }
 
+pub(super) struct BondLaneEntry {
+    pub(super) lane: Arc<BondProgressDelivery>,
+    pub(super) owner_webview: Option<String>,
+}
+
 /// The app's single BLE owner and everything a window holds against it.
 pub(crate) struct HostState {
     owner: StdMutex<OwnerSlot>,
@@ -95,7 +101,7 @@ pub(crate) struct HostState {
     /// Bond progress lanes, which outlive `wait_operation`: a window may read the receipt first and
     /// still pull interim states afterwards (or the other way round). Released on retirement for the
     /// same reason as `submissions`.
-    bond_lanes: StdMutex<HashMap<u64, Arc<BondProgressDelivery>>>,
+    bond_lanes: StdMutex<HashMap<u64, BondLaneEntry>>,
     /// The one companion-presence lane this window opened, if any.
     companion_presence: StdMutex<CompanionSlot>,
     /// The newest adapter snapshot this window observed, and the version that identifies it.

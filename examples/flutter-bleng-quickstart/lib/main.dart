@@ -340,6 +340,7 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
       if (!mounted) return;
       setState(() {
         _central = null;
+        _seen.clear();
         _status = 'closed';
         _error = null;
       });
@@ -348,9 +349,20 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
       setState(() {
         if (central != null && central.isClosed) {
           _central = null;
+          _seen.clear();
         }
         _status = 'close failed';
         _error = error.failure.toString();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (central != null && central.isClosed) {
+          _central = null;
+          _seen.clear();
+        }
+        _status = 'close failed';
+        _error = error.toString();
       });
     } finally {
       if (mounted) {
@@ -365,19 +377,42 @@ class _QuickstartHomePageState extends State<QuickstartHomePage> {
   void dispose() {
     _scanGeneration++;
     final pending = _pendingScan;
+    final pendingStart = _pendingScanStart;
     final scan = _scan;
     final sub = _scanSub;
+    final teardown = _scanTeardown;
     _pendingScan = null;
     _pendingScanStart = null;
     _scan = null;
     _scanSub = null;
-    unawaited(sub?.cancel());
-    pending?.detach();
-    scan?.detach();
+    _scanTeardown = null;
     final central = _central;
-    if (central != null) {
-      unawaited(central.close().catchError((_) {}));
-    }
+    _central = null;
+    unawaited(() async {
+      await sub?.cancel().catchError((_) {});
+      if (teardown != null) {
+        await teardown.catchError((_) {});
+      }
+      if (pending != null) {
+        try {
+          await pending.cancelStart();
+        } catch (_) {}
+        final started = pendingStart != null
+            ? await pendingStart.catchError((_) => pending.isScanning)
+            : pending.isScanning;
+        if (started) {
+          await _stopStartedScan(pending).catchError((_) {});
+        } else {
+          await _retireFailedScanStart(pending).catchError((_) {});
+        }
+      }
+      if (scan != null) {
+        await _stopStartedScan(scan).catchError((_) {});
+      }
+      if (central != null) {
+        await central.close().catchError((_) {});
+      }
+    }());
     super.dispose();
   }
 

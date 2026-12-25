@@ -271,6 +271,7 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
         gatt: dict[str, str] | None = None,
         expected_service_data: tuple[str, bytes] | None = None,
         expected_manufacturer_data: tuple[int, bytes] | None = None,
+        use_root: bool | None = None,
     ) -> None:
         if surface not in ANDROID_SURFACE_SPECS:
             raise ValueError(f"unsupported Android surface: {surface!r}")
@@ -285,6 +286,7 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
         self._activity = activity
         self._apk = apk.absolute()
         self._apk_sha256 = sha256_file(self._apk)
+        self._use_root = use_root
         super().__init__(
             scene=scene,
             device=device,
@@ -378,6 +380,7 @@ class InProcessAndroidSceneDriver(NativeSceneDriver):
             activity=f"{self._app_id}/{self._activity}",
             backend=android_ipc.REAL_BACKEND,
             launch=False,
+            use_root=self._use_root,
         )
         return _finalize_scene_plan(
             self,

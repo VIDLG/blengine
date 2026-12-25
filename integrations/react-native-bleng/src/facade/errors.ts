@@ -223,12 +223,19 @@ export function toCentralFailure(error: unknown): BlengFailureInfo {
         code: 'central.closed',
         message: 'Central is closed.',
       }
-    case CentralFfiError_Tags.ResourcesNotZero:
+    case CentralFfiError_Tags.ResourcesNotZero: {
+      const detail = value.inner.resources
+        .map((resource) => `${resource.name}=${resource.count}`)
+        .join(', ')
       return {
         domain: 'lifecycle',
         code: 'central.resources_not_zero',
-        message: 'Native resources remained after retirement.',
+        message:
+          detail.length === 0
+            ? 'Native resources remained after retirement.'
+            : `Native resources remained after retirement: ${detail}.`,
       }
+    }
     case CentralFfiError_Tags.StartupCleanup:
       return {
         domain: 'lifecycle',

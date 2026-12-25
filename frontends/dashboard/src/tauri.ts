@@ -57,7 +57,6 @@ const MAX_RETAINED_ENDS = 32;
 const SCAN_PULL_TIMEOUT_MS = 5_000;
 const NOTIFICATION_PULL_TIMEOUT_MS = 5_000;
 
-
 /** The hello frame a lease's snapshot becomes. */
 type SubscriptionRecord = Extract<ServerFrame, { type: "hello" }>["subscriptions"][number];
 
@@ -157,6 +156,51 @@ function failureFrame(error: unknown): Extract<ServerFrame, { type: "error" }> {
   };
 }
 
+const MAX_EARLY_TIMEOUTS = 3;
+
+async function drainTerminal<T>(
+  wait: () => Promise<T>,
+  onResolved?: (value: T) => Promise<void> | void,
+  onRejected?: (error: unknown) => void,
+  budgetMs = bleng.DEFAULT_OPERATION_TIMEOUT_MS,
+): Promise<void> {
+  let earlyTimeouts = 0;
+  while (true) {
+    const startedAt = Date.now();
+    try {
+      const value = await wait();
+      await onResolved?.(value);
+      return;
+    } catch (error) {
+      if (bleng.isBlengTimeout(error)) {
+        if (Date.now() - startedAt < budgetMs / 2) {
+          earlyTimeouts += 1;
+          if (earlyTimeouts < MAX_EARLY_TIMEOUTS) continue;
+        } else {
+          earlyTimeouts = 0;
+          continue;
+        }
+      }
+      onRejected?.(error);
+      return;
+    }
+  }
+}
+
+function isSubscriptionRetiredError(error: unknown): boolean {
+  return (
+    bleng.isFailure(error) &&
+    (error.code === "no_subscription" || error.code === "bleng.not_ready.subscription_not_active")
+  );
+}
+
+function isScanRetiredError(error: unknown): boolean {
+  return (
+    bleng.isFailure(error) &&
+    (error.code === "no_scan" || error.code === "bleng.not_ready.scan_not_active")
+  );
+}
+
 /**
  * Submit and consume: the shape every request/response command has now.
  *
@@ -165,7 +209,17 @@ function failureFrame(error: unknown): Extract<ServerFrame, { type: "error" }> {
  */
 async function run<T>(submitted: Promise<bleng.Capability<T>>): Promise<T> {
   const capability = await submitted;
-  return capability.wait();
+  try {
+    return await capability.wait();
+  } catch (error) {
+    if (bleng.isBlengTimeout(error)) {
+      void (async () => {
+        await capability.cancel().catch(() => {});
+        await drainTerminal(() => capability.wait());
+      })();
+    }
+    throw error;
+  }
 }
 
 interface Link {
@@ -173,6 +227,27 @@ interface Link {
   gatt: GattEpoch;
   lastRefresh: number;
   watcher?: Promise<(() => void) | undefined>;
+}
+
+interface ScanEntry {
+  lanePromise: Promise<bleng.ScanLane>;
+  lane: bleng.ScanLane | null;
+  session: string | null;
+  startPromise: Promise<bleng.ScanStartedView> | null;
+  stopRequested: boolean;
+  stopPromise: Promise<void> | null;
+  doneEmitted: boolean;
+  pumpExited: boolean;
+  pumpOverflowed: boolean;
+}
+
+interface SubscriptionEntry {
+  lane: bleng.SubscriptionLane;
+  record: SubscriptionRecord;
+  disabling: boolean;
+  disablePromise: Promise<void> | null;
+  endedEmitted: boolean;
+  pumpRetired: boolean;
 }
 
 export function tauriTransport(events: TransportEvents): Transport {
@@ -190,14 +265,180 @@ export function tauriTransport(events: TransportEvents): Transport {
   let opened = false;
   // Register at submission, before IPC resolves, so an immediate cancel can await its own handle.
   const pending = new Map<string | symbol, Promise<bleng.Capability<bleng.ConnectionView>>>();
-  /** The scan lane this page is pumping, so `scan_stop` can stop the same one. */
-  let scanLane: bleng.ScanLane | null = null;
   /** Subscription lanes, by id, so `unsubscribe` retires the lane it opened. */
-  const subscriptions = new Map<string, { lane: bleng.SubscriptionLane; record: SubscriptionRecord }>();
+  const subscriptions = new Map<string, SubscriptionEntry>();
+
+  // Scan state: one local lane (`scan`), last UI-projected session (`observedScanSession`),
+  // host-confirmed retired sessions + monotonic high-water mark so stopped non-detached host
+  // lanes and older session IDs never resurrect, a single `scanEpoch` to fence `hello`/`status`
+  // across scan transitions, and a serial queue so watch/fallback-stop queries never race.
+  let scan: ScanEntry | null = null;
+  let observedScanSession: string | null = null;
+  let scanEpoch = 0;
+  let highestScanSession: string | null = null;
+  const retiredScans = new Set<string>();
+  const pendingSessionStops = new Map<string, Promise<boolean>>();
+  let scanControlQueue: Promise<void> = Promise.resolve();
+
+  const isOlderScanSession = (candidate: string, reference: string): boolean =>
+    /^[1-9]\d{0,19}$/.test(candidate) && newerResourceId(reference, candidate);
+
+  const noteScanSession = (session: string) => {
+    if (newerResourceId(session, highestScanSession ?? "0")) {
+      highestScanSession = session;
+    }
+  };
+
+  const markScanRetired = (session: string) => {
+    noteScanSession(session);
+    retiredScans.delete(session);
+    retiredScans.add(session);
+    if (retiredScans.size > MAX_RETAINED_ENDS) {
+      const oldest = retiredScans.values().next().value!;
+      retiredScans.delete(oldest);
+    }
+  };
+
+  const isRetiredScan = (session: string): boolean =>
+    retiredScans.has(session) ||
+    (highestScanSession !== null && isOlderScanSession(session, highestScanSession));
+
+  const enqueueScanControl = <T>(task: () => Promise<T>): Promise<T> => {
+    const runNext = scanControlQueue.then(task, task);
+    scanControlQueue = runNext.then(
+      () => undefined,
+      () => undefined,
+    );
+    return runNext;
+  };
 
   const frame = (value: TransportFrame | null) => {
     if (!disposed && value) {
+      if (value.type === "hello") {
+        observedScanSession = value.scan.state === "active" ? value.scan.session : null;
+        if (observedScanSession !== null) noteScanSession(observedScanSession);
+      } else if (value.type === "scanStarted") {
+        observedScanSession = value.session;
+        noteScanSession(value.session);
+        scanEpoch++;
+      } else if (value.type === "watching") {
+        observedScanSession = value.session;
+        noteScanSession(value.session);
+        scanEpoch++;
+      } else if (value.type === "scanDone") {
+        noteScanSession(value.session);
+        if (observedScanSession === value.session) {
+          observedScanSession = null;
+        }
+        scanEpoch++;
+      }
       events.onFrame(value);
+    }
+  };
+
+  /**
+   * Stops a host scan session (detaching any unpumped local lane up front, coalescing concurrent
+   * stop attempts, and draining timeouts in the background so the radio cannot leak).
+   */
+  const stopNativeScan = async (
+    session: string,
+    lane?: bleng.ScanLane | null,
+  ): Promise<void> => {
+    noteScanSession(session);
+    if (lane) {
+      await lane.detach().catch(() => {});
+    }
+    while (pendingSessionStops.has(session)) {
+      const existing = pendingSessionStops.get(session)!;
+      let stopped = false;
+      try {
+        stopped = await existing;
+      } catch (error) {
+        if (disposed) return;
+        const next = pendingSessionStops.get(session);
+        if ((next !== undefined && next !== existing) || bleng.isBlengTimeout(error)) {
+          continue;
+        }
+        throw error;
+      }
+      if (disposed || stopped) return;
+    }
+    const task = (async (): Promise<boolean> => {
+      let op: bleng.Capability<void>;
+      try {
+        op = await bleng.beginStopScan(session);
+      } catch (error) {
+        if (isScanRetiredError(error)) {
+          markScanRetired(session);
+          return true;
+        }
+        throw error;
+      }
+      try {
+        await op.wait();
+      } catch (error) {
+        if (isScanRetiredError(error)) {
+          markScanRetired(session);
+          return true;
+        }
+        if (bleng.isBlengTimeout(error)) {
+          let drainPromise!: Promise<boolean>;
+          drainPromise = (async (): Promise<boolean> => {
+            try {
+              await op.cancel().catch(() => {});
+              let settled = false;
+              let retired = false;
+              await drainTerminal(
+                () => op.wait(),
+                () => {
+                  settled = true;
+                },
+                (drainError) => {
+                  retired = isScanRetiredError(drainError);
+                },
+              );
+              if (settled || retired) {
+                markScanRetired(session);
+                if (!disposed && scan !== null && scan.session === session) {
+                  const entry = scan;
+                  scan = null;
+                  if (!entry.doneEmitted) {
+                    entry.doneEmitted = true;
+                    frame({ type: "scanDone", session });
+                  }
+                } else if (
+                  !disposed &&
+                  (scan === null || scan.session === null) &&
+                  observedScanSession === session
+                ) {
+                  frame({ type: "scanDone", session });
+                }
+                return true;
+              }
+              if (scan !== null && scan.session === session) {
+                scan = null;
+              }
+              return false;
+            } finally {
+              if (pendingSessionStops.get(session) === drainPromise) {
+                pendingSessionStops.delete(session);
+              }
+            }
+          })();
+          pendingSessionStops.set(session, drainPromise);
+        }
+        throw error;
+      }
+      markScanRetired(session);
+      return true;
+    })();
+    pendingSessionStops.set(session, task);
+    try {
+      await task;
+    } finally {
+      if (pendingSessionStops.get(session) === task) {
+        pendingSessionStops.delete(session);
+      }
     }
   };
 
@@ -211,12 +452,16 @@ export function tauriTransport(events: TransportEvents): Transport {
    */
   const pump = async <T>(
     next: () => Promise<T>,
-    project: (value: T) => ServerFrame,
+    project: (value: T) => ServerFrame | null,
     isTerminal: (value: T) => boolean,
     done?: (value: T) => void,
     active: () => boolean = () => true,
+    onError?: (error: unknown) => boolean | void,
+    budgetMs = SCAN_PULL_TIMEOUT_MS,
   ) => {
+    let earlyTimeouts = 0;
     while (!disposed && active()) {
+      const startedAt = Date.now();
       let value: T;
       try {
         value = await next();
@@ -225,12 +470,20 @@ export function tauriTransport(events: TransportEvents): Transport {
           return;
         }
         if ((error as { code?: string } | null)?.code === "bleng.timeout") {
-          continue;
+          if (Date.now() - startedAt < budgetMs / 2) {
+            earlyTimeouts += 1;
+            if (earlyTimeouts < MAX_EARLY_TIMEOUTS) continue;
+          } else {
+            earlyTimeouts = 0;
+            continue;
+          }
         }
-        frame(failureFrame(error));
-        // A failed observation does not release the native stop or disable handle.
+        if (onError?.(error) !== false) {
+          frame(failureFrame(error));
+        }
         return;
       }
+      earlyTimeouts = 0;
       if (disposed || !active()) {
         return;
       }
@@ -341,9 +594,18 @@ export function tauriTransport(events: TransportEvents): Transport {
     disposed = true;
     pending.clear();
     retiredDuringConnect.clear();
-    const activeScan = scanLane;
-    scanLane = null;
-    if (activeScan) void activeScan.detach().catch(() => {});
+    pendingSessionStops.clear();
+    retiredScans.clear();
+    highestScanSession = null;
+    const activeScan = scan;
+    scan = null;
+    if (activeScan?.lane) {
+      if (activeScan.session === null) {
+        void activeScan.lane.cancelStart().catch(() => {});
+      } else {
+        void activeScan.lane.detach().catch(() => {});
+      }
+    }
     for (const entry of subscriptions.values()) {
       void entry.lane.detach().catch(() => {});
     }
@@ -366,12 +628,90 @@ export function tauriTransport(events: TransportEvents): Transport {
     });
   };
 
+  const drainScanStart = async (target: ScanEntry, lane: bleng.ScanLane): Promise<string | null> => {
+    const startPromise = (target.startPromise ??= lane.waitUntilStarted());
+    let resolvedSession: string | null = target.session;
+    try {
+      const started = await startPromise;
+      resolvedSession = started.session;
+      target.session = started.session;
+      noteScanSession(started.session);
+      return resolvedSession;
+    } catch (error) {
+      if (!bleng.isBlengTimeout(error)) {
+        return resolvedSession;
+      }
+    }
+    await drainTerminal(
+      () => lane.waitUntilStarted(),
+      (started) => {
+        resolvedSession = started.session;
+        target.session = started.session;
+        noteScanSession(started.session);
+      },
+    );
+    return resolvedSession;
+  };
+
+  const stopFallbackScan = (): Promise<void> =>
+    enqueueScanControl(async () => {
+      if (disposed || (scan !== null && scan.session !== null)) return;
+      const startedScanEpoch = scanEpoch;
+      const view = await bleng.status();
+      if (disposed || (scan !== null && scan.session !== null) || scanEpoch !== startedScanEpoch) {
+        return;
+      }
+      if (view.scan.state === "active") {
+        const session = view.scan.session;
+        if (isRetiredScan(session)) {
+          if (observedScanSession === session) {
+            frame({ type: "scanDone", session });
+          }
+          return;
+        }
+        // If an unconfirmed local `scanStart` raced this fallback stop, wait for `begin_scan`
+        // acceptance so an accepted new scan is not cancelled while a rejected one still lets us
+        // stop the pre-existing host scan.
+        if (scan !== null && scan.session === null) {
+          const racing = scan;
+          const accepted =
+            racing.lane !== null ||
+            (await racing.lanePromise.then(
+              () => true,
+              () => false,
+            ));
+          if (disposed || (scan !== null && scan.session !== null)) return;
+          if (accepted) {
+            if (observedScanSession !== null && observedScanSession !== session) {
+              frame({ type: "scanDone", session: observedScanSession });
+            }
+            return;
+          }
+        }
+        const hadObserved = observedScanSession;
+        await stopNativeScan(session);
+        if (disposed || (scan !== null && scan.session !== null)) return;
+        if (observedScanSession !== null && observedScanSession !== session) {
+          frame({ type: "scanDone", session: observedScanSession });
+        }
+        if (
+          observedScanSession === session ||
+          (observedScanSession === null && hadObserved !== session)
+        ) {
+          frame({ type: "scanDone", session });
+        }
+      } else if (observedScanSession !== null) {
+        frame({ type: "scanDone", session: observedScanSession });
+      }
+    });
+
   const perform = async (request: ClientRequest): Promise<void> => {
     if ("connection" in request) return performLink(request);
     switch (request.type) {
       case "hello":
       case "status": {
         const version = ++snapshotVersion;
+        const startedScanEpoch = scanEpoch;
         const view = await (request.type === "hello" ? bleng.initialize() : bleng.status());
         if (disposed || version !== snapshotVersion) return;
         ownershipKnown = true;
@@ -385,7 +725,17 @@ export function tauriTransport(events: TransportEvents): Transport {
           const entry = subscriptions.get(subscription);
           return entry ? [entry.record] : [];
         });
-        frame(helloFrame(view, active));
+        const scanView: StartView["scan"] =
+          scan !== null && scan.session !== null
+            ? { state: "active", session: scan.session }
+            : scanEpoch !== startedScanEpoch
+              ? observedScanSession !== null && !isRetiredScan(observedScanSession)
+                ? { state: "active", session: observedScanSession }
+                : { state: "idle" }
+              : view.scan.state === "active" && isRetiredScan(view.scan.session)
+                ? { state: "idle" }
+                : view.scan;
+        frame(helloFrame({ ...view, scan: scanView }, active));
         return;
       }
       case "cancel": {
@@ -407,74 +757,348 @@ export function tauriTransport(events: TransportEvents): Transport {
         return;
       }
       case "scanStart": {
-        const lane = await bleng.beginScan({
+        if (scan !== null) {
+          throw new bleng.BlengError({
+            domain: "lifecycle",
+            code: "scan_active",
+            message: "a scan is already active in this window",
+          });
+        }
+        const lanePromise = bleng.beginScan({
           millis: request.millis ?? undefined,
           filters: request.filters,
         });
-        scanLane = lane;
-        // The start receipt is not a lane item: the scan is running once it is confirmed.
-        let started: bleng.ScanStartedView;
-        try {
-          started = await lane.waitUntilStarted();
-        } catch (error) {
-          if (scanLane === lane) {
-            scanLane = null;
+        const entry: ScanEntry = {
+          lanePromise,
+          lane: null,
+          session: null,
+          startPromise: null,
+          stopRequested: false,
+          stopPromise: null,
+          doneEmitted: false,
+          pumpExited: false,
+          pumpOverflowed: false,
+        };
+        scan = entry;
+        const retireUnstarted = async (lane: bleng.ScanLane): Promise<void> => {
+          await lane.cancelStart().catch(() => {});
+          const resolvedSession = await drainScanStart(entry, lane);
+          if (resolvedSession !== null && !entry.doneEmitted) {
+            await stopNativeScan(resolvedSession, lane);
+            if (!disposed && (scan === null || scan.session === null) && observedScanSession === resolvedSession) {
+              frame({ type: "scanDone", session: resolvedSession });
+            }
+          } else if (resolvedSession !== null) {
+            await lane.detach().catch(() => {});
           }
+        };
+        let lane: bleng.ScanLane;
+        try {
+          lane = await lanePromise;
+        } catch (error) {
+          if (scan === entry) scan = null;
+          if (disposed || entry.stopRequested) return;
           throw error;
         }
-        if (disposed || scanLane !== lane) {
-          void lane.detach().catch(() => {});
+        entry.lane = lane;
+        // Host accepted `begin_scan`, proving any pre-existing scan already ended natively.
+        if (!disposed && observedScanSession !== null) {
+          frame({ type: "scanDone", session: observedScanSession });
+        }
+        if (entry.stopRequested) {
+          // `scanStop` is awaiting `entry.lanePromise` and owns cancelling/stopping this lane.
+          return;
+        }
+        if (disposed || scan !== entry) {
+          void retireUnstarted(lane).catch(() => {});
+          return;
+        }
+        // The start receipt is not a lane item: the scan is running once it is confirmed.
+        const startPromise = (entry.startPromise ??= lane.waitUntilStarted());
+        let started: bleng.ScanStartedView;
+        try {
+          started = await startPromise;
+        } catch (error) {
+          const wasCurrent = scan === entry && !entry.stopRequested;
+          if (wasCurrent) scan = null;
+          if (bleng.isBlengTimeout(error) && !entry.stopRequested) {
+            void retireUnstarted(lane).catch(() => {});
+          } else if (!disposed && wasCurrent && observedScanSession !== null) {
+            frame({ type: "scanDone", session: observedScanSession });
+          }
+          if (disposed || entry.stopRequested) return;
+          throw error;
+        }
+        entry.session = started.session;
+        noteScanSession(started.session);
+        if (entry.stopRequested) {
+          // `scanStop` is awaiting `entry.startPromise` and owns stopping this exact session.
+          return;
+        }
+        if (disposed || scan !== entry) {
+          void stopNativeScan(started.session, lane).catch(() => {});
           return;
         }
         frame({ type: "scanStarted", session: started.session });
         void pump(
           () => lane.nextEvent(SCAN_PULL_TIMEOUT_MS),
-          scanFrame,
+          (event) => {
+            if (event.kind === "ended") {
+              markScanRetired(event.session);
+              if (scan === entry) scan = null;
+              if (entry.doneEmitted) return null;
+              entry.doneEmitted = true;
+            }
+            return scanFrame(event);
+          },
           (event) => event.kind === "ended",
           (event) => {
-            if (scanLane === lane) {
-              scanLane = null;
-            }
+            if (scan === entry) scan = null;
             // scanDone clears the session. The wire carries diagnostics in a separate frame.
             if (event.kind === "ended" && event.failure) {
               frame(failureFrame(event.failure));
             }
           },
+          () => !disposed && scan === entry && !entry.doneEmitted,
+          (error) => {
+            entry.pumpExited = true;
+            const overflowed =
+              bleng.isBlengError(error) &&
+              error.domain === "delivery" &&
+              error.code.endsWith("_overflow");
+            if (overflowed) {
+              entry.pumpOverflowed = true;
+            }
+            if (entry.stopRequested) {
+              // `scanStop` is stopping/detaching this session; suppress expected pull errors.
+              const detachedByStop =
+                bleng.isFailure(error) &&
+                (error.code === "delivery.detached" || error.code === "no_scan");
+              return detachedByStop ? false : undefined;
+            }
+            if (overflowed) {
+              // Overflow detaches local observation while native scanning stays active; stop it so
+              // the next scanStart does not collide with a leaked radio scan.
+              void stopNativeScan(started.session).catch(() => {});
+            }
+            const wasCurrent = scan === entry;
+            if (wasCurrent) scan = null;
+            if (wasCurrent && !entry.doneEmitted) {
+              entry.doneEmitted = true;
+              frame({ type: "scanDone", session: started.session });
+            }
+          },
+          SCAN_PULL_TIMEOUT_MS,
         );
         return;
       }
       case "scanWatch": {
         // There is one window and one owner here: `watch` is the same snapshot, not a new lease.
-        const view = await bleng.status();
-        if (view.scan.state === "active") {
-          frame({ type: "watching", session: view.scan.session });
-        } else {
-          frame({
-            type: "error",
-            category: "request",
-            domain: "input",
-            code: "no_scan",
-            message: "no scan is running in this window",
-          });
+        if (scan !== null && scan.session !== null) {
+          frame({ type: "watching", session: scan.session });
+          return;
         }
+        await enqueueScanControl(async () => {
+          if (disposed) return;
+          if (scan !== null && scan.session !== null) {
+            frame({ type: "watching", session: scan.session });
+            return;
+          }
+          const startedScanEpoch = scanEpoch;
+          const view = await bleng.status();
+          if (disposed || (scan !== null && scan.session !== null) || scanEpoch !== startedScanEpoch) {
+            return;
+          }
+          if (view.scan.state === "active" && !isRetiredScan(view.scan.session)) {
+            frame({ type: "watching", session: view.scan.session });
+          } else {
+            frame({
+              type: "error",
+              category: "request",
+              domain: "input",
+              code: "no_scan",
+              message: "no scan is running in this window",
+            });
+          }
+        });
         return;
       }
       case "scanStop": {
-        const lane = scanLane;
-        if (lane) {
-          await run(lane.beginStop());
-          if (scanLane === lane) {
-            scanLane = null;
+        const entry = scan;
+        if (entry) {
+          while (entry.stopPromise) {
+            const current = entry.stopPromise;
+            try {
+              await current;
+            } catch (error) {
+              if (disposed) return;
+              if (entry.stopPromise !== null && entry.stopPromise !== current) {
+                continue;
+              }
+              if (scan !== entry) {
+                if (bleng.isBlengTimeout(error) && (scan === null || scan.lane === null)) {
+                  await stopFallbackScan();
+                }
+                return;
+              }
+              if (entry.stopPromise === null && bleng.isBlengTimeout(error)) {
+                continue;
+              }
+              throw error;
+            }
+            if (disposed) return;
+            if (scan !== entry) {
+              if (entry.session !== null && !entry.doneEmitted && !isRetiredScan(entry.session)) {
+                // Startup-phase timeout drain ended non-retiring and cleared `scan`; retry stop.
+                await stopNativeScan(entry.session);
+                if (!disposed && !entry.doneEmitted) {
+                  entry.doneEmitted = true;
+                  frame({ type: "scanDone", session: entry.session });
+                }
+              }
+              return;
+            }
           }
+          entry.stopRequested = true;
+          const stopTask = (async () => {
+            let lane = entry.lane;
+            if (lane === null) {
+              try {
+                lane = await entry.lanePromise;
+                entry.lane = lane;
+                if (!disposed && observedScanSession !== null) {
+                  frame({ type: "scanDone", session: observedScanSession });
+                }
+              } catch {
+                if (scan === entry) scan = null;
+                if (!disposed) {
+                  await stopFallbackScan();
+                }
+                return;
+              }
+            }
+            if (entry.session === null) {
+              await lane.cancelStart().catch(() => {});
+              const resolvedSession = await drainScanStart(entry, lane);
+              if (resolvedSession !== null && !entry.doneEmitted) {
+                try {
+                  await stopNativeScan(resolvedSession, lane);
+                } catch (error) {
+                  const drainPromise = pendingSessionStops.get(resolvedSession);
+                  if (bleng.isBlengTimeout(error) && drainPromise !== undefined) {
+                    entry.stopPromise = drainPromise.then(() => undefined);
+                  } else if (scan === entry) {
+                    scan = null;
+                  }
+                  throw error;
+                }
+                const wasCurrent = scan === entry;
+                if (wasCurrent) scan = null;
+                if ((wasCurrent || (scan === null && observedScanSession === resolvedSession)) && !entry.doneEmitted) {
+                  entry.doneEmitted = true;
+                  frame({ type: "scanDone", session: resolvedSession });
+                }
+              } else {
+                if (resolvedSession !== null) {
+                  await lane.detach().catch(() => {});
+                }
+                const wasCurrent = scan === entry;
+                if (wasCurrent) scan = null;
+                if (!disposed && wasCurrent && resolvedSession === null && observedScanSession !== null) {
+                  frame({ type: "scanDone", session: observedScanSession });
+                }
+              }
+              return;
+            }
+            const finishActiveStop = async () => {
+              markScanRetired(entry.session!);
+              await lane.detach().catch(() => {});
+              const wasCurrent = scan === entry;
+              if (wasCurrent) scan = null;
+              if (wasCurrent && !entry.doneEmitted) {
+                entry.doneEmitted = true;
+                frame({ type: "scanDone", session: entry.session! });
+              }
+            };
+            const handleActiveStopFailure = async () => {
+              if (entry.pumpExited) {
+                await lane.detach().catch(() => {});
+                const wasCurrent = scan === entry;
+                if (wasCurrent) scan = null;
+                if (entry.pumpOverflowed) {
+                  void stopNativeScan(entry.session!).catch(() => {});
+                }
+                if (wasCurrent && !entry.doneEmitted) {
+                  entry.doneEmitted = true;
+                  frame({ type: "scanDone", session: entry.session! });
+                }
+              } else {
+                entry.stopRequested = false;
+                entry.stopPromise = null;
+              }
+            };
+            // Keep `scan === entry` until `beginStop()` settles so a transient stop error does
+            // not detach or kill the pump and strand the UI in `scanning: true`.
+            let stopOp: bleng.Capability<void>;
+            try {
+              stopOp = await lane.beginStop();
+            } catch (error) {
+              if (isScanRetiredError(error)) {
+                await finishActiveStop();
+                return;
+              }
+              await handleActiveStopFailure();
+              throw error;
+            }
+            try {
+              await stopOp.wait();
+            } catch (error) {
+              if (isScanRetiredError(error)) {
+                await finishActiveStop();
+                return;
+              }
+              if (bleng.isBlengTimeout(error)) {
+                const drainTask = (async () => {
+                  await stopOp.cancel().catch(() => {});
+                  let settled = false;
+                  let retired = false;
+                  await drainTerminal(
+                    () => stopOp.wait(),
+                    () => {
+                      settled = true;
+                    },
+                    (drainError) => {
+                      retired = isScanRetiredError(drainError);
+                    },
+                  );
+                  if (settled || retired) {
+                    markScanRetired(entry.session!);
+                    await lane.detach().catch(() => {});
+                    const wasCurrent = scan === entry;
+                    if (wasCurrent) scan = null;
+                    if (wasCurrent && !entry.doneEmitted) {
+                      entry.doneEmitted = true;
+                      frame({ type: "scanDone", session: entry.session! });
+                    } else if (!disposed && scan === null && observedScanSession === entry.session) {
+                      frame({ type: "scanDone", session: entry.session! });
+                    }
+                  } else {
+                    await handleActiveStopFailure();
+                  }
+                })();
+                entry.stopPromise = drainTask;
+                throw error;
+              }
+              await handleActiveStopFailure();
+              throw error;
+            }
+            await finishActiveStop();
+          })();
+          entry.stopPromise = stopTask;
+          await stopTask;
           return;
         }
-        // After webview reload or scanWatch, no local ScanLane exists; stop via session status.
-        const view = await bleng.status();
-        if (view.scan.state === "active") {
-          const activeSession = view.scan.session;
-          await run(bleng.beginStopScan(activeSession));
-          frame({ type: "scanDone", session: activeSession });
-        }
+        await stopFallbackScan();
         return;
       }
       case "connect": {
@@ -484,8 +1108,15 @@ export function tauriTransport(events: TransportEvents): Transport {
           ? bleng.beginAutoConnect(request.peripheral)
           : bleng.beginConnect(request.peripheral);
         pending.set(key, submission);
+        const clearPending = () => {
+          if (pending.get(key) === submission) {
+            pending.delete(key);
+            if (!pending.size) retiredDuringConnect.clear();
+          }
+        };
+        let op: bleng.Capability<bleng.ConnectionView> | undefined;
         try {
-          const op = await submission;
+          op = await submission;
           const { connection } = await op.wait(request.timeoutMs ?? undefined);
           if (disposed) return;
           let confirmed = true;
@@ -493,6 +1124,7 @@ export function tauriTransport(events: TransportEvents): Transport {
             const version = snapshotVersion;
             const view = await bleng.status();
             if (disposed) return;
+            if (view.scan.state === "active") noteScanSession(view.scan.session);
             confirmed = evictedThrough <= version && view.connections.some((item) => item.connection === connection);
           }
           if (!confirmed || (retiredDuringConnect.get(connection) ?? 0) > started) {
@@ -500,16 +1132,30 @@ export function tauriTransport(events: TransportEvents): Transport {
           }
           ownershipKnown = true;
           snapshotVersion++;
-          linkFor(connection);
+          const link = linkFor(connection);
+          clearPending();
           frame({
             type: "connected",
             connection,
             ...(request.requestId != null ? { requestId: request.requestId } : {}),
           });
-          if (!disposed) watchLinkEnd(connection);
+          if (!disposed && links.get(connection) === link) watchLinkEnd(connection);
+        } catch (error) {
+          if (op && bleng.isBlengTimeout(error)) {
+            const pendingOp = op;
+            void (async () => {
+              await pendingOp.cancel().catch(() => {});
+              await drainTerminal(
+                () => pendingOp.wait(),
+                async (late) => {
+                  await run(bleng.beginDisconnect(late.connection)).catch(() => {});
+                },
+              );
+            })();
+          }
+          throw error;
         } finally {
-          pending.delete(key);
-          if (!pending.size) retiredDuringConnect.clear();
+          clearPending();
         }
         return;
       }
@@ -720,7 +1366,18 @@ export function tauriTransport(events: TransportEvents): Transport {
       }
       case "createBond": {
         const bondOp = await bleng.beginBond(request.connection, request.pin ?? undefined);
-        const bond = await bondOp.wait(request.timeoutMs ?? undefined);
+        let bond: bleng.BondView;
+        try {
+          bond = await bondOp.wait(request.timeoutMs ?? undefined);
+        } catch (error) {
+          if (bleng.isBlengTimeout(error)) {
+            void (async () => {
+              await bondOp.cancel().catch(() => {});
+              await drainTerminal(() => bondOp.wait());
+            })();
+          }
+          throw error;
+        }
         publish({ type: "bondState", connection, state: bond.state });
         return;
       }
@@ -729,7 +1386,6 @@ export function tauriTransport(events: TransportEvents): Transport {
         publish({ type: "bondState", connection, state: bond.state });
         return;
       }
-
       case "subscribe": {
         const lane = await bleng.beginSubscription(
           {
@@ -739,10 +1395,34 @@ export function tauriTransport(events: TransportEvents): Transport {
           },
           request.mode,
         );
-        const confirmed = await lane.waitUntilEnabled();
+        let confirmed: bleng.SubscriptionView;
+        try {
+          confirmed = await lane.waitUntilEnabled();
+        } catch (error) {
+          if (bleng.isBlengTimeout(error)) {
+            void (async () => {
+              await lane.cancelEnable().catch(() => {});
+              await drainTerminal(
+                () => lane.waitUntilEnabled(),
+                async () => {
+                  try {
+                    await run(lane.beginDisable()).catch(() => {});
+                  } finally {
+                    await lane.detach().catch(() => {});
+                  }
+                },
+              );
+            })();
+          }
+          throw error;
+        }
         if (current()) activateSession(link, request.session);
         else if (disposed || links.get(connection) !== link || link.gatt.unverifiedSession !== request.session) {
-          void lane.detach().catch(() => {});
+          void run(lane.beginDisable())
+            .catch(() => {})
+            .finally(() => {
+              void lane.detach().catch(() => {});
+            });
           return;
         }
         const record = {
@@ -754,13 +1434,24 @@ export function tauriTransport(events: TransportEvents): Transport {
         for (const [id, previous] of subscriptions) {
           if (previous.record.connection !== connection || previous.record.characteristic !== request.characteristic) continue;
           if (!newerResourceId(record.subscription, id)) {
-            void lane.detach().catch(() => {});
+            void run(lane.beginDisable())
+              .catch(() => {})
+              .finally(() => {
+                void lane.detach().catch(() => {});
+              });
             return;
           }
           subscriptions.delete(id);
           void previous.lane.detach().catch(() => {});
         }
-        const entry = { lane, record };
+        const entry: SubscriptionEntry = {
+          lane,
+          record,
+          disabling: false,
+          disablePromise: null,
+          endedEmitted: false,
+          pumpRetired: false,
+        };
         snapshotVersion++;
         subscriptions.set(record.subscription, entry);
         frame({ type: "subscribed", ...record, actualMode: confirmed.actualMode });
@@ -768,14 +1459,44 @@ export function tauriTransport(events: TransportEvents): Transport {
           () => lane.nextEvent(NOTIFICATION_PULL_TIMEOUT_MS),
           (event) => {
             if (event.kind === "ended") {
-              subscriptions.delete(record.subscription);
+              if (subscriptions.get(record.subscription) === entry) {
+                subscriptions.delete(record.subscription);
+              }
               if (event.reason === "gattInvalidated") invalidateSession(link);
+              if (entry.endedEmitted) return null;
+              entry.endedEmitted = true;
             }
             return notificationFrame(event);
           },
           (event) => event.kind === "ended",
           undefined,
-          () => current() && subscriptions.get(record.subscription) === entry,
+          () => !disposed && links.get(connection) === link && subscriptions.get(record.subscription) === entry && !entry.endedEmitted,
+          (error) => {
+            const retired =
+              bleng.isFailure(error) &&
+              (error.code === "delivery.detached" || error.code === "no_subscription");
+            if (retired) {
+              entry.pumpRetired = true;
+            }
+            if (entry.disabling && retired) {
+              // Host `retire_subscription_and_detach` completes before `wait_operation` replies;
+              // suppress the expected pull error and let `unsubscribe` (or its drain) emit once.
+              return false;
+            }
+            if (retired) {
+              const wasCurrent = subscriptions.get(record.subscription) === entry;
+              if (wasCurrent) {
+                subscriptions.delete(record.subscription);
+              }
+              if (wasCurrent && !entry.endedEmitted) {
+                entry.endedEmitted = true;
+                frame({ type: "unsubscribed", subscription: record.subscription });
+              }
+              return false;
+            }
+            return true;
+          },
+          NOTIFICATION_PULL_TIMEOUT_MS,
         );
         return;
       }
@@ -784,10 +1505,96 @@ export function tauriTransport(events: TransportEvents): Transport {
         if (!entry || entry.record.connection !== request.connection || entry.record.session !== request.session) {
           throw new bleng.BlengError({ domain: "input", code: "no_subscription", message: "No matching subscription in this window" });
         }
-        await run(entry.lane.beginDisable());
-        if (!current() || subscriptions.get(request.subscription) !== entry) return;
-        subscriptions.delete(request.subscription);
-        frame({ type: "unsubscribed", subscription: request.subscription });
+        while (entry.disablePromise) {
+          const current = entry.disablePromise;
+          try {
+            await current;
+          } catch (error) {
+            if (
+              disposed ||
+              links.get(connection) !== link ||
+              subscriptions.get(request.subscription) !== entry
+            ) {
+              return;
+            }
+            if (
+              entry.disablePromise !== current &&
+              (entry.disablePromise !== null || bleng.isBlengTimeout(error))
+            ) {
+              continue;
+            }
+            throw error;
+          }
+          if (
+            disposed ||
+            links.get(connection) !== link ||
+            subscriptions.get(request.subscription) !== entry
+          ) {
+            return;
+          }
+        }
+        entry.disabling = true;
+        const finishUnsubscribed = () => {
+          void entry.lane.detach().catch(() => {});
+          const wasCurrent = subscriptions.get(request.subscription) === entry;
+          if (wasCurrent) {
+            subscriptions.delete(request.subscription);
+          }
+          if (wasCurrent && !disposed && links.get(connection) === link && !entry.endedEmitted) {
+            entry.endedEmitted = true;
+            frame({ type: "unsubscribed", subscription: request.subscription });
+          }
+        };
+        const task = (async () => {
+          let disableOp: bleng.Capability<void>;
+          try {
+            disableOp = await entry.lane.beginDisable();
+          } catch (error) {
+            if (entry.pumpRetired || isSubscriptionRetiredError(error)) {
+              finishUnsubscribed();
+            } else {
+              entry.disabling = false;
+              entry.disablePromise = null;
+            }
+            throw error;
+          }
+          try {
+            await disableOp.wait();
+          } catch (error) {
+            if (bleng.isBlengTimeout(error)) {
+              const drainTask = (async () => {
+                await disableOp.cancel().catch(() => {});
+                let settled = false;
+                let retiredByError = false;
+                await drainTerminal(
+                  () => disableOp.wait(),
+                  () => {
+                    settled = true;
+                  },
+                  (drainError) => {
+                    retiredByError = isSubscriptionRetiredError(drainError);
+                  },
+                );
+                if (settled || entry.pumpRetired || retiredByError) {
+                  finishUnsubscribed();
+                } else {
+                  entry.disabling = false;
+                  entry.disablePromise = null;
+                }
+              })();
+              entry.disablePromise = drainTask;
+            } else if (entry.pumpRetired || isSubscriptionRetiredError(error)) {
+              finishUnsubscribed();
+            } else {
+              entry.disabling = false;
+              entry.disablePromise = null;
+            }
+            throw error;
+          }
+          finishUnsubscribed();
+        })();
+        entry.disablePromise = task;
+        await task;
         return;
       }
 

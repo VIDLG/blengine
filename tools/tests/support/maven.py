@@ -1,5 +1,6 @@
 """Synthetic Maven artifacts for packaging and release-note tests."""
 
+import hashlib
 from pathlib import Path
 
 
@@ -15,7 +16,8 @@ def write_maven_repo(root: Path, coordinates: list[tuple[str, str, str]]) -> Non
         (directory / f"{artifact}-{version}.module").write_text(
             "{}\n", encoding="utf-8"
         )
-        (directory / f"{artifact}-{version}.aar").write_bytes(b"not really an aar")
+        aar_bytes = b"not really an aar"
+        (directory / f"{artifact}-{version}.aar").write_bytes(aar_bytes)
         (directory / f"{artifact}-{version}.aar.sha256").write_text(
-            "0" * 64, encoding="utf-8"
+            hashlib.sha256(aar_bytes).hexdigest(), encoding="utf-8"
         )

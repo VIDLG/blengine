@@ -16,6 +16,8 @@
 
 每次运行 `python -m tools.rf` 与 `python -m tools.rf.evidence` 均应使用全新进程。在导入 `nrfix` 之前，[`tools/fixture_runtime.py`](../../tools/fixture_runtime.py)（`rf_runtime()`）会拒绝预先加载的 `nrfix` / `nrftest` 模块，校验 wheel SHA-256 与原生二进制头（macOS 下为 Mach-O 架构校验），逐字节比对已安装文件，并在整条命令期间隔离字节码缓存。
 
+所有调用方共享同一物理锁根目录（`~/.cache/nrfix/resource-locks/`），按规范 J-Link / nRF 序号互斥。设备被占用或身份不匹配时在打开串口前失败即闭环；禁止在已租用 DK 上并发开启第二条传输，也不要认领未知 peer。详见[外设夹具的职责划分](../../docs/research/peripheral/peripheral-provider-ownership.zh-CN.md)。
+
 更新固定的 `nrfix` wheel 时按以下步骤执行：
 
 1. 将受审 wheel 复制到 `tests/peripherals/wheels/<小写sha256>/`。

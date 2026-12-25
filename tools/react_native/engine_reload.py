@@ -15,7 +15,9 @@ import sys
 import uuid
 from pathlib import Path
 
+from tools.platform.android import sdk as android_sdk
 from tools.platform.android.bluetooth_permissions import AndroidBluetoothPermissionScope
+from tools.platform.android.state_control import AndroidRadioController
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -53,20 +55,35 @@ def main(argv: list[str] | None = None) -> int:
     evidence = args.output.absolute() / run_id
     evidence.mkdir(parents=True, exist_ok=True)
 
+    phone = AndroidRadioController(args.device, run_id, evidence / "phone.json")
     scope = AndroidBluetoothPermissionScope(
         device=args.device,
         run_id=run_id,
         evidence_path=evidence / "permission-scope.json",
         package=args.app_id,
-        # This lane owns permissions only: no radio lease, fixture or app lifecycle.
-        phone_guard=lambda: None,
+        phone_guard=phone.require_owner,
         use_root=args.use_root,
     )
+    phone.acquire()
 
     status = 1
     primary_error: BaseException | None = None
     cleanup_errors: list[str] = []
     try:
+        # Ensure the app package exists before reading/granting its permission baseline on a
+        # fresh device, while keeping the phone lease held across installation and teardown.
+        phone.require_owner()
+        with (evidence / "install-app.log").open("w", encoding="utf-8") as install_log:
+            android_sdk.install_apk(
+                args.device,
+                args.app_apk.absolute(),
+                log=install_log,
+                test_only=False,
+                use_root=args.use_root,
+                grant=False,
+                require_owner=phone.require_owner,
+                cwd=PROJECT_ROOT,
+            )
         scope.prep()
         command = [
             sys.executable,
@@ -76,8 +93,6 @@ def main(argv: list[str] | None = None) -> int:
             "physical",
             "--serial",
             args.device,
-            "--app-apk",
-            str(args.app_apk.absolute()),
             "--test-apk",
             str(args.test_apk.absolute()),
             "--test-component",
@@ -98,13 +113,25 @@ def main(argv: list[str] | None = None) -> int:
         primary_error = error
         raise
     finally:
-        cleanup_errors = scope.finish(primary_error)
+
+        def _finalize_scope() -> None:
+            scope_errors = scope.finish(primary_error)
+            if scope_errors:
+                raise RuntimeError("; ".join(scope_errors))
+
+        cleanup_errors = list(
+            phone.finish_app_observation(primary_error, finalize_owned=_finalize_scope)
+        )
+        if cleanup_errors:
+            detail = "; ".join(cleanup_errors)
+            print(
+                f"engine_reload_gate=cleanup_failed {detail}",
+                file=sys.stderr,
+            )
+            if primary_error is not None:
+                primary_error.add_note(f"engine_reload cleanup failed: {detail}")
 
     if cleanup_errors:
-        print(
-            "engine_reload_gate=cleanup_failed " + "; ".join(cleanup_errors),
-            file=sys.stderr,
-        )
         status = status or 2
     print(f"engine_reload_gate={'passed' if status == 0 else 'failed'} run_id={run_id}")
     return status

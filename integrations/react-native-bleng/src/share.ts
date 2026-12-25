@@ -1,4 +1,5 @@
-import { isBlengTimeout } from './operation'
+import { BlengOperationError, isBlengTimeout } from './operation'
+import { validateOptionalDuration } from './shared-js'
 
 /**
  * Multicast one native lane without a second native pull.
@@ -52,12 +53,17 @@ export function shareLane<TEvent>(
   options: ShareLaneOptions = {},
 ): SharedLane<TEvent> {
   const listeners = new Set<(event: TEvent) => void>()
-  const timeoutMs = options.timeoutMs ?? 30_000
+  const timeoutMs =
+    validateOptionalDuration(options.timeoutMs, 'timeoutMs', BlengOperationError) ?? 30_000
   let stopped = false
+  let closed = false
   let terminal: TEvent | null = null
 
   const emit = (event: TEvent): void => {
     for (const listener of [...listeners]) {
+      if (closed) {
+        break
+      }
       try {
         listener(event)
       } catch {
@@ -80,6 +86,7 @@ export function shareLane<TEvent>(
         }
         // A non-timeout error stops the drain loop instead of manufacturing a synthetic event.
         stopped = true
+        listeners.clear()
         try {
           options.onError?.(error)
         } catch {
@@ -97,6 +104,7 @@ export function shareLane<TEvent>(
       }
       emit(event)
       if (isTerminal) {
+        listeners.clear()
         return
       }
     }
@@ -122,6 +130,8 @@ export function shareLane<TEvent>(
     },
     close() {
       stopped = true
+      closed = true
+      terminal = null
       listeners.clear()
       try {
         lane.detach?.()

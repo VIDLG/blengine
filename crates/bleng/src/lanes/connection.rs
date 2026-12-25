@@ -32,6 +32,7 @@ pub struct ConnectionEnd {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
     Connecting,
+    ConnectFailed,
     Linked(ConnectionId),
     Ended(ConnectionEnd),
     Closed,
@@ -125,6 +126,19 @@ impl ConnectionLane {
         self.changed.notify_one();
     }
 
+    /// Prevents a failed connect attempt from later binding to a zombie `Connected` callback.
+    pub(crate) fn mark_connect_failed(&self, connect: CommandId) {
+        if connect != self.connect_command_id {
+            return;
+        }
+        let mut state = self.lock();
+        if matches!(state.phase, Phase::Connecting) {
+            state.phase = Phase::ConnectFailed;
+            state.operator_disconnect = None;
+            state.failed_operator_disconnect = None;
+        }
+    }
+
     /// Records that the operator has an admitted disconnect in flight for `connection`.
     pub(crate) fn expect_operator_disconnect(&self, connect: CommandId, connection: ConnectionId) {
         if connect != self.connect_command_id {
@@ -132,7 +146,7 @@ impl ConnectionLane {
         }
         let mut state = self.lock();
         match state.phase {
-            Phase::Ended(_) | Phase::Closed => return,
+            Phase::Ended(_) | Phase::Closed | Phase::ConnectFailed => return,
             Phase::Linked(linked) if linked != connection => return,
             Phase::Connecting | Phase::Linked(_) => {}
         }
@@ -145,9 +159,13 @@ impl ConnectionLane {
     /// a delayed `ConnectionStateChanged(Some(command_id), Err)` still resolves as `Requested`.
     pub(crate) fn clear_operator_disconnect(
         &self,
+        connect: CommandId,
         connection: ConnectionId,
         failed_command: Option<CommandId>,
     ) {
+        if connect != self.connect_command_id {
+            return;
+        }
         let mut state = self.lock();
         if state.operator_disconnect == Some(connection) {
             state.operator_disconnect = None;
@@ -156,7 +174,7 @@ impl ConnectionLane {
             && match state.phase {
                 Phase::Connecting => true,
                 Phase::Linked(linked) => linked == connection,
-                Phase::Ended(_) | Phase::Closed => false,
+                Phase::Ended(_) | Phase::Closed | Phase::ConnectFailed => false,
             }
         {
             state.failed_operator_disconnect = Some((connection, command_id));
@@ -199,7 +217,7 @@ impl ConnectionLane {
                 match &state.phase {
                     Phase::Ended(end) => return Ok(end.clone()),
                     Phase::Closed => return Err(RetainedLaneError::Unavailable),
-                    Phase::Connecting | Phase::Linked(_) => {}
+                    Phase::Connecting | Phase::ConnectFailed | Phase::Linked(_) => {}
                 }
             }
             changed.await;
@@ -220,7 +238,7 @@ fn transition(
         ConnectionEndReason::Unrequested
     };
     match phase {
-        Phase::Ended(_) | Phase::Closed => None,
+        Phase::Ended(_) | Phase::Closed | Phase::ConnectFailed => None,
         Phase::Connecting => match result {
             ConnectionStateResult::Ok {
                 state: ConnectionState::Connected,

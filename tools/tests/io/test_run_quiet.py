@@ -225,6 +225,120 @@ class RunQuietTests(unittest.TestCase):
                     runner.kill()
                     runner.communicate(timeout=5)
 
+    def test_sigterm_during_install_teardown_and_restore_never_orphans_or_leaks_handler(
+        self,
+    ) -> None:
+        import signal
+        from unittest.mock import MagicMock, patch
+
+        from tools.io import run_quiet
+
+        orig_handler = signal.getsignal(signal.SIGTERM)
+        real_signal = signal.signal
+
+        # 1. SIGTERM arriving during handler installation (before original_term is stored)
+        #    is deferred, skips spawning Popen, restores original_term, and exits 143.
+        def _signal_with_term_on_install(sig: int, handler: object) -> object:
+            prev = real_signal(sig, handler)
+            if sig == signal.SIGTERM and callable(handler):
+                signal.raise_signal(signal.SIGTERM)
+            return prev
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "install.log"
+            with (
+                log.open("w", encoding="utf-8") as stream,
+                patch.object(
+                    run_quiet.signal,
+                    "signal",
+                    side_effect=_signal_with_term_on_install,
+                ),
+                patch.object(run_quiet.subprocess, "Popen") as popen_mock,
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                run_quiet._run_without_terminal(["true"], stream)
+            self.assertEqual(ctx.exception.code, 128 + int(signal.SIGTERM))
+            popen_mock.assert_not_called()
+            self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
+        # 2. A second SIGTERM arriving inside except's `signal.signal(SIGTERM, SIG_IGN)` wrapper
+        #    must NOT abort PGID teardown or leave SIGTERM unrestored.
+        def _signal_with_term_on_ign(sig: int, handler: object) -> object:
+            if sig == signal.SIGTERM and handler == signal.SIG_IGN:
+                signal.raise_signal(signal.SIGTERM)
+            return real_signal(sig, handler)
+
+        fake_proc = MagicMock()
+        fake_proc.pid = 424242
+        alive = {"running": True}
+
+        def _poll() -> int | None:
+            return None if alive["running"] else 0
+
+        def _wait(timeout: float | None = None) -> int:
+            del timeout
+            if not killpg_mock.called:
+                raise SystemExit(128 + int(signal.SIGTERM))
+            alive["running"] = False
+            return 0
+
+        def _killpg(_pid: int, sig: int) -> None:
+            if sig == signal.SIGTERM:
+                alive["running"] = False
+            elif sig == 0 and not alive["running"]:
+                raise ProcessLookupError
+
+        fake_proc.poll.side_effect = _poll
+        fake_proc.wait.side_effect = _wait
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "ign.log"
+            with (
+                log.open("w", encoding="utf-8") as stream,
+                patch.object(
+                    run_quiet.signal, "signal", side_effect=_signal_with_term_on_ign
+                ),
+                patch.object(run_quiet.subprocess, "Popen", return_value=fake_proc),
+                patch.object(
+                    run_quiet.os, "killpg", side_effect=_killpg
+                ) as killpg_mock,
+                self.assertRaises(SystemExit) as ctx2,
+            ):
+                run_quiet._run_without_terminal(["sleep", "60"], stream)
+            self.assertEqual(ctx2.exception.code, 128 + int(signal.SIGTERM))
+            self.assertTrue(
+                any(
+                    call.args == (424242, signal.SIGTERM)
+                    for call in killpg_mock.call_args_list
+                ),
+                f"expected PGID SIGTERM in {killpg_mock.call_args_list}",
+            )
+            self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
+        # 3. SIGTERM arriving during normal-exit restore restores original_term and exits 143.
+        def _signal_with_term_on_restore(sig: int, handler: object) -> object:
+            if sig == signal.SIGTERM and handler is orig_handler:
+                signal.raise_signal(signal.SIGTERM)
+            return real_signal(sig, handler)
+
+        ok_proc = MagicMock()
+        ok_proc.pid = 424243
+        ok_proc.wait.return_value = 0
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "restore.log"
+            with (
+                log.open("w", encoding="utf-8") as stream,
+                patch.object(
+                    run_quiet.signal,
+                    "signal",
+                    side_effect=_signal_with_term_on_restore,
+                ),
+                patch.object(run_quiet.subprocess, "Popen", return_value=ok_proc),
+                self.assertRaises(SystemExit) as ctx3,
+            ):
+                run_quiet._run_without_terminal(["true"], stream)
+            self.assertEqual(ctx3.exception.code, 128 + int(signal.SIGTERM))
+            self.assertIs(signal.getsignal(signal.SIGTERM), orig_handler)
+
 
 if __name__ == "__main__":
     unittest.main()

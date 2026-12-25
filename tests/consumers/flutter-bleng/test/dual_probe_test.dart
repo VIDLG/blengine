@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
+import 'package:flutter_bleng_host/scene/dual_probe.dart';
 import 'package:flutter_bleng_host/scene/scene_bridge.dart';
 import 'package:flutter_bleng_host/scene/scene_harness_registry.dart';
 import 'package:flutter_bleng_host/scene/scene_runner.dart';
@@ -251,6 +253,7 @@ void main() {
             'begin 42/1',
             'wait 42/1',
           ],
+          'disconnect 42',
           'close',
         ]);
         final steps = plan['steps'] as List<Map<String, Object?>>;
@@ -347,8 +350,10 @@ void main() {
       final receipt = await central.run(_plan(true));
       expect(receipt['failure'], contains('fixture failed'));
       expect(central.calls, isNot(contains('discover 17')));
-      expect(central.calls.sublist(central.calls.length - 2), [
+      expect(central.calls.sublist(central.calls.length - 4), [
         'cancel 42/1',
+        'disconnect 17',
+        'disconnect 42',
         'close',
       ]);
     },
@@ -391,5 +396,43 @@ void main() {
     final receipt = await central.run(plan);
     expect(receipt['verdict'], 'failed');
     expect(central.calls, isEmpty);
+  });
+
+  test('late _createCentral resolution after timeout is closed cleanly on cleanup', () async {
+    final central = _Central();
+    final completer = Completer<BlengCentral>();
+    final probe = DualProbe(() => completer.future);
+    final plan = _plan(false);
+    final steps = (plan['steps'] as List).cast<Map<String, Object?>>();
+    expect(probe.prepare(plan, steps), isNull);
+
+    await expectLater(
+      probe.run('open', 5),
+      throwsA(isA<TimeoutException>()),
+    );
+    completer.complete(central);
+    await probe.cleanup();
+    expect(central.isClosed, isTrue);
+    expect(central.calls, ['close']);
+  });
+
+  test('failing late _createCentral cleanup after timeout surfaces from cleanup()', () async {
+    final central = _Central()..failClose = true;
+    final completer = Completer<BlengCentral>();
+    final probe = DualProbe(() => completer.future);
+    final plan = _plan(false);
+    final steps = (plan['steps'] as List).cast<Map<String, Object?>>();
+    expect(probe.prepare(plan, steps), isNull);
+
+    await expectLater(
+      probe.run('open', 5),
+      throwsA(isA<TimeoutException>()),
+    );
+    completer.complete(central);
+    await expectLater(
+      probe.cleanup(),
+      throwsA(isA<StateError>()),
+    );
+    expect(central.calls, ['close']);
   });
 }

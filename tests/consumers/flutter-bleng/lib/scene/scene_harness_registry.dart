@@ -15,7 +15,7 @@ class HarnessNode {
 
 class SceneHarnessRegistry {
   final Map<String, HarnessNode> _nodes = <String, HarnessNode>{};
-  Future<void> Function()? _resetHandler;
+  Future<bool> Function()? _resetHandler;
 
   void registerNode(String id, HarnessNode node) {
     _nodes[id] = node;
@@ -27,15 +27,16 @@ class SceneHarnessRegistry {
 
   HarnessNode? getNode(String id) => _nodes[id];
 
-  void setResetHandler(Future<void> Function()? handler) {
+  void setResetHandler(Future<bool> Function()? handler) {
     _resetHandler = handler;
   }
 
-  Future<void> resetSurface() async {
+  Future<bool> resetSurface() async {
     final handler = _resetHandler;
     if (handler != null) {
-      await handler();
+      return await handler();
     }
+    return true;
   }
 
   void clear() {

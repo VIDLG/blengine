@@ -27,6 +27,100 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _receipt_driver_for_kind(driver_kind: str) -> str:
+    for target, kinds in evidence.DRIVER_KINDS_BY_TARGET.items():
+        if driver_kind in kinds:
+            return evidence.RECEIPT_DRIVER_BY_TARGET[target]
+    raise ValueError(f"unknown driver_kind: {driver_kind!r}")
+
+
+def _write_driver_record(
+    driver_dir: Path,
+    *,
+    scene: evidence.SceneEvidence,
+    run_id: str,
+    driver_kind: str,
+    device: str,
+    app_id: str,
+    artifact_key: str,
+    artifact_sha256: str,
+    peer_hold: dict | None = None,
+) -> Path:
+    driver_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    receipt_driver = _receipt_driver_for_kind(driver_kind)
+    receipt_doc = {
+        "schema_version": 1,
+        "driver": receipt_driver,
+        "run_id": run_id,
+        "scene": scene.name,
+        "verdict": "passed",
+        "failure": None,
+        "steps": [],
+        "observations": {},
+    }
+    scene_name = f"scene-{scene.name}.json"
+    scene_path = driver_dir / scene_name
+    publish_new_json(
+        scene_path,
+        {
+            "schema_version": 1,
+            "run_id": run_id,
+            "plan": scene.name,
+            "status": "passed",
+            "failure": None,
+            "receipt": receipt_doc,
+        },
+    )
+    phases = []
+    for phase in driver.phases_for(scene):
+        slug = phase.name.replace(":", "-")
+        phase_file = f"phase-{slug}.json"
+        receipt_file = f"receipt-{slug}.json"
+        phase_path = driver_dir / phase_file
+        receipt_path = driver_dir / receipt_file
+        publish_new_json(
+            phase_path,
+            {
+                "schema_version": 1,
+                "run_id": run_id,
+                "plan": scene.name,
+                "status": "passed",
+                "failure": None,
+                "receipt": receipt_doc,
+            },
+        )
+        publish_new_json(receipt_path, receipt_doc)
+        phases.append(
+            {
+                "name": phase.name,
+                "status": "passed",
+                "result": phase_file,
+                "result_sha256": _sha256(phase_path),
+                "receipt": receipt_file,
+                "receipt_sha256": _sha256(receipt_path),
+            }
+        )
+    record: dict = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "kind": driver_kind,
+        "driver": receipt_driver,
+        "session_id": f"{driver_kind}:{run_id}",
+        "device_sha256": evidence.device_digest(device),
+        "app_id": app_id,
+        artifact_key: artifact_sha256,
+        "plan": scene.name,
+        "scene_artifact": {"path": scene_name, "sha256": _sha256(scene_path)},
+        "phases": phases,
+        "status": "passed",
+    }
+    if peer_hold is not None:
+        record["peer_hold"] = peer_hold
+    record_path = driver_dir / "record.json"
+    publish_new_json(record_path, record)
+    return record_path
+
+
 def _idle_inspection(
     *, image: str = "a" * 64, profile: str = DEFAULT_PROFILE_SHA
 ) -> dict:
@@ -212,23 +306,15 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
 
             def drive(self, scene, options):
                 events.append(f"drive:{scene.name}")
-                self._output.mkdir(mode=0o700, parents=True, exist_ok=False)
-                publish_new_json(
-                    self._output / "record.json",
-                    {
-                        "schema_version": 1,
-                        "run_id": options["run_id"],
-                        "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
-                        "device_sha256": evidence.device_digest(self._device),
-                        "app_id": self._app_id,
-                        "app_tree_sha256": APP_PIN,
-                        "plan": scene.name,
-                        "phases": [
-                            {"name": phase.name, "status": "passed"}
-                            for phase in driver.phases_for(scene)
-                        ],
-                        "status": "passed",
-                    },
+                _write_driver_record(
+                    self._output,
+                    scene=scene,
+                    run_id=options["run_id"],
+                    driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+                    device=self._device,
+                    app_id=self._app_id,
+                    artifact_key="app_tree_sha256",
+                    artifact_sha256=APP_PIN,
                 )
                 options["observations"].extend(scene.trace)
 
@@ -367,21 +453,15 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             profile = fixture_profile.load_profile_view(profile_path)
             run_id = f"run-{scene.name}"
             driver_dir = scene_dir / "driver"
-            driver_dir.mkdir(parents=True)
-            driver_path = driver_dir / "record.json"
-            publish_new_json(
-                driver_path,
-                {
-                    "schema_version": 1,
-                    "run_id": run_id,
-                    "kind": evidence.RN_INPROC_ANDROID_DRIVER_KIND,
-                    "device_sha256": evidence.device_digest("TESTDEVICE01"),
-                    "app_id": session_obj.app_id,
-                    "apk_sha256": APP_PIN,
-                    "plan": scene.name,
-                    "phases": [{"name": "open", "status": "passed"}],
-                    "status": "passed",
-                },
+            driver_path = _write_driver_record(
+                driver_dir,
+                scene=scene,
+                run_id=run_id,
+                driver_kind=evidence.RN_INPROC_ANDROID_DRIVER_KIND,
+                device="TESTDEVICE01",
+                app_id=session_obj.app_id,
+                artifact_key="apk_sha256",
+                artifact_sha256=APP_PIN,
             )
             bundle = evidence.publish_scene_bundle(
                 scene_dir,
@@ -562,23 +642,15 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
 
             def drive(self, scene, options):
                 options["require_app_authority"]()
-                self._output.mkdir(mode=0o700, parents=True, exist_ok=False)
-                publish_new_json(
-                    self._output / "record.json",
-                    {
-                        "schema_version": 1,
-                        "run_id": options["run_id"],
-                        "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
-                        "device_sha256": evidence.device_digest(self._device),
-                        "app_id": self._app_id,
-                        "app_tree_sha256": APP_PIN,
-                        "plan": scene.name,
-                        "phases": [
-                            {"name": phase.name, "status": "passed"}
-                            for phase in driver.phases_for(scene)
-                        ],
-                        "status": "passed",
-                    },
+                _write_driver_record(
+                    self._output,
+                    scene=scene,
+                    run_id=options["run_id"],
+                    driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+                    device=self._device,
+                    app_id=self._app_id,
+                    artifact_key="app_tree_sha256",
+                    artifact_sha256=APP_PIN,
                 )
                 options["observations"].extend(scene.trace)
 
@@ -621,40 +693,29 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
         scene_dir = self.base / "bad-bool"
         scene_dir.mkdir()
         driver_dir = scene_dir / "driver"
-        driver_dir.mkdir()
-        driver_path = driver_dir / "record.json"
-        driver_path.write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "kind": evidence.RN_INPROC_IOS_DRIVER_KIND,
-                    "run_id": run_id,
-                    "scene": scene.name,
-                    "device_sha256": evidence.device_digest(device_ios),
-                    "app_id": "dev.blengine.test",
-                    "app_tree_sha256": "a" * 64,
-                    "plan": scene.name,
-                    "phases": [
-                        {"name": p.name, "status": "passed"}
-                        for p in driver.phases_for(scene)
-                    ],
-                    "peer_hold": {
-                        "seq": 1,
-                        "operation": "read",
-                        "role": "read-write",
-                        "decision": "commit",
-                        "held": {"event": "fault-held", "seq": 1},
-                        # JSON true == 1 in Python; must be rejected by strict int check!
-                        "terminal": {
-                            "event": "fault-completed",
-                            "seq": 1,
-                            "outcome": True,
-                        },
-                    },
-                    "status": "passed",
-                }
-            ),
-            encoding="utf-8",
+        driver_path = _write_driver_record(
+            driver_dir,
+            scene=scene,
+            run_id=run_id,
+            driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+            device=device_ios,
+            app_id="dev.blengine.test",
+            artifact_key="app_tree_sha256",
+            artifact_sha256="a" * 64,
+            peer_hold={
+                "seq": 1,
+                "operation": "read",
+                "role": "read-write",
+                "decision": "commit",
+                "arm_ack": {"event": "ack", "op": "arm-fault"},
+                "held": {"event": "fault-held", "seq": 1},
+                # JSON true == 1 in Python; must be rejected by strict int check!
+                "terminal": {
+                    "event": "fault-completed",
+                    "seq": 1,
+                    "outcome": True,
+                },
+            },
         )
         fixture_doc = {
             "schema_version": 1,
@@ -664,9 +725,9 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             "advertising_event": {"event": "advertising"},
             "closing_inspection": _idle_inspection(),
             "host_actions": [
-                {"action": "hold-arm"},
-                {"action": "hold-verify"},
-                {"action": "hold-release"},
+                {"action": "hold-arm", "seq": 1},
+                {"action": "hold-verify", "seq": 1},
+                {"action": "hold-release", "seq": 1},
             ],
         }
         bundle = evidence.publish_scene_bundle(
@@ -751,6 +812,58 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             code = cli.main(argv)
         self.assertNotEqual(code, 0)
         self.assertIn("symlink", self.stderr.getvalue().lower())
+
+    def test_evidence_rejects_unpinned_phase_result_path(self) -> None:
+        run_id = "22222222-2222-4222-8222-222222222222"
+        device_ios = "00008110-0011223344556677"
+        scene = evidence.SCENES["scan"]
+        scene_dir = self.base / "unpinned-phase-result"
+        scene_dir.mkdir()
+        driver_dir = scene_dir / "driver"
+        driver_path = _write_driver_record(
+            driver_dir,
+            scene=scene,
+            run_id=run_id,
+            driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+            device=device_ios,
+            app_id="dev.blengine.test",
+            artifact_key="app_tree_sha256",
+            artifact_sha256="a" * 64,
+        )
+        rec_doc = json.loads(driver_path.read_text(encoding="utf-8"))
+        # Strip result_sha256 while leaving result path attached.
+        rec_doc["phases"][0].pop("result_sha256")
+        driver_path.write_text(json.dumps(rec_doc), encoding="utf-8")
+        fixture_doc = {
+            "schema_version": 1,
+            "protocol": "nrfix-gatt-v1",
+            "scene": scene.name,
+            "run_id": run_id,
+            "advertising_event": {"event": "advertising"},
+            "closing_inspection": _idle_inspection(),
+            "host_actions": [],
+        }
+        evidence.publish_scene_bundle(
+            scene_dir,
+            scene=scene,
+            surface="rn",
+            platform="ios",
+            driver_kind=evidence.RN_INPROC_IOS_DRIVER_KIND,
+            run_id=run_id,
+            session_id=SESSION_ID,
+            device_sha256=evidence.device_digest(device_ios),
+            app_id="dev.blengine.test",
+            app_sha256="a" * 64,
+            profile_id="nrf52840-multifunction-v2-a",
+            profile_sha256=DEFAULT_PROFILE_SHA,
+            observations=list(scene.trace),
+            driver_record_path=driver_path,
+            fixture_document=fixture_doc,
+        )
+        with self.assertRaisesRegex(
+            evidence.ScanEvidenceError, "missing pinned result artifact"
+        ):
+            evidence.verify_scene_bundle(scene_dir)
 
 
 if __name__ == "__main__":

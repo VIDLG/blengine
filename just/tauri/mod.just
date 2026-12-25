@@ -47,7 +47,7 @@ workbench-test:
 scene name="scan":
     just desktop::web
     cargo build --locked --manifest-path {{ workbench_root }}/Cargo.toml
-    BLENG_DESKTOP_BACKEND=fake {{ quote(target_dir + "/debug/bleng-desktop-window") }} --scene {{ scene_root }}/{{ name }}.json --scene-out .work/desktop-scenes/{{ name }}.json
+    BLENG_DESKTOP_BACKEND=fake {{ quote(target_dir + "/debug/bleng-desktop-window") }} --scene {{ quote(scene_root + "/" + name + ".json") }} --scene-out {{ quote(".work/desktop-scenes/" + name + ".json") }}
 
 # Run every fake-backend declarative scene in sequence (no radio, no consent prompt).
 scenes:
@@ -139,7 +139,17 @@ android-build target="aarch64" profile="debug":
 
 # Build the Tauri workbench iOS `.ipa` with the Rust CoreBluetooth backend (`profile`: debug | release).
 ios-build profile="debug":
-    @just tauri::_cargo-tauri-workbench ios build {{ if profile == "debug" { "--debug" } else if profile == "release" { "" } else { error("ios-build profile must be debug or release") } }} --features apple-backend --export-method debugging
+    #!/usr/bin/env bash
+    set -euo pipefail
+    team="${APPLE_DEVELOPMENT_TEAM:-}"
+    if [ -z "$team" ]; then
+        team="$(python -c 'from tools.local_config import resolve_local_value; print(resolve_local_value("apple", "development_team", "BLENG_APPLE_DEVELOPMENT_TEAM", None).value or "")')"
+    fi
+    if [ -z "$team" ]; then
+        echo "missing APPLE_DEVELOPMENT_TEAM or [apple].development_team in blengine.local.toml / BLENG_APPLE_DEVELOPMENT_TEAM" >&2
+        exit 2
+    fi
+    APPLE_DEVELOPMENT_TEAM="$team" just tauri::_cargo-tauri-workbench ios build {{ if profile == "debug" { "--debug" } else if profile == "release" { "" } else { error("ios-build profile must be debug or release") } }} --features apple-backend --export-method debugging
 
 # Patch and regenerate the Tauri iOS Xcode project for the Rust CoreBluetooth backend.
 ios-project:
@@ -151,7 +161,7 @@ ios-bootstrap:
 
 # Run one declarative scene in the workbench iOS app on the booted simulator (not RF).
 ios-scene plan="scan" backend="fake":
-    python -m tools.tauri_mobile.ios_scene --plan {{ scene_root }}/{{ plan }}.json --backend {{ backend }}
+    python -m tools.tauri_mobile.ios_scene --plan {{ quote(scene_root + "/" + plan + ".json") }} --backend {{ quote(backend) }}
 
 # Run every fake-backend scene on the booted iOS simulator (not RF).
 ios-scenes:

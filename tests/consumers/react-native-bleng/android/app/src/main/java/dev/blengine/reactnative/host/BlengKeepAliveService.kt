@@ -6,7 +6,10 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import android.util.Log
 
 /**
  * Keeps this process alive while the App is in the background.
@@ -26,7 +29,22 @@ class BlengKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIFICATION_ID, notification())
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification())
+            }
+        } catch (error: RuntimeException) {
+            // Android 12+/14+ may reject background FGS promotion (e.g. ForegroundServiceStartNotAllowedException
+            // or SecurityException if BLE permissions were revoked). Stop cleanly instead of crashing the host.
+            Log.w(TAG, "keep-alive foreground start refused: ${error.javaClass.simpleName}", error)
+            stopSelf(startId)
+        }
         // Not sticky: a restarted process has no session to keep alive, and pretending
         // otherwise would be a second owner.
         return START_NOT_STICKY
@@ -50,6 +68,7 @@ class BlengKeepAliveService : Service() {
     }
 
     companion object {
+        private const val TAG = "BlengKeepAliveService"
         private const val CHANNEL_ID = "bleng-keep-alive"
         private const val NOTIFICATION_ID = 0x9E
 

@@ -78,54 +78,100 @@ def _test_failure(log: Path) -> list[str]:
 def _run_without_terminal(
     command: list[str], output: TextIO, *, progress_seconds: int = 0
 ) -> int:
-    process = subprocess.Popen(
-        command,
-        stdin=subprocess.DEVNULL,
-        stdout=output,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=True,
-    )
+    # Defer raising during handler install, child spawn, and teardown/restore so
+    # Python's `signal.signal()` wrapper never aborts cleanup or leaves SIGTERM unrestored.
+    defer_term = True
+    pending_term: int | None = None
 
     def stop_on_term(signum: int, _frame: FrameType | None) -> None:
+        nonlocal defer_term, pending_term
+        if defer_term:
+            pending_term = signum
+            return
+        defer_term = True
         raise SystemExit(128 + signum)
 
-    original_term = signal.signal(signal.SIGTERM, stop_on_term)
     started = time.monotonic()
+    original_term = None
+    process: subprocess.Popen[str] | None = None
+    returncode = 0
     try:
-        while True:
-            try:
-                return process.wait(timeout=progress_seconds or None)
-            except subprocess.TimeoutExpired:
-                print(
-                    f"quiet command running: {command[0]} "
-                    f"elapsed={time.monotonic() - started:.0f}s "
-                    f"pid={process.pid} (full log: {output.name})",
-                    flush=True,
-                )
-    except BaseException:
-        # Suppress a second SIGTERM while draining the child process group so we
-        # always reach SIGKILL and reap instead of orphaning detached builds.
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        if process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
+        original_term = signal.signal(signal.SIGTERM, stop_on_term)
+        if pending_term is not None:
+            raise SystemExit(128 + pending_term)
+        try:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                text=True,
+                start_new_session=True,
+            )
+            while True:
                 try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(timeout=5)
+                    defer_term = False
+                    try:
+                        if pending_term is not None:
+                            raise SystemExit(128 + pending_term)
+                        returncode = process.wait(timeout=progress_seconds or None)
+                    finally:
+                        defer_term = True
+                    break
                 except subprocess.TimeoutExpired:
-                    pass
-        raise
+                    print(
+                        f"quiet command running: {command[0]} "
+                        f"elapsed={time.monotonic() - started:.0f}s "
+                        f"pid={process.pid} (full log: {output.name})",
+                        flush=True,
+                    )
+        except BaseException:
+            # Suppress a second SIGTERM while draining the child process group so we
+            # always reach SIGKILL and reap instead of orphaning detached builds or grandchildren.
+            defer_term = True
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if process is not None:
+
+                def _group_alive() -> bool:
+                    try:
+                        os.killpg(process.pid, 0)
+                    except ProcessLookupError:
+                        return False
+                    except PermissionError:
+                        return True
+                    return True
+
+                if process.poll() is None or _group_alive():
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except OSError:
+                        pass
+                    deadline = time.monotonic() + 5.0
+                    if process.poll() is None:
+                        try:
+                            process.wait(timeout=max(0.1, deadline - time.monotonic()))
+                        except subprocess.TimeoutExpired:
+                            pass
+                    while _group_alive() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    if process.poll() is None or _group_alive():
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        if process.poll() is None:
+                            try:
+                                process.wait(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                pass
+            raise
     finally:
-        signal.signal(signal.SIGTERM, original_term)
+        defer_term = True
+        if original_term is not None:
+            signal.signal(signal.SIGTERM, original_term)
+    if pending_term is not None:
+        raise SystemExit(128 + pending_term)
+    return returncode
 
 
 def main() -> int:

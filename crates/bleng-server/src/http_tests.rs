@@ -1199,3 +1199,48 @@ async fn slow_reader_times_out_and_releases_http_permit() {
     task.abort();
     daemon.shutdown_host().await.expect("clean shutdown");
 }
+
+#[tokio::test]
+async fn websocket_upgrade_releases_http_connection_permit() {
+    let daemon = Daemon::new(
+        fake(),
+        ServeOptions {
+            grace: Duration::from_secs(5),
+            queue_capacity: 64,
+            verbose: false,
+        },
+    )
+    .await
+    .expect("daemon");
+    let (listener, endpoint) = bind("127.0.0.1:0".parse().expect("addr"))
+        .await
+        .expect("bind");
+    let task = tokio::spawn(serve_with_limits(
+        Arc::clone(&daemon),
+        listener,
+        endpoint.clone(),
+        Some(DashboardAssets {
+            index: test_index,
+            lookup: test_lookup,
+        }),
+        1,
+        Duration::from_secs(5),
+    ));
+
+    // Occupy the single HTTP accept slot and upgrade it to a live WebSocket.
+    let origin = endpoint.origin();
+    let ws = connect_raw(&endpoint, &endpoint.token, &origin)
+        .await
+        .expect("ws upgrade");
+
+    // Because HTTP/1.1 101 releases the HTTP semaphore permit, a concurrent static HTTP fetch
+    // must succeed immediately while the WebSocket stays open.
+    let resp = tokio::time::timeout(Duration::from_secs(2), http_get(&endpoint, "/", None))
+        .await
+        .expect("live WebSocket must not hold an HTTP permit");
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+
+    drop(ws);
+    task.abort();
+    daemon.shutdown_host().await.expect("clean shutdown");
+}

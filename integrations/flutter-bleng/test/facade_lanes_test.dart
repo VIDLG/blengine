@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_bleng/flutter_bleng.dart';
 import 'package:flutter_bleng/src/facade/adapter.dart';
+import 'package:flutter_bleng/src/facade/errors.dart';
 import 'package:flutter_bleng/src/facade/scan.dart';
 import 'package:flutter_bleng/src/generated/bleng_core.dart' as core;
 import 'package:flutter_bleng/src/generated/bleng_ffi.dart' as ffi;
@@ -221,6 +223,14 @@ void main() {
         (terminal as BlengScanEnded).end.reason,
         BlengEndReason.overflowed,
       );
+      // Repeated post-close pulls must retain the observed explicit terminal rather than
+      // mutating it into a synthetic ownerClosed.
+      final repeat = await scan.nextEvent(const Duration(seconds: 1));
+      expect(repeat, isA<BlengScanEnded>());
+      expect(
+        (repeat as BlengScanEnded).end.reason,
+        BlengEndReason.overflowed,
+      );
       expect(fake.pullCalls, 1);
     });
   });
@@ -243,6 +253,12 @@ void main() {
       expect(terminal, isA<BlengSubscriptionEnded>());
       expect(
         (terminal as BlengSubscriptionEnded).end.reason,
+        BlengEndReason.overflowed,
+      );
+      final repeat = await sub.nextEvent(const Duration(seconds: 1));
+      expect(repeat, isA<BlengSubscriptionEnded>());
+      expect(
+        (repeat as BlengSubscriptionEnded).end.reason,
         BlengEndReason.overflowed,
       );
       expect(fake.pullCalls, 1);
@@ -310,6 +326,26 @@ void main() {
           ),
         );
       }
+    });
+  });
+
+  group('SinglePullCursor detach-before-busy', () {
+    test('returns detached instead of pull_busy while an earlier pull is pending', () async {
+      final pending = Completer<int>();
+      final cursor = SinglePullCursor<int, String, String>(
+        busyMessage: 'busy',
+        bridgeMessage: 'bridge',
+        detachedEvent: () => 'detached',
+        pullRaw: (_) => pending.future,
+        decode: (value) => 'live:$value',
+        detachNative: () {},
+      );
+      final first = cursor.nextEvent(const Duration(seconds: 5));
+      cursor.detach();
+
+      expect(await cursor.nextEvent(const Duration(seconds: 5)), 'detached');
+      pending.complete(42);
+      expect(await first, 'detached');
     });
   });
 }

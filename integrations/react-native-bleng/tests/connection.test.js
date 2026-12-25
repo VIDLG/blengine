@@ -777,6 +777,32 @@ describe('GATT discovery and capabilities', () => {
       failure: FAILURE_INFO,
     })
   })
+
+  it('rejects non-byte inputs in characteristic and descriptor beginWrite before native calls', async () => {
+    const topology = makeTopology(new Uint8Array([1]).buffer, new Uint8Array([2]).buffer)
+    const session = await wrapConnection(
+      makeConnection({
+        beginDiscoverGatt: jest.fn(() => makeOperation(topology.session)),
+      }),
+    ).beginDiscoverGatt().wait(1_000)
+    const characteristic = session.services[0].characteristics[0]
+    const descriptor = characteristic.descriptors[0]
+
+    for (const bad of ['hello', 255, {}, [1, 2, 3], null, undefined]) {
+      expect(() => characteristic.beginWrite(bad, 'withResponse')).toThrow(
+        expect.objectContaining({
+          failure: expect.objectContaining({ domain: 'input', code: 'invalid_value' }),
+        }),
+      )
+      expect(() => descriptor.beginWrite(bad)).toThrow(
+        expect.objectContaining({
+          failure: expect.objectContaining({ domain: 'input', code: 'invalid_value' }),
+        }),
+      )
+    }
+    expect(topology.session.beginWriteCharacteristic).not.toHaveBeenCalled()
+    expect(topology.session.beginWriteDescriptor).not.toHaveBeenCalled()
+  })
 })
 
 describe('link operations', () => {

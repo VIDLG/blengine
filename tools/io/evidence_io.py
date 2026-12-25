@@ -58,12 +58,11 @@ def canonical(value: Any) -> bytes:
 def open_regular(path: Path) -> BinaryIO:
     no_links(path)
     before = path.lstat()
-    require(stat.S_ISREG(before.st_mode), f"not a regular file: {path}")
-    require(before.st_size <= MAX_FILE_BYTES, f"oversized file: {path}")
+    require_regular(before, MAX_FILE_BYTES)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
     stream = os.fdopen(os.open(path, flags), "rb")
-    if signature(os.fstat(stream.fileno())) != signature(before):
+    if identity(os.fstat(stream.fileno())) != identity(before):
         stream.close()
         raise EvidenceError(f"file changed at open: {path}")
     return stream
@@ -78,7 +77,7 @@ def read_small(path: Path, limit: int = MAX_DOCUMENT_BYTES) -> bytes:
     require(
         len(content) <= limit
         and len(content) == before.st_size
-        and signature(before) == signature(after) == signature(path.lstat()),
+        and identity(before) == identity(after) == identity(path.lstat()),
         f"document changed while reading: {path}",
     )
     return content
@@ -96,11 +95,20 @@ def recovery_json(content: str) -> dict[str, Any]:
     def integer(value: str) -> int | float:
         return -0.0 if value == "-0" else int(value)
 
+    def number(text: str) -> float:
+        value = float(text)
+        require(math.isfinite(value), f"non-finite recovery JSON float: {text}")
+        return value
+
     def constant(value: str) -> Any:
         raise EvidenceError(f"invalid recovery JSON constant: {value}")
 
     document = json.loads(
-        content, object_pairs_hook=unique, parse_int=integer, parse_constant=constant
+        content,
+        object_pairs_hook=unique,
+        parse_int=integer,
+        parse_float=number,
+        parse_constant=constant,
     )
     require(isinstance(document, dict), "recovery marker JSON must be an object")
     return document

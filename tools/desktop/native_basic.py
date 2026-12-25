@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import uuid
 from pathlib import Path
@@ -38,7 +39,7 @@ def _owner(
             manifest_sha256=manifest_pin,
             port=inputs.port,
             probe_serial=inputs.probe_serial,
-            seconds=120,
+            seconds=180,
         )
     )
 
@@ -101,13 +102,14 @@ def run_case(
         write_document(root / "native-basic.json", {"scene": scene, "close": close})
         return close
     except BaseException:
-        write_document(
-            root / "native-basic-debug.json",
-            {
-                "scene": scene,
-                "lines": [{"kind": k, "line": v} for k, v in owner.raw_lines],
-            },
-        )
+        with contextlib.suppress(OSError):
+            write_document(
+                root / "native-basic-debug.json",
+                {
+                    "scene": scene,
+                    "lines": [{"kind": k, "line": v} for k, v in owner.raw_lines],
+                },
+            )
         raise
     finally:
         owner.close()

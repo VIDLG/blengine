@@ -256,6 +256,42 @@ class SceneSemanticsCoreTests(SceneSemanticsMixin, unittest.TestCase):
             ):
                 driver.drive(SCAN_SCENE, self._options())
 
+    def test_advertisement_missing_rssi_connectable_or_services_fails_closed(
+        self,
+    ) -> None:
+        cases = [
+            (
+                'exists label=name="RF-Test-A"; connectable=true\nservices='
+                + SERVICE_UUID,
+                "unusable RSSI",
+                None,
+            ),
+            (
+                'exists label=name="RF-Test-A"; rssi=-50\nservices=' + SERVICE_UUID,
+                "not connectable",
+                None,
+            ),
+            (
+                'exists label=name="RF-Test-A"; rssi=-50; connectable=true',
+                "does not advertise service",
+                SERVICE_UUID,
+            ),
+        ]
+        for advertised, pattern, service_filter in cases:
+            driver = self._scripted(
+                SCAN_SCENE,
+                {"scan": _scan_projection()},
+                ledgers={"scan": _ledger(*SCAN_LEDGER)},
+                advertised=advertised,
+            )
+            if service_filter is not None:
+                driver._service_filter = service_filter
+            with (
+                self.subTest(advertised=advertised),
+                self.assertRaisesRegex(RuntimeError, pattern),
+            ):
+                driver.drive(SCAN_SCENE, self._options())
+
     def test_a_ledger_that_does_not_describe_the_scene_cannot_pass(self) -> None:
         # The App's own ordered record is the second witness: it says the operations ran in
         # the order the scene claims, independently of the projection it renders.
@@ -567,6 +603,62 @@ class SceneSemanticsCoreTests(SceneSemanticsMixin, unittest.TestCase):
                 self.assertNotIn(
                     "no observation derivation", str(caught.exception), scene.name
                 )
+
+    def test_corrupt_retained_result_or_publish_error_never_masks_primary_failure(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        driver = self._ready(self._driver(scene=SCAN_SCENE))
+
+        def _failing_run_scene_plan(raw_dir, *args, **kwargs):
+            target = raw_dir / SCAN_SCENE.name / str(driver._run_id)
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "result.json").write_text("{truncated", encoding="utf-8")
+            raise TimeoutError("PRIMARY DEVICE TIMEOUT")
+
+        with (
+            patch.object(
+                driver, "_run_scene_plan", side_effect=_failing_run_scene_plan
+            ),
+            patch.object(driver, "_publish", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(TimeoutError, "PRIMARY DEVICE TIMEOUT") as ctx,
+        ):
+            driver.drive(SCAN_SCENE, self._options())
+        notes = getattr(ctx.exception, "__notes__", [])
+        self.assertTrue(
+            any("driver witness publication failed" in note for note in notes),
+            notes,
+        )
+
+        # When _run_scene_plan already captured merged in memory and a later step fails
+        # while disk result.json is absent or non-dict, _publish still keeps _run_document.
+        driver2 = self._ready(self._driver(scene=SCAN_SCENE))
+        driver2._output = self.root / "attempt-2" / "driver"
+        in_memory_doc = {
+            "status": "failed",
+            "failure": "synthetic failure",
+            "receipt": {
+                "schema_version": 1,
+                "driver": "android-scene-driver",
+                "scene": SCAN_SCENE.name,
+                "run_id": str(driver2._run_id),
+                "verdict": "failed",
+                "failure": "synthetic failure",
+                "steps": [],
+                "observations": {},
+            },
+        }
+        with (
+            patch.object(driver2, "_run_scene_plan", return_value=in_memory_doc),
+            self.assertRaises(RuntimeError),
+        ):
+            driver2.drive(SCAN_SCENE, self._options())
+        record = json.loads(
+            (driver2._output / "record.json").read_text(encoding="utf-8")
+        )
+        self.assertIn("scene_artifact", record)
+        self.assertIsNotNone(record["phases"][0]["result"])
 
     # -- the cancellation scene ---------------------------------------------------
 

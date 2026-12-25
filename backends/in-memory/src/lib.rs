@@ -12,5 +12,6 @@
 //! [`BleBackend`]: bleng_core::BleBackend
 
 pub mod environment;
+mod model;
 
 pub use environment::FakeBackend;

@@ -34,7 +34,7 @@ class EnumeratedProbe:
 
 
 def canonical_probe_serial(value: str) -> str:
-    if not isinstance(value, str) or not value.isdigit():
+    if not isinstance(value, str) or not value.isascii() or not value.isdigit():
         raise ValueError("probe_serial must be a positive decimal string")
     number = int(value, 10)
     if number <= 0:

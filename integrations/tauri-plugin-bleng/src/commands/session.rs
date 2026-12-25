@@ -90,6 +90,9 @@ async fn permissions<R: tauri::Runtime>(
     state: &HostState,
     ask: bool,
 ) -> CommandResult<PermissionsView> {
+    if state.is_retired() {
+        return Err(Failure::shutting_down());
+    }
     if let Some(state) = crate::platform::permissions(app, ask).await {
         return Ok(PermissionsView { state });
     }

@@ -11,6 +11,8 @@
 //!
 //! Neither half is evidence about a real controller, peer or stack.
 
+#![deny(unsafe_code)]
+
 pub mod catalog;
 mod conformance;
 pub use bleng_backend_in_memory::environment;

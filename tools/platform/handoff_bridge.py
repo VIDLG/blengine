@@ -23,6 +23,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from tools.scenes import handoffs
 
@@ -86,6 +87,21 @@ class BackgroundRequest:
     after_dwell: tuple[str, ...] = ()
 
 
+def expected_sequenced_requests(steps: list[Any]) -> tuple[str, ...]:
+    """Predict only one-request-per-handoff plans, never compound background actions."""
+    requests: list[str] = []
+    for step in steps:
+        if not isinstance(step, dict) or step.get("op") == BACKGROUND_ACTION:
+            return ()
+        if step.get("op") != "handoff":
+            continue
+        action = step.get("action")
+        if not isinstance(action, str) or action not in MANAGED_HOST_ACTIONS:
+            return ()
+        requests.append(f"{len(requests) + 1:03}-{action}.req")
+    return tuple(requests)
+
+
 def parse_request_name(name: str) -> tuple[str, str | None]:
     """Only mobile commands have an ACK path. Scans can also see gates and temporary files."""
     sequenced = SEQUENCED_REQ_RE.fullmatch(name)
@@ -109,31 +125,42 @@ def request_matches_run(raw: str, run_id: str | None) -> bool:
 
 
 def parse_background_payload(raw: str, *, default: float = 3.0) -> BackgroundRequest:
-    """Decode `{"seconds": N, "after_dwell": [...]}` from a `background` request body."""
-    seconds = default
-    after_dwell: list[str] = []
-    try:
-        payload = json.loads(raw)
-    except ValueError:
+    """Decode `{"seconds": N, "after_dwell": [...]}` from a `background` request body.
+
+    Fails closed on malformed JSON, non-positive/non-finite/bool `seconds`, or non-list
+    `after_dwell` so a corrupted handoff payload can never silently shrink a required dwell.
+    Empty or legacy `"ready"` markers without JSON still use `default`.
+    """
+    stripped = raw.strip()
+    if not stripped or stripped == "ready":
         return BackgroundRequest(seconds=default)
-    if isinstance(payload, dict):
-        raw_seconds = payload.get("seconds")
+    try:
+        payload = json.loads(stripped)
+    except ValueError as error:
+        raise ValueError(f"malformed background handoff JSON: {error}") from error
+    if type(payload) is not dict:
+        raise ValueError("background handoff payload must be a JSON object")
+    seconds = default
+    if "seconds" in payload:
+        raw_seconds = payload["seconds"]
         if (
-            type(raw_seconds) in (int, float)
-            and math.isfinite(raw_seconds)
-            and raw_seconds > 0
+            type(raw_seconds) not in (int, float)
+            or not math.isfinite(raw_seconds)
+            or raw_seconds <= 0
         ):
-            seconds = float(raw_seconds)
-        raw_after = payload.get("after_dwell")
-        if isinstance(raw_after, list):
-            for item in raw_after:
-                if not isinstance(item, str) or (
-                    item not in MANAGED_HOST_ACTIONS and item != ACTIVATE_ACTION
-                ):
-                    raise ValueError(
-                        f"unsupported compound background action: {item!r}"
-                    )
-                after_dwell.append(item)
+            raise ValueError(f"invalid background dwell seconds: {raw_seconds!r}")
+        seconds = float(raw_seconds)
+    after_dwell: list[str] = []
+    if "after_dwell" in payload and payload["after_dwell"] is not None:
+        raw_after = payload["after_dwell"]
+        if type(raw_after) is not list:
+            raise ValueError("background after_dwell must be a list")
+        for item in raw_after:
+            if not isinstance(item, str) or (
+                item not in MANAGED_HOST_ACTIONS and item != ACTIVATE_ACTION
+            ):
+                raise ValueError(f"unsupported compound background action: {item!r}")
+            after_dwell.append(item)
     return BackgroundRequest(seconds=seconds, after_dwell=tuple(after_dwell))
 
 

@@ -665,18 +665,37 @@ class IosCandidateOwner:
                 self._deadline = deadline
         self.require_candidate_provenance()
         with self._checking():
-            identity = ios_sdk.read_app_identity(
-                device=self._device,
-                run_id=self._run_id,
-                bundle_id=self._bundle_id,
-                install_receipt=self.install_receipt,
-                launch_receipt=self.launch_receipt,
-                attempt=self._attempt,
-                expected_identity=None,
-                require_owner=require_owner,
-                cwd=self._cwd,
-                deadline=self._deadline,
-            )
+            self._guard()
+            if self._deadline - time.monotonic() < DEVICECTL_MIN_TIMEOUT:
+                raise _ScenarioDeadlineExceeded(
+                    "iOS candidate binding deadline budget exhausted"
+                )
+            try:
+                identity = ios_sdk.read_app_identity(
+                    device=self._device,
+                    run_id=self._run_id,
+                    bundle_id=self._bundle_id,
+                    install_receipt=self.install_receipt,
+                    launch_receipt=self.launch_receipt,
+                    attempt=self._attempt,
+                    expected_identity=None,
+                    require_owner=require_owner,
+                    cwd=self._cwd,
+                    deadline=self._deadline,
+                )
+            except _ScenarioDeadlineExceeded:
+                raise
+            except TimeoutError as error:
+                if time.monotonic() >= self._deadline - DEVICECTL_MIN_TIMEOUT:
+                    raise _ScenarioDeadlineExceeded(str(error)) from error
+                raise
+            except ios_sdk.IosSdkError as error:
+                if (
+                    isinstance(error.__cause__, subprocess.TimeoutExpired)
+                    and time.monotonic() >= self._deadline - DEVICECTL_MIN_TIMEOUT
+                ):
+                    raise _ScenarioDeadlineExceeded(str(error)) from error
+                raise
             self._identity = identity
 
         def require_current(*, deadline: float | None = None) -> None:

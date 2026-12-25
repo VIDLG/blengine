@@ -563,24 +563,27 @@ fn typed_boundary_duplicate_dispatch_ack_does_not_drain_pending_public_evidence(
     );
     progress.resolve_cancellation(Ok(CancelOutcome::NotCancellable));
     assert_eq!(
-        publication.resolve(
-            1.into(),
-            PublicationRelease {
-                cancellation_accepted: false,
-                another_cancellation_pending: false,
-            },
-        ),
-        vec![event]
-    );
-    assert!(
         publication
-            .resolve(
+            .resolve_with_actions(
                 1.into(),
                 PublicationRelease {
                     cancellation_accepted: false,
                     another_cancellation_pending: false,
                 },
             )
+            .0,
+        vec![event]
+    );
+    assert!(
+        publication
+            .resolve_with_actions(
+                1.into(),
+                PublicationRelease {
+                    cancellation_accepted: false,
+                    another_cancellation_pending: false,
+                },
+            )
+            .0
             .is_empty()
     );
 }
@@ -613,4 +616,206 @@ fn accepted_cancelled_terminal_publishes_when_scope_has_no_other_pending_control
         ),
         Ok(PublicationDecision::Defer)
     ));
+}
+
+#[test]
+fn foreign_command_scan_stopped_buffers_behind_pending_scan_dispatch() {
+    use super::super::ReservationCoordinator;
+    use crate::runtime::command::CommandRoute;
+    use bleng_core::{BleEvent, ScanStopReason, ScanStopResult};
+
+    let mut reservations = ReservationCoordinator::default();
+    // Install a live connection command (id=10) alongside a pending scan start (id=1, scan=20).
+    reservations.reserve_connection(30.into(), 10.into(), 40.into());
+    reservations.register_command(
+        10.into(),
+        CommandRoute::Connection {
+            connection_id: 40.into(),
+        },
+    );
+    reservations.resolve_dispatch(10.into(), &Ok(()));
+    reservations.reserve_scan_start(1.into(), 20.into());
+    reservations.register_command(1.into(), CommandRoute::ScanStart);
+
+    // A ScanStopped carrying the foreign connection command id while ScanStart is still
+    // awaiting dispatch must be buffered by the scan gate, never bypassed through the
+    // connection route.
+    let foreign_stop = BleEvent::ScanStopped {
+        scan_id: 20.into(),
+        result: ScanStopResult::Ok {
+            reason: ScanStopReason::Requested {
+                command_id: 10.into(),
+            },
+        },
+    };
+    assert_eq!(
+        reservations
+            .gate_event(foreign_stop.clone())
+            .expect("scan gate must buffer foreign-command ScanStopped"),
+        None
+    );
+    let resolution = reservations.resolve_dispatch(1.into(), &Ok(()));
+    assert_eq!(resolution.events_to_replay, vec![foreign_stop]);
+}
+
+#[test]
+fn foreign_command_scan_stopped_defers_in_scan_scope_during_scan_cancellation() {
+    use super::super::{PublicationDecision, ReservationCoordinator};
+    use crate::runtime::command::CommandRoute;
+    use bleng_core::{
+        AdvertisementObservation, BleEvent, PeripheralId, ScanStopReason, ScanStopResult,
+    };
+
+    let mut reservations = ReservationCoordinator::default();
+    // Install a live connection command (id=10) on connection 40 (NOT cancelling).
+    reservations.reserve_connection(30.into(), 10.into(), 40.into());
+    reservations.register_command(
+        10.into(),
+        CommandRoute::Connection {
+            connection_id: 40.into(),
+        },
+    );
+    reservations.resolve_dispatch(10.into(), &Ok(()));
+
+    // Reserve, accept, and start scan (id=1, scan=20), then request cancellation on id=1.
+    reservations.reserve_scan_start(1.into(), 20.into());
+    reservations.register_command(1.into(), CommandRoute::ScanStart);
+    reservations.resolve_dispatch(1.into(), &Ok(()));
+    assert!(matches!(
+        reservations.request_cancellation(1.into()),
+        Some(super::super::CancellationDecision::Accepted(_))
+    ));
+
+    let ad = BleEvent::AdvertisementObserved {
+        advertisement: AdvertisementObservation {
+            scan_session_id: 20.into(),
+            peripheral_id: PeripheralId { value: 7 },
+            local_name: Some("Peer".to_owned()),
+            advertised_services: vec![],
+            manufacturer_data: vec![],
+            service_data: vec![],
+            rssi: Some(-55),
+            connectable: Some(true),
+        },
+    };
+    let foreign_stop = BleEvent::ScanStopped {
+        scan_id: 20.into(),
+        result: ScanStopResult::Ok {
+            reason: ScanStopReason::Requested {
+                command_id: 10.into(),
+            },
+        },
+    };
+
+    // Both advertisement and foreign-command ScanStopped must defer inside the scan scope in FIFO order.
+    assert_eq!(
+        reservations.decide_publication(&ad).unwrap(),
+        PublicationDecision::Defer
+    );
+    assert_eq!(
+        reservations.decide_publication(&foreign_stop).unwrap(),
+        PublicationDecision::Defer
+    );
+    let (released, _) = reservations.resolve_cancellation_and_release_public_events(
+        1.into(),
+        Ok(bleng_core::CancelOutcome::NotCancellable),
+    );
+    assert_eq!(released, vec![ad, foreign_stop]);
+}
+
+#[test]
+fn publication_target_keeps_foreign_disabled_in_conn_fifo_and_publishes_adapter_snapshot() {
+    use super::super::{PublicationDecision, ReservationCoordinator};
+    use crate::runtime::command::CommandRoute;
+    use bleng_core::{
+        AdapterSnapshot, AdapterState, AuthorizationState, BleEvent, NotificationState,
+    };
+
+    let mut reservations = ReservationCoordinator::default();
+
+    // Reserve scan start (id=1, session=20) and request cancellation on it.
+    reservations.reserve_scan_start(1.into(), 20.into());
+    reservations.register_command(1.into(), CommandRoute::ScanStart);
+    reservations.resolve_dispatch(1.into(), &Ok(()));
+    assert!(matches!(
+        reservations.request_cancellation(1.into()),
+        Some(super::super::CancellationDecision::Accepted(_))
+    ));
+
+    // ScanStarted with mismatched scan_id (999) but matching start command_id (1) must defer
+    // inside ScanReservation's publication scope instead of escaping to Publish.
+    let mismatched_scan_started = BleEvent::ScanStarted {
+        command_id: 1.into(),
+        scan_id: 999.into(),
+    };
+    assert_eq!(
+        reservations
+            .decide_publication(&mismatched_scan_started)
+            .unwrap(),
+        PublicationDecision::Defer
+    );
+
+    // Reserve connection 10 with pending cancellation on cmd 10, and unrelated non-cancelling cmd 99.
+    reservations.reserve_connection(30.into(), 10.into(), 10.into());
+    reservations.register_command(
+        10.into(),
+        CommandRoute::Connection {
+            connection_id: 10.into(),
+        },
+    );
+    reservations.resolve_dispatch(10.into(), &Ok(()));
+    reservations.register_command(
+        99.into(),
+        CommandRoute::TopLevel(super::super::TopLevelKind::DevicesQuery),
+    );
+    assert!(matches!(
+        reservations.request_cancellation(10.into()),
+        Some(super::super::CancellationDecision::Accepted(_))
+    ));
+
+    // Global AdapterSnapshotChanged must always publish immediately even if carrying cmd 10.
+    let adapter_event = BleEvent::AdapterSnapshotChanged {
+        command_id: Some(10.into()),
+        snapshot: AdapterSnapshot {
+            state: AdapterState::PoweredOff,
+            scan_authorization: AuthorizationState::Authorized,
+            connection_authorization: AuthorizationState::Authorized,
+            name: None,
+        },
+    };
+    assert_eq!(
+        reservations.decide_publication(&adapter_event).unwrap(),
+        PublicationDecision::Publish
+    );
+
+    // Foreign-command NotificationStateChanged(Disabled) on connection 10 must defer inside
+    // connection 10's FIFO instead of overtaking deferred NotificationReceived values.
+    let value_event = BleEvent::NotificationReceived {
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        value: vec![1, 2, 3],
+    };
+    let foreign_disabled = BleEvent::NotificationStateChanged {
+        command_id: 99.into(),
+        connection_id: 10.into(),
+        gatt_session_id: 30.into(),
+        subscription_id: 50.into(),
+        characteristic_id: 40.into(),
+        state: NotificationState::Disabled,
+    };
+    assert_eq!(
+        reservations.decide_publication(&value_event).unwrap(),
+        PublicationDecision::Defer
+    );
+    assert_eq!(
+        reservations.decide_publication(&foreign_disabled).unwrap(),
+        PublicationDecision::Defer
+    );
+    let (released, _) = reservations.resolve_cancellation_and_release_public_events(
+        10.into(),
+        Ok(bleng_core::CancelOutcome::NotCancellable),
+    );
+    assert_eq!(released, vec![value_event, foreign_disabled]);
 }

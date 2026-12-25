@@ -182,7 +182,6 @@ pub fn run() {
     // A receipt left by a previous launch must not be read as this launch's answer.
     #[cfg(any(
         all(target_vendor = "apple", feature = "apple-backend"),
-        all(target_os = "ios", feature = "apple-backend"),
         all(target_os = "ios", feature = "dev-fake-backend")
     ))]
     {
@@ -471,6 +470,7 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut seen_run_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_order: std::collections::VecDeque<String> = std::collections::VecDeque::new();
         let mut parse_error_since: Option<std::time::Instant> = None;
         loop {
             let primary = directory.join(&plan_name);
@@ -504,10 +504,14 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
                             }
                         } else {
                             if let Some(id) = &plan.run_id {
-                                if seen_run_ids.len() >= 256 {
-                                    seen_run_ids.clear();
+                                if seen_run_ids.len() >= 256
+                                    && let Some(evicted) = seen_order.pop_front()
+                                {
+                                    seen_run_ids.remove(&evicted);
                                 }
-                                seen_run_ids.insert(id.clone());
+                                if seen_run_ids.insert(id.clone()) {
+                                    seen_order.push_back(id.clone());
+                                }
                             } else {
                                 let _ = std::fs::remove_file(&plan_path);
                             }
@@ -545,7 +549,8 @@ fn spawn_plan_watcher<R: tauri::Runtime>(
                                 .and_then(|raw| {
                                     serde_json::from_str::<serde_json::Value>(&raw).ok()
                                 })
-                                .and_then(|v| v.get("run_id")?.as_str().map(str::to_owned));
+                                .and_then(|v| v.get("run_id")?.as_str().map(str::to_owned))
+                                .filter(|id| scene::is_valid_run_id(id));
                             let _ = std::fs::remove_file(&plan_path);
                             let receipt_name = match &parsed_run_id {
                                 Some(id) => format!("bleng-scene-receipt-{id}.json"),

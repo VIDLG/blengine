@@ -20,6 +20,7 @@ remain in [`.plan/PLAN.md`](../.plan/PLAN.md); this directory does not create a 
 - [Maintainer handbook](architecture/README.md) · [Trace a read](architecture/read-path.md) · [Changes and debugging](architecture/maintenance.md)
 - Historical `Bleng` runtime walkthrough: [`research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md`](research/bleng/bleng-runtime-review-tutorial-2026-10-30.zh-CN.md)
 - ABI freeze readiness & runbook: [`research/abi-freeze/abi-freeze-readiness.md`](research/abi-freeze/abi-freeze-readiness.md), [`research/abi-freeze/abi-freeze-closed-loop-runbook.md`](research/abi-freeze/abi-freeze-closed-loop-runbook.md)
+- Release runbook: [`research/integrations/packaging.md` §6](research/integrations/packaging.md#6-发版要求与流程)
 - Flutter integration architecture: [`research/integrations/flutter-integration-assessment.md`](research/integrations/flutter-integration-assessment.md)
 - Test execution guide: [`testing/README.md`](testing/README.md) · [`testing/README.zh-CN.md`](testing/README.zh-CN.md)
 - Candidate evidence index: [`testing/reports/README.md`](testing/reports/README.md) · [`testing/reports/README.zh-CN.md`](testing/reports/README.zh-CN.md)

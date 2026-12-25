@@ -38,6 +38,12 @@ function connectionPriorityOf(priority: BlengConnectionPriority): ConnectionPrio
       return ConnectionPriority.High
     case 'lowPower':
       return ConnectionPriority.LowPower
+    default:
+      throw new BlengOperationError({
+        domain: 'input',
+        code: 'invalid_connection_priority',
+        message: `invalid connection priority: ${String(priority)}`,
+      })
   }
 }
 
@@ -154,10 +160,9 @@ class CentralConnectionFacade implements BlengConnection {
   }
 
   beginSetConnectionPriority(priority: BlengConnectionPriority): BlengOperation<void> {
+    const mapped = connectionPriorityOf(priority)
     try {
-      return wrapPriority(
-        this.connection.beginSetConnectionPriority(connectionPriorityOf(priority)),
-      )
+      return wrapPriority(this.connection.beginSetConnectionPriority(mapped))
     } catch (error) {
       throw new BlengOperationError(toFfiFailure(error, CONNECTION_BRIDGE_MESSAGE))
     }

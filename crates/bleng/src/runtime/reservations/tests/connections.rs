@@ -9,14 +9,15 @@ use bleng_core::{
 use crate::{
     runtime::reservations::{
         CancellationDecision, ConnectionReservations, DispatchAction, GattAccess,
-        ReconciliationFault, ReservationCoordinator,
+        ReconciliationFault, ReservationCoordinator, connections::FailedDisconnect,
     },
     waiter::{WaiterError, WaiterSuccess},
 };
 
 impl ConnectionReservations {
     pub(in crate::runtime) fn retire_completed(&mut self) -> Vec<CommandId> {
-        self.retire_completed_with_failed_disconnects().0
+        self.retire_completed_with_failed_disconnects()
+            .retired_commands
     }
 }
 
@@ -390,10 +391,10 @@ fn connection_errors_allow_passive_loss_and_both_pending_lifecycle_commands() {
             message: "disconnect watchdog fired".into(),
             platform_details: None,
         }));
-    let (retired, failed_disconnects) = deferred.retire_completed_with_failed_disconnects();
-    assert_eq!(retired, vec![4.into()]);
+    let retirement = deferred.retire_completed_with_failed_disconnects();
+    assert_eq!(retirement.retired_commands, vec![4.into()]);
     assert!(
-        failed_disconnects.is_empty(),
+        retirement.failed_disconnects.is_empty(),
         "ended link must preserve operator_disconnect"
     );
 
@@ -410,8 +411,17 @@ fn connection_errors_allow_passive_loss_and_both_pending_lifecycle_commands() {
             message: "disconnect error".into(),
             platform_details: None,
         }));
-    let (_retired, failed) = reordered.retire_completed_with_failed_disconnects();
-    assert_eq!(failed, vec![(CONNECTION, 4.into())]);
+    let failed = reordered
+        .retire_completed_with_failed_disconnects()
+        .failed_disconnects;
+    assert_eq!(
+        failed,
+        vec![FailedDisconnect {
+            connection_id: CONNECTION,
+            connect_command_id: 1.into(),
+            disconnect_command_id: 4.into(),
+        }]
+    );
     assert!(!reordered.is_foreign_disconnect(&error(Some(4.into()))));
     reordered.record_event(&error(Some(4.into()))).unwrap();
     assert_eq!(
@@ -433,8 +443,17 @@ fn connection_errors_allow_passive_loss_and_both_pending_lifecycle_commands() {
             message: "disconnect error".into(),
             platform_details: None,
         }));
-    let (_retired, failed) = with_child.retire_completed_with_failed_disconnects();
-    assert_eq!(failed, vec![(CONNECTION, 4.into())]);
+    let failed = with_child
+        .retire_completed_with_failed_disconnects()
+        .failed_disconnects;
+    assert_eq!(
+        failed,
+        vec![FailedDisconnect {
+            connection_id: CONNECTION,
+            connect_command_id: 1.into(),
+            disconnect_command_id: 4.into(),
+        }]
+    );
 
     with_child.reserve_rssi(PERIPHERAL, 6.into());
     assert_eq!(
@@ -1896,6 +1915,7 @@ fn subscription_retirement_removes_command_routes_independently_of_subscription_
                 assert!(
                     reservations
                         .resolve_cancellation_and_release_public_events(command_id, result.clone())
+                        .0
                         .is_empty()
                 );
                 assert_eq!(*receipt.borrow(), Some(result));
@@ -2237,4 +2257,142 @@ fn gatt_invalidated_is_withheld_behind_unresolved_gatt_io_dispatch_and_replayed_
         .unwrap();
     assert!(matches!(resolution.action, DispatchAction::NoAction));
     assert_eq!(resolution.events_to_replay, vec![invalidated]);
+}
+
+#[test]
+fn delayed_ok_disconnected_from_failed_disconnect_replays_on_child_rejection_and_completes_retry() {
+    // Case 1: delayed Ok(Disconnected) tagged with last_failed_disconnect during a rejected child
+    // I/O dispatch must replay cleanly rather than returning DispatchAction::Fault.
+    {
+        let mut connections = ready_connections();
+        connections.reserve_disconnect(PERIPHERAL, 10.into());
+        accept(&mut connections, 10.into());
+        terminal(
+            &mut connections,
+            10.into(),
+            Err(BleEventError {
+                category: BleErrorCategory::Backend,
+                message: "disconnect failed".into(),
+                platform_details: None,
+            }),
+        );
+        let retirement = connections.retire_completed_with_failed_disconnects();
+        assert_eq!(retirement.retired_commands, vec![10.into()]);
+        assert_eq!(
+            retirement.failed_disconnects,
+            vec![FailedDisconnect {
+                connection_id: CONNECTION,
+                connect_command_id: 1.into(),
+                disconnect_command_id: 10.into(),
+            }]
+        );
+
+        // Submit a child RSSI read whose dispatch is still unresolved.
+        assert_eq!(connections.validate_rssi(CONNECTION), Ok(PERIPHERAL));
+        connections.reserve_rssi(PERIPHERAL, 11.into());
+
+        let delayed = BleEvent::ConnectionStateChanged {
+            command_id: Some(10.into()),
+            connection_id: CONNECTION,
+            result: ConnectionStateResult::Ok {
+                state: ConnectionState::Disconnected,
+            },
+        };
+        assert_eq!(connections.gate_event(delayed.clone()).unwrap(), None);
+
+        let rejection = Err(CommandDispatchError::InvalidState {
+            detail: "connection closed".into(),
+        });
+        let resolution = connections
+            .resolve_dispatch_for_conn(CONNECTION, 11.into(), &rejection)
+            .unwrap();
+        assert!(matches!(resolution.action, DispatchAction::NoAction));
+        assert_eq!(resolution.events_to_replay, vec![delayed]);
+    }
+
+    // Case 2: delayed Ok(Disconnected) tagged with last_failed_disconnect during retry Disconnect #2
+    // must satisfy Disconnect #2's disconnect evidence so the link retires cleanly.
+    {
+        let mut connections = ready_connections();
+        connections.reserve_disconnect(PERIPHERAL, 10.into());
+        accept(&mut connections, 10.into());
+        terminal(
+            &mut connections,
+            10.into(),
+            Err(BleEventError {
+                category: BleErrorCategory::Backend,
+                message: "disconnect failed".into(),
+                platform_details: None,
+            }),
+        );
+        connections.retire_completed_with_failed_disconnects();
+
+        assert_eq!(connections.validate_disconnect(CONNECTION), Ok(PERIPHERAL));
+        connections.reserve_disconnect(PERIPHERAL, 11.into());
+        accept(&mut connections, 11.into());
+
+        let delayed = BleEvent::ConnectionStateChanged {
+            command_id: Some(10.into()),
+            connection_id: CONNECTION,
+            result: ConnectionStateResult::Ok {
+                state: ConnectionState::Disconnected,
+            },
+        };
+        connections.record_event(&delayed).unwrap();
+        terminal(&mut connections, 11.into(), Ok(()));
+
+        assert_eq!(
+            connections.waiter_result_for_conn(CONNECTION, 11.into()),
+            Some(Ok(WaiterSuccess::Disconnected(CONNECTION)))
+        );
+        assert_eq!(connections.retire_completed(), vec![1.into(), 11.into()]);
+        assert_eq!(connections.require_peripheral_available(PERIPHERAL), Ok(()));
+    }
+}
+
+#[test]
+fn require_connected_rejects_child_commands_after_failed_connect_terminal() {
+    let mut connections = ConnectionReservations::default();
+    connections.reserve_connection(PERIPHERAL, 1.into(), CONNECTION);
+    accept(&mut connections, 1.into());
+    record(
+        &mut connections,
+        BleEvent::ConnectionStateChanged {
+            command_id: Some(1.into()),
+            connection_id: CONNECTION,
+            result: ConnectionStateResult::Ok {
+                state: ConnectionState::Connected,
+            },
+        },
+    );
+    // Keep the failed connect root pinned via a pending cancellation result while its
+    // authoritative terminal arrives as an error.
+    assert!(matches!(
+        connections.request_cancellation_for_conn(CONNECTION, 1.into()),
+        Some(CancellationDecision::Accepted(_))
+    ));
+    assert!(
+        connections
+            .progress_for_conn_mut(CONNECTION, 1.into())
+            .unwrap()
+            .try_claim_cancellation_dispatch()
+    );
+    terminal(
+        &mut connections,
+        1.into(),
+        Err(BleEventError {
+            category: BleErrorCategory::Connection,
+            message: "connect aborted".into(),
+            platform_details: None,
+        }),
+    );
+
+    assert_eq!(
+        connections.validate_rssi(CONNECTION),
+        Err(WaiterError::ConnectionNotActive)
+    );
+    assert_eq!(
+        connections.validate_gatt_discovery(CONNECTION),
+        Err(WaiterError::ConnectionNotActive)
+    );
 }

@@ -176,7 +176,7 @@ def _report(
     if per_file:
         width = max(
             width,
-            max(len(source.path.as_posix()) for source in files) + 2,
+            max((len(source.path.as_posix()) for source in files), default=0) + 2,
         )
     lines = [f"{'package':<{width}} {'files':>6} {'total':>8} {'code':>8}"]
     for package, entry in sorted(

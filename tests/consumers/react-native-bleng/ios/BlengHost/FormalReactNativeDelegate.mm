@@ -57,7 +57,13 @@ RCT_EXPORT_MODULE(BlengSceneBridge)
 
 - (NSURL *_Nullable)resolveSafePath:(NSString *)relativePath error:(NSError **)error
 {
-  if (relativePath.length == 0 || [relativePath hasPrefix:@"/"] || [relativePath containsString:@".."]) {
+  const unichar nulChar = 0;
+  NSString *nulString = [NSString stringWithCharacters:&nulChar length:1];
+  if (relativePath.length == 0 ||
+      [relativePath hasPrefix:@"/"] ||
+      [relativePath rangeOfString:@"\\" options:NSLiteralSearch].location != NSNotFound ||
+      [relativePath rangeOfString:nulString options:NSLiteralSearch].location != NSNotFound ||
+      [relativePath.pathComponents containsObject:@".."]) {
     if (error) {
       *error = [NSError errorWithDomain:@"BlengSceneBridge"
                                    code:1
@@ -75,12 +81,60 @@ RCT_EXPORT_MODULE(BlengSceneBridge)
     }
     return nil;
   }
-  NSURL *root = [docs URLByStandardizingPath];
-  NSURL *target = [[root URLByAppendingPathComponent:relativePath] URLByStandardizingPath];
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSURL *root = [[docs URLByStandardizingPath] URLByResolvingSymlinksInPath];
+  NSURL *standardized = [[root URLByAppendingPathComponent:relativePath] URLByStandardizingPath];
+  if (!standardized) {
+    if (error) {
+      *error = [NSError errorWithDomain:@"BlengSceneBridge"
+                                   code:1
+                               userInfo:@{NSLocalizedDescriptionKey : @"unsafe relative path"}];
+    }
+    return nil;
+  }
   NSString *rootPath = root.path;
-  NSString *targetPath = target.path;
-  if (![targetPath isEqualToString:rootPath] &&
-      ![targetPath hasPrefix:[rootPath stringByAppendingString:@"/"]]) {
+  NSString *rootPrefix = [rootPath stringByAppendingString:@"/"];
+  // Resolve symlinks from the nearest existing ancestor downward so neither existing symlinked
+  // files nor non-existent files underneath a symlinked directory can escape Documents.
+  // One `lstat` per component: mixing `fileExistsAtPath` (which follows links) with it would
+  // misread a file created between the two calls as a dangling symlink.
+  NSMutableArray<NSString *> *pendingComponents = [NSMutableArray array];
+  NSURL *probe = standardized;
+  NSDictionary *probeAttrs = nil;
+  while (probe.path.length > 1) {
+    NSError *probeError = nil;
+    probeAttrs = [fm attributesOfItemAtPath:probe.path error:&probeError];
+    if (probeAttrs != nil) {
+      break;
+    }
+    BOOL missing = [probeError.domain isEqualToString:NSCocoaErrorDomain] &&
+                    probeError.code == NSFileReadNoSuchFileError;
+    if (!missing) {
+      if (error) {
+        *error = [NSError errorWithDomain:@"BlengSceneBridge"
+                                     code:3
+                                 userInfo:@{NSLocalizedDescriptionKey : @"cannot inspect scene path"}];
+      }
+      return nil;
+    }
+    [pendingComponents insertObject:probe.lastPathComponent atIndex:0];
+    probe = [probe URLByDeletingLastPathComponent];
+  }
+  if ([probeAttrs[NSFileType] isEqualToString:NSFileTypeSymbolicLink]) {
+    if (error) {
+      *error = [NSError errorWithDomain:@"BlengSceneBridge"
+                                   code:3
+                               userInfo:@{NSLocalizedDescriptionKey : @"symlink not allowed in scene path"}];
+    }
+    return nil;
+  }
+  NSURL *resolved = [[probe URLByResolvingSymlinksInPath] URLByStandardizingPath];
+  for (NSString *component in pendingComponents) {
+    resolved = [resolved URLByAppendingPathComponent:component];
+  }
+  resolved = [resolved URLByStandardizingPath];
+  NSString *targetPath = resolved.path;
+  if ([targetPath isEqualToString:rootPath] || ![targetPath hasPrefix:rootPrefix]) {
     if (error) {
       *error = [NSError errorWithDomain:@"BlengSceneBridge"
                                    code:3
@@ -88,7 +142,7 @@ RCT_EXPORT_MODULE(BlengSceneBridge)
     }
     return nil;
   }
-  return target;
+  return resolved;
 }
 
 RCT_EXPORT_METHOD(readText:(NSString *)relativePath

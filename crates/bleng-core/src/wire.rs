@@ -79,6 +79,12 @@ pub enum ScanFilterError {
 impl ScanFilters {
     /// Converts wire predicates into the canonical [`ScanOptions`] contract.
     pub fn scan_options(&self) -> Result<ScanOptions, ScanFilterError> {
+        if self.service_uuids.len() > crate::MAX_SERVICE_UUIDS {
+            return Err(ScanFilterError::InvalidFilter(format!(
+                "service_uuids exceeds {} entries",
+                crate::MAX_SERVICE_UUIDS
+            )));
+        }
         let mut options = ScanOptions {
             name_prefix: self.name_prefix.clone(),
             exact_name: self.exact_name.clone(),
@@ -122,8 +128,14 @@ fn canonical_uuid(value: &str) -> Result<BluetoothUuid, String> {
         .ok_or_else(|| format!("`{value}` is not a valid Bluetooth UUID"))
 }
 
-/// Canonicalize every UUID a caller sent, or name the first invalid entry.
+/// Canonicalize every UUID a caller sent, enforcing the contract bound or naming the first invalid entry.
 pub fn canonical_uuids(values: &[String]) -> Result<Vec<BluetoothUuid>, String> {
+    if values.len() > crate::MAX_SERVICE_UUIDS {
+        return Err(format!(
+            "service_uuids exceeds {} entries",
+            crate::MAX_SERVICE_UUIDS
+        ));
+    }
     values.iter().map(|value| canonical_uuid(value)).collect()
 }
 

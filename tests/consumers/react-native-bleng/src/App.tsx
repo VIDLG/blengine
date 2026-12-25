@@ -9,7 +9,8 @@ import {
 } from './ManualScan'
 import { CommandConsole } from './CommandConsole'
 import { ProbeConsole } from './ProbeConsole'
-import { EVIDENCE_LIMIT } from '@blengine/scene-contract'
+import { DEFAULT_WRITE_TEXT, EVIDENCE_LIMIT, WORKBENCH_PAGES } from '@blengine/scene-contract'
+import type { ActionResult, SessionState, WorkbenchPage } from '@blengine/scene-contract'
 import { encodeActionLedger } from './actionLedger'
 import { useManualScan } from './useManualScan'
 import type { ScanAction } from './useManualScan'
@@ -23,9 +24,6 @@ import {
 import type { HarnessNode } from './sceneHarnessRegistry'
 import { startSceneWatcher } from './sceneRunner'
 
-type SessionState = 'idle' | 'starting' | 'started' | 'closing' | 'closed' | 'closedWithError' | 'failed'
-type WorkbenchPage = 'Tests' | 'Current run' | 'Probe' | 'Evidence'
-type ActionResult = 'pending' | 'succeeded' | 'failed'
 interface Observation {
   sequence: number
   action: 'start' | 'close' | ScanAction
@@ -39,12 +37,7 @@ interface RunEvidence {
   snapshot?: BlengAdapterSnapshot
 }
 
-// The write payload a run starts with. A scene that writes declares its own value; this is
-// what a fresh run shows before one does.
-const DEFAULT_WRITE_TEXT = '01'
-const pages = [
-  ['tests', 'Tests'], ['current', 'Current run'], ['probe', 'Probe'], ['evidence', 'Evidence'],
-] as const
+const pages = WORKBENCH_PAGES
 
 // Fixed phase labels only: diagnostics must not become a result/identity API.
 function traceClosePhase(phase: string): void {
@@ -122,7 +115,7 @@ function Workbench({ epoch }: { epoch: number }): React.JSX.Element {
   }
 
   const scan = useManualScan({ centralRef, centralReady: state === 'started' && !!snapshot,
-    controlsEnabled: !busy && !!snapshot, record, settle })
+    controlsEnabled: state === 'started' && !!snapshot, record, settle })
   const scanOwnerClosingRef = useRef(scan.ownerClosing)
   scanOwnerClosingRef.current = scan.ownerClosing
 

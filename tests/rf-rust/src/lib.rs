@@ -478,4 +478,149 @@ impl CentralHarness {
     pub async fn shutdown_zero(self) -> Result<ResourceSnapshot> {
         Ok(self.engine.shutdown_checked().await?)
     }
+
+    /// Collect every advertisement emitted within `window` under an optional `service_uuid` filter.
+    pub async fn scan_collect(
+        &self,
+        service_uuid: Option<&str>,
+        window: Duration,
+    ) -> Result<Vec<AdvertisementObservation>> {
+        let service_uuids = match service_uuid {
+            Some(raw) => vec![
+                BluetoothUuid::canonicalize(raw)
+                    .ok_or_else(|| HarnessError::UuidNotFound(raw.to_owned()))?,
+            ],
+            None => Vec::new(),
+        };
+        let options = ScanOptions {
+            service_uuids,
+            allow_duplicates: false,
+            ..Default::default()
+        };
+        let handoff = self
+            .engine
+            .begin_scan_lane(options)
+            .map_err(|e| HarnessError::Lane(format!("{e:?}")))?;
+        let scan_id = handoff.operation.wait(self.op_timeout_ms).await?;
+        let delivery = handoff.delivery;
+        let mut seen = Vec::new();
+        let _ = tokio::time::timeout(window, async {
+            while let Ok(event) = delivery.next_event().await {
+                match event {
+                    ScanEvent::Advertisement { advertisement } => seen.push(advertisement),
+                    ScanEvent::Started { .. } => {}
+                    ScanEvent::Stopped { .. } => break,
+                }
+            }
+        })
+        .await;
+        if let Ok(stop) = self.engine.begin_stop_scan(scan_id) {
+            let _ = stop.wait(self.op_timeout_ms).await;
+        }
+        Ok(seen)
+    }
+}
+
+/// Asserts that `err` carries an ATT error matching `expected_att` in `platform_details.att_code`.
+pub fn assert_att_error(err: &HarnessError, expected_att: u8, context: &str) {
+    match err {
+        HarnessError::Bleng(BlengError::Operation { error }) => {
+            assert_eq!(
+                error.platform_details.as_ref().and_then(|d| d.att_code),
+                Some(i32::from(expected_att)),
+                "{context}: expected ATT 0x{expected_att:02x} in platform_details, got: {error:?}"
+            );
+        }
+        other => panic!("{context}: expected Operation ATT 0x{expected_att:02x}, got: {other:?}"),
+    }
+}
+
+/// Asserts that a `BlengError` represents cancellation (either local `Cancelled` or backend
+/// `Operation` with `BleErrorCategory::Cancelled`).
+pub fn assert_bleng_cancelled(err: &BlengError, context: &str) {
+    let ok = matches!(err, BlengError::Cancelled)
+        || matches!(
+            err,
+            BlengError::Operation { error }
+                if error.category == bleng_core::BleErrorCategory::Cancelled
+        );
+    assert!(ok, "{context}: expected Cancelled error, got: {err:?}");
+}
+
+/// Asserts that a `BlengError` represents `NotSupported`.
+pub fn assert_bleng_not_supported(err: &BlengError, context: &str) {
+    let ok = matches!(
+        err,
+        BlengError::DispatchRejected {
+            error: bleng_core::CommandDispatchError::NotSupported { .. }
+        }
+    ) || matches!(
+        err,
+        BlengError::Operation { error }
+            if error.category == bleng_core::BleErrorCategory::NotSupported
+    );
+    assert!(ok, "{context}: expected NotSupported error, got: {err:?}");
+}
+
+/// Asserts that a `HarnessError` is a timeout.
+pub fn assert_timeout(err: &HarnessError, context: &str) {
+    assert!(
+        matches!(
+            err,
+            HarnessError::Timeout | HarnessError::Bleng(BlengError::Timeout)
+        ),
+        "{context}: expected Timeout error, got: {err:?}"
+    );
+}
+
+/// Asserts that a `HarnessError` reflects a characteristic/link conflict (`Busy` or `InvalidState`).
+pub fn assert_conflict_or_busy(err: &HarnessError, context: &str) {
+    let ok = matches!(
+        err,
+        HarnessError::Bleng(
+            BlengError::Busy { .. }
+                | BlengError::DispatchRejected {
+                    error: bleng_core::CommandDispatchError::InvalidState { .. }
+                }
+        )
+    );
+    assert!(
+        ok,
+        "{context}: expected Busy/InvalidState conflict, got: {err:?}"
+    );
+}
+
+/// Asserts that a `HarnessError` reflects a retired/disconnected link or invalidated GATT session.
+pub fn assert_disconnected_or_invalidated(err: &HarnessError, context: &str) {
+    let ok = matches!(
+        err,
+        HarnessError::Bleng(
+            BlengError::Disconnected
+                | BlengError::NotReady { .. }
+                | BlengError::DispatchRejected {
+                    error: bleng_core::CommandDispatchError::InvalidState { .. }
+                }
+        )
+    ) || matches!(
+        err,
+        HarnessError::Bleng(BlengError::Operation { error })
+            if matches!(
+                error.category,
+                bleng_core::BleErrorCategory::Connection
+                    | bleng_core::BleErrorCategory::Gatt
+                    | bleng_core::BleErrorCategory::InvalidState
+            )
+    );
+    assert!(
+        ok,
+        "{context}: expected Disconnected/NotReady/Invalidated error, got: {err:?}"
+    );
+}
+
+/// Asserts that a `HarnessError` is a typed backend operation failure (not a timeout or closed error).
+pub fn assert_operation_error(err: &HarnessError, context: &str) {
+    assert!(
+        matches!(err, HarnessError::Bleng(BlengError::Operation { .. })),
+        "{context}: expected Operation failure, got: {err:?}"
+    );
 }

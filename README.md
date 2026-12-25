@@ -188,6 +188,10 @@ Generated Kotlin bindings and JNA are for internal tests only. The full SwiftPM 
 `dist/bleng-apple/<version>/` for local and CI tests. The XCFramework ZIP is the only Apple native
 archive. There is no standalone Swift or Kotlin SDK.
 
+Maintainers follow the [release runbook](docs/research/integrations/packaging.md#6-发版要求与流程):
+bump `VERSION`, synchronize both changelogs, pass the verification gates, tag
+`v<version>`, and let the Release workflow build and upload assets.
+
 ## Getting started
 
 The toolchain is owned by [pixi](https://pixi.sh): Rust, Python, and `just` come from the lockfile. Pixi

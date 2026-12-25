@@ -8,9 +8,9 @@ fn optional_scan_session(session: Option<String>) -> CommandResult<Option<ScanSe
 
 /// Submits one scan. The confirmed session is [`wait_scan_started`]; advertisements and the lane's
 /// end are pulled with [`scan_next`].
-#[tauri::command]
-pub async fn begin_scan(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn begin_scan_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     millis: Option<u64>,
     filters: Option<ScanFilters>,
 ) -> CommandResult<OperationView> {
@@ -23,24 +23,29 @@ pub async fn begin_scan(
         .scan_options()
         .map_err(|detail| Failure::input("invalid_filter", detail.to_string()))?;
     let bleng = state.owner()?;
-    if let Some(lane) = state.scan_lane() {
+    let ended_session = if let Some(lane) = state.scan_lane() {
         if lane.is_natively_ended() {
-            // The previous scan already settled via stop, auto-stop, or native end (even if
-            // locally detached); retire its lane slot so a subsequent scan can start cleanly.
-            state.take_scan_if(lane.session);
+            Some(lane.session)
         } else {
             return Err(Failure::scan_active());
         }
-    }
+    } else {
+        None
+    };
     if state.pending_scan_session().is_some() {
         return Err(Failure::scan_active());
     }
-    let reservation = state.reserve_submission(&bleng)?;
-    state.prune_ended_scan_starts();
+    let reservation = state.reserve_submission_for_webview(&bleng, owner_webview)?;
     let handoff = bleng.begin_scan_lane(options).map_err(Failure::host)?;
+    // Only retire the prior ended scan lane and stale starts once the replacement scan is
+    // actually accepted, so a rejected submission never destroys unread ended scan events.
+    if let Some(session) = ended_session {
+        state.take_scan_if(session);
+    }
+    state.prune_ended_scan_starts();
     let timer = millis.map(|duration| {
         crate::host::ScanTimer::start(
-            &state,
+            state,
             &bleng,
             Arc::clone(&handoff.operation),
             Arc::clone(&handoff.delivery),
@@ -55,27 +60,40 @@ pub async fn begin_scan(
     Ok(OperationView { operation })
 }
 
+#[cfg(test)]
+pub async fn begin_scan(
+    state: State<'_, Arc<HostState>>,
+    millis: Option<u64>,
+    filters: Option<ScanFilters>,
+) -> CommandResult<OperationView> {
+    begin_scan_for_webview(&state, None, millis, filters).await
+}
+
 /// Consumes a scan start: the confirmed session, plus the lane registered from that instant, so an
 /// advertisement the peer sent while this wait was pending is already readable.
-#[tauri::command]
-pub async fn wait_scan_started(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn wait_scan_started_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     operation: u64,
     timeout_ms: Option<u64>,
 ) -> CommandResult<ScanStartedView> {
     if state.is_retired() {
         return Err(Failure::shutting_down());
     }
-    let wait_guard = state.begin_wait(operation)?;
-    let ScanStartSubmission {
-        command,
-        delivery,
-        timer,
-    } = wait_guard
-        .clone_submitted()
-        .into_scan_start()
-        .map_err(|kind| Failure::wrong_operation(operation, kind, "wait_scan_started"))?;
     let budget = timeout_of(timeout_ms)?;
+    let (
+        wait_guard,
+        ScanStartSubmission {
+            command,
+            delivery,
+            timer,
+        },
+    ) = state.begin_wait_matching_for_webview(
+        operation,
+        owner_webview,
+        "wait_scan_started",
+        Submitted::into_scan_start,
+    )?;
     let kind = command.kind();
     let receipt = timer.clone();
     let wait = async move {
@@ -90,6 +108,15 @@ pub async fn wait_scan_started(
             session.into_view()
         })
         .await
+}
+
+#[cfg(test)]
+pub async fn wait_scan_started(
+    state: State<'_, Arc<HostState>>,
+    operation: u64,
+    timeout_ms: Option<u64>,
+) -> CommandResult<ScanStartedView> {
+    wait_scan_started_for_webview(&state, None, operation, timeout_ms).await
 }
 
 /// The next scan lane item: an advertisement, the stop receipt, or the lane's own failure.
@@ -161,9 +188,9 @@ pub async fn scan_next_batch(
 }
 
 /// Submits a stop for the window's live scan.
-#[tauri::command]
-pub async fn begin_scan_stop(
-    state: State<'_, Arc<HostState>>,
+pub(crate) async fn begin_scan_stop_for_webview(
+    state: &Arc<HostState>,
+    owner_webview: Option<&str>,
     session: Option<String>,
 ) -> CommandResult<OperationView> {
     let bleng = state.owner()?;
@@ -178,13 +205,21 @@ pub async fn begin_scan_stop(
     if expected.is_some_and(|session| active != session) {
         return Err(Failure::no_scan());
     }
-    let reservation = state.reserve_submission(&bleng)?;
+    let reservation = state.reserve_submission_for_webview(&bleng, owner_webview)?;
     let command = bleng.begin_stop_scan(active).map_err(Failure::host)?;
     let operation = reservation.commit(Submitted::StopScan {
         command,
         session: active,
     })?;
     Ok(OperationView { operation })
+}
+
+#[cfg(test)]
+pub async fn begin_scan_stop(
+    state: State<'_, Arc<HostState>>,
+    session: Option<String>,
+) -> CommandResult<OperationView> {
+    begin_scan_stop_for_webview(&state, None, session).await
 }
 
 /// Detaches the window's local scan observation lane without stopping native scanning.

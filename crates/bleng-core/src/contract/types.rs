@@ -220,6 +220,10 @@ impl ManufacturerDataFilter {
     }
 }
 
+/// Maximum number of service UUID filters accepted in a single command.
+/// Keeps cross-platform scan/inventory filter allocations and Android Binder IPC bounded.
+pub const MAX_SERVICE_UUIDS: usize = 256;
+
 /// Canonicalizes one command's UUID list in place, naming the offending index.
 ///
 /// Every command that carries service UUIDs shares this rule, so a caller cannot get a different
@@ -227,6 +231,11 @@ impl ManufacturerDataFilter {
 pub(crate) fn canonicalize_service_uuids(
     uuids: &mut [BluetoothUuid],
 ) -> Result<(), CommandDispatchError> {
+    if uuids.len() > MAX_SERVICE_UUIDS {
+        return Err(CommandDispatchError::InvalidRequest {
+            detail: format!("service_uuids exceeds {MAX_SERVICE_UUIDS} entries"),
+        });
+    }
     for (index, service_uuid) in uuids.iter_mut().enumerate() {
         let Some(canonical) = BluetoothUuid::canonicalize(&service_uuid.value) else {
             return Err(CommandDispatchError::InvalidRequest {

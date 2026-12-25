@@ -5,11 +5,13 @@
 //! active slot, FIFO queue, queued-only cancellation, and fail-closed retirement.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use bleng_core::{
     BleErrorCategory, BleEvent, BleEventError, CancelOutcome, CommandDispatchError, CommandId,
 };
 
+use crate::timer::{TimerHandle, WatchdogSlot};
 use crate::{command_completed, event_error};
 
 /// Minimal identity every platform-local operation record exposes to the lane.
@@ -186,6 +188,155 @@ impl<Op: QueuedOperation> OperationLane<Op> {
             return Some(CancelOutcome::Requested);
         }
         None
+    }
+}
+
+/// Tracks in-flight native I/O and/or discovery operations whose logical GATT session has already
+/// been invalidated or retired, keeping their shared drain watchdog armed until **both** native
+/// slots have drained.
+///
+/// Centralizing this pair prevents the two backends from drifting on whether clearing one orphan
+/// slot disarms the watchdog while the other slot is still draining.
+#[derive(Debug)]
+pub struct OrphanFence<Io, Disc> {
+    io: Option<Io>,
+    discovery: Option<Disc>,
+    watchdog: WatchdogSlot<()>,
+}
+
+impl<Io, Disc> Default for OrphanFence<Io, Disc> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Io, Disc> OrphanFence<Io, Disc> {
+    pub fn new() -> Self {
+        Self {
+            io: None,
+            discovery: None,
+            watchdog: WatchdogSlot::new(),
+        }
+    }
+
+    pub fn has_io(&self) -> bool {
+        self.io.is_some()
+    }
+
+    pub fn has_discovery(&self) -> bool {
+        self.discovery.is_some()
+    }
+
+    /// True while either an orphaned I/O or an orphaned discovery callback is still pending.
+    pub fn is_busy(&self) -> bool {
+        self.io.is_some() || self.discovery.is_some()
+    }
+
+    pub fn io(&self) -> Option<&Io> {
+        self.io.as_ref()
+    }
+
+    pub fn io_mut(&mut self) -> Option<&mut Io> {
+        self.io.as_mut()
+    }
+
+    pub fn discovery(&self) -> Option<&Disc> {
+        self.discovery.as_ref()
+    }
+
+    pub fn discovery_mut(&mut self) -> Option<&mut Disc> {
+        self.discovery.as_mut()
+    }
+
+    /// Number of occupied orphan slots (`0`, `1`, or `2`).
+    pub fn pending_count(&self) -> usize {
+        usize::from(self.io.is_some()) + usize::from(self.discovery.is_some())
+    }
+
+    pub fn watchdog_active(&self) -> Option<u64> {
+        self.watchdog.active().map(|(token, ())| token)
+    }
+
+    pub fn set_io_unarmed(&mut self, io: Io) {
+        self.io = Some(io);
+    }
+
+    pub fn set_discovery_unarmed(&mut self, discovery: Disc) {
+        self.discovery = Some(discovery);
+    }
+
+    pub fn arm_watchdog(
+        &mut self,
+        timers: Option<&TimerHandle>,
+        connection: u64,
+        timeout: Duration,
+        next_token: &mut u64,
+    ) {
+        self.watchdog
+            .arm(timers, connection, (), timeout, next_token);
+    }
+
+    pub fn set_io(
+        &mut self,
+        io: Io,
+        timers: Option<&TimerHandle>,
+        connection: u64,
+        timeout: Duration,
+        next_token: &mut u64,
+    ) {
+        self.io = Some(io);
+        self.watchdog
+            .arm(timers, connection, (), timeout, next_token);
+    }
+
+    pub fn set_discovery(
+        &mut self,
+        discovery: Disc,
+        timers: Option<&TimerHandle>,
+        connection: u64,
+        timeout: Duration,
+        next_token: &mut u64,
+    ) {
+        self.discovery = Some(discovery);
+        self.watchdog
+            .arm(timers, connection, (), timeout, next_token);
+    }
+
+    /// Clears the orphaned I/O slot and disarms the watchdog iff no orphaned discovery remains.
+    pub fn take_io(&mut self, timers: Option<&TimerHandle>, connection: u64) -> Option<Io> {
+        let taken = self.io.take();
+        if !self.is_busy() {
+            self.watchdog.disarm(timers, connection);
+        }
+        taken
+    }
+
+    /// Clears the orphaned discovery slot and disarms the watchdog iff no orphaned I/O remains.
+    pub fn take_discovery(
+        &mut self,
+        timers: Option<&TimerHandle>,
+        connection: u64,
+    ) -> Option<Disc> {
+        let taken = self.discovery.take();
+        if !self.is_busy() {
+            self.watchdog.disarm(timers, connection);
+        }
+        taken
+    }
+
+    /// Clears both orphan slots and disarms the watchdog unconditionally.
+    pub fn clear_all(
+        &mut self,
+        timers: Option<&TimerHandle>,
+        connection: u64,
+    ) -> (Option<Io>, Option<Disc>) {
+        self.watchdog.disarm(timers, connection);
+        (self.io.take(), self.discovery.take())
+    }
+
+    /// Consumes the armed watchdog token when `token` matches.
+    pub fn expire_matching(&mut self, token: u64) -> bool {
+        self.watchdog.take_if_matching(token).is_some()
     }
 }
 

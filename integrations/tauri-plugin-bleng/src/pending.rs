@@ -71,6 +71,23 @@ pub(crate) enum GenericCompletion {
     StopScan(ScanSessionId),
 }
 
+/// Extracted payload for `wait_operation`, checked before reserving a wait epoch.
+pub(crate) enum GenericWait {
+    DiscoverGatt {
+        command: Arc<bleng::DiscoverGattOperation>,
+        validity: bleng::lanes::GattSessionValidity,
+    },
+    RefreshGatt {
+        command: Arc<bleng::RefreshGattCacheOperation>,
+        connection: u64,
+        session: Option<u64>,
+    },
+    Pending {
+        pending: Arc<dyn Pending>,
+        completion: GenericCompletion,
+    },
+}
+
 /// Everything one window still holds for a submitted operation.
 #[derive(Clone)]
 pub(crate) enum Submitted {
@@ -125,19 +142,35 @@ impl Submitted {
             .map_err(|error| Failure::terminal(kind, error))
     }
 
-    pub(crate) fn waitable(&self) -> Result<(&dyn Pending, GenericCompletion), OperationKind> {
+    pub(crate) fn into_generic_wait(self) -> Result<GenericWait, OperationKind> {
         match self {
-            Self::Plain(pending) => Ok((pending.as_ref(), GenericCompletion::Plain)),
+            Self::Plain(pending) => Ok(GenericWait::Pending {
+                pending,
+                completion: GenericCompletion::Plain,
+            }),
+            Self::DiscoverGatt { command, validity } => {
+                Ok(GenericWait::DiscoverGatt { command, validity })
+            }
+            Self::RefreshGatt {
+                command,
+                connection,
+                session,
+            } => Ok(GenericWait::RefreshGatt {
+                command,
+                connection,
+                session,
+            }),
             Self::DisableSubscription {
                 command,
                 subscription,
-            } => Ok((
-                command.as_ref(),
-                GenericCompletion::DisableSubscription(*subscription),
-            )),
-            Self::StopScan { command, session } => {
-                Ok((command.as_ref(), GenericCompletion::StopScan(*session)))
-            }
+            } => Ok(GenericWait::Pending {
+                pending: command,
+                completion: GenericCompletion::DisableSubscription(subscription),
+            }),
+            Self::StopScan { command, session } => Ok(GenericWait::Pending {
+                pending: command,
+                completion: GenericCompletion::StopScan(session),
+            }),
             other => Err(other.kind()),
         }
     }

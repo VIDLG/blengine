@@ -548,7 +548,6 @@ TIERS: tuple[str, ...] = ("quick", "smoke", "gate", "full")
 QUICK_SCENES = frozenset({"io", "disconnect", "write-reject"})
 SMOKE_SCENES = QUICK_SCENES | {"scan", "notification"}
 SOAK_SCENES: frozenset[str] = frozenset({"recovery-ten"})
-NO_PEER_SCENES: frozenset[str] = frozenset()
 
 ORDER: tuple[str, ...] = (
     "scan",

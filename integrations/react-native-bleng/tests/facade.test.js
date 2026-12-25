@@ -420,6 +420,21 @@ describe('scan submission', () => {
     expect(options.manufacturerData.data).not.toBe(data)
     expect(new Uint8Array(options.manufacturerData.data)).toEqual(new Uint8Array([1, 2, 3]))
     expect(options.manufacturerData.mask).not.toBe(mask)
+
+    // Cross-realm ArrayBuffer (e.g. Jest/Node vm) must preserve all bytes instead of truncating to 0.
+    const vm = require('node:vm')
+    const crossData = vm.runInNewContext('new Uint8Array([0xde, 0xad, 0xbe, 0xef]).buffer')
+    const crossMask = vm.runInNewContext('new Uint8Array([0xff, 0x00, 0xff, 0xff]).buffer')
+    central.beginScan({
+      manufacturerData: { companyId: 89, data: crossData, mask: crossMask },
+    })
+    const crossOptions = mockControl.central.beginScan.mock.lastCall[0]
+    expect(new Uint8Array(crossOptions.manufacturerData.data)).toEqual(
+      new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+    )
+    expect(new Uint8Array(crossOptions.manufacturerData.mask)).toEqual(
+      new Uint8Array([0xff, 0x00, 0xff, 0xff]),
+    )
   })
 })
 
@@ -842,6 +857,80 @@ describe('shared facade contract: scan cursor', () => {
     expect(native.beginStop).not.toHaveBeenCalled()
     await lane.beginStop().wait()
     expect(native.beginStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('external return wakes a parked 30s scan pull immediately via detach', async () => {
+    let rejectPull
+    const native = {
+      isScanning: () => true,
+      waitStarted: jest.fn(async () => undefined),
+      cancelStart: jest.fn(async () => 0),
+      nextObservations: jest.fn(
+        () => new Promise((_, reject) => { rejectPull = reject }),
+      ),
+      beginStop: jest.fn(),
+      detach: jest.fn(() => {
+        rejectPull(failure(scan.detached))
+      }),
+    }
+    mockControl.central = makeCentral(startedOwner(), {
+      beginScan: jest.fn(() => native),
+    })
+    const { central } = await createStartedCentral()
+    const lane = central.beginScan()
+    const iterator = lane.events({ timeoutMs: 30_000 })[Symbol.asyncIterator]()
+    const pending = iterator.next()
+    const startedAt = Date.now()
+    const closing = iterator.return()
+    await expect(pending).resolves.toEqual({ done: true, value: undefined })
+    await expect(closing).resolves.toEqual({ done: true, value: undefined })
+    expect(Date.now() - startedAt).toBeLessThan(200)
+    expect(native.detach).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects untyped enum/null inputs with domain=input and formats ResourcesNotZero details', async () => {
+    const { shareLane } = require('../src/share')
+    const { toCentralFailure } = require('../src/facade/errors')
+    const { central } = await createStartedCentral()
+    expect(() => central.beginScan({ android: { scanMode: 'bogus' } })).toThrow(BlengOperationError)
+    try {
+      central.beginScan({ android: { scanMode: 'bogus' } })
+    } catch (error) {
+      expect(error.failure).toMatchObject({ domain: 'input', code: 'invalid_scan_options' })
+    }
+    expect(() => central.beginDeviceQuery('bogus')).toThrow(BlengOperationError)
+    try {
+      central.beginDeviceQuery('bogus')
+    } catch (error) {
+      expect(error.failure).toMatchObject({ domain: 'input', code: 'invalid_device_query_kind' })
+    }
+    expect(() => shareLane({ nextEvent: () => new Promise(() => {}) }, { timeoutMs: 0 })).toThrow(
+      BlengOperationError,
+    )
+    const resources = toCentralFailure({
+      tag: 'ResourcesNotZero',
+      inner: { resources: [{ name: 'connections', count: 2 }] },
+    })
+    expect(resources).toMatchObject({
+      domain: 'lifecycle',
+      code: 'central.resources_not_zero',
+      message: expect.stringContaining('connections=2'),
+    })
+  })
+
+  it('clears retained terminal on shareLane close so late subscribers receive nothing', async () => {
+    const { shareLane } = require('../src/share')
+    const ended = { kind: 'ended', ended: { reason: 'requested' } }
+    const shared = shareLane({ nextEvent: jest.fn(async () => ended), detach: jest.fn() })
+    await Promise.resolve()
+    await Promise.resolve()
+    const beforeClose = jest.fn()
+    shared.subscribe(beforeClose)
+    expect(beforeClose).toHaveBeenCalledWith(ended)
+    shared.close()
+    const afterClose = jest.fn()
+    shared.subscribe(afterClose)
+    expect(afterClose).not.toHaveBeenCalled()
   })
 
   it('does not detach the pending pull when another iterator is refused', async () => {

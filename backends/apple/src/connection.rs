@@ -1,8 +1,7 @@
 //! Adapter availability and connection lifecycle transitions for CoreBluetooth.
 
 use bleng_core::{
-    BleErrorCategory, BleEvent, BleEventError, ConnectionId, ConnectionState,
-    ConnectionStateResult, ScanStopResult,
+    BleErrorCategory, BleEvent, BleEventError, ConnectionId, ConnectionState, ConnectionStateResult,
 };
 use objc2_core_bluetooth::{CBManager, CBManagerAuthorization, CBManagerState};
 use objc2_foundation::NSError;
@@ -62,15 +61,7 @@ pub(crate) fn handle_adapter_state_change(
     let Some(error) = mapper::availability_error(code, authorization, "scan") else {
         return Vec::new();
     };
-    if let Some(scan) = state.scans.take_active() {
-        state.scans.finish_stop(scan.session_id);
-        events.push(BleEvent::ScanStopped {
-            scan_id: scan.session_id,
-            result: ScanStopResult::Err {
-                error: error.clone(),
-            },
-        });
-    }
+    state.scans.fail_active(error.clone(), events);
     let timers = state.timers.clone();
     let connection_ids: Vec<u64> = state.connections.keys().copied().collect();
     for id in connection_ids {
@@ -110,14 +101,7 @@ pub(crate) fn handle_adapter_state_change(
                 pending_connect: false,
             } => {
                 // The caller asked for the link to end, and it has.
-                events.push(BleEvent::ConnectionStateChanged {
-                    command_id: Some(command),
-                    connection_id,
-                    result: ConnectionStateResult::Ok {
-                        state: ConnectionState::Disconnected,
-                    },
-                });
-                events.push(command_completed(command, None));
+                bleng_backend_kit::push_disconnect_succeeded(events, command, connection_id);
             }
             ConnectionPhase::Connected | ConnectionPhase::Retiring => {
                 events.push(BleEvent::ConnectionStateChanged {
@@ -288,14 +272,7 @@ pub(crate) fn handle_disconnected(
                     )),
                 ));
             }
-            events.push(BleEvent::ConnectionStateChanged {
-                command_id: Some(command),
-                connection_id,
-                result: ConnectionStateResult::Ok {
-                    state: ConnectionState::Disconnected,
-                },
-            });
-            events.push(command_completed(command, None));
+            bleng_backend_kit::push_disconnect_succeeded(events, command, connection_id);
         }
     }
 }
@@ -305,14 +282,12 @@ pub(crate) fn push_pending_reconnect_failure(
     error: BleEventError,
     events: &mut Vec<BleEvent>,
 ) {
-    events.push(BleEvent::ConnectionStateChanged {
-        command_id: Some(pending.connect_command),
-        connection_id: pending.connection_id,
-        result: ConnectionStateResult::Err {
-            error: error.clone(),
-        },
-    });
-    events.push(command_completed(pending.connect_command, Some(error)));
+    bleng_backend_kit::push_connect_failed(
+        events,
+        pending.connect_command,
+        pending.connection_id,
+        error,
+    );
 }
 
 /// Installs a parked superseding reconnect now that the cancelled connect has drained, and
@@ -326,29 +301,54 @@ pub(crate) fn promote_pending_reconnect(
     if state.disposed {
         return;
     }
-    if let Some(manager) = state.manager.as_ref() {
+    if state.recovery != Recovery::Idle {
+        push_pending_reconnect_failure(
+            pending,
+            mapper::connection_error(
+                None,
+                "CoreBluetooth manager recovery interrupted the pending reconnect",
+            ),
+            events,
+        );
+        return;
+    }
+    if let Some(manager) = state.manager.as_ref().cloned() {
         let authorization = unsafe { CBManager::authorization_class() };
         let adapter = unsafe { manager.as_ref().state() };
         if let Some(error) = mapper::availability_error(adapter, authorization, "connection") {
             push_pending_reconnect_failure(pending, error, events);
             return;
         }
-    }
-    state.insert_connection(Connection::new(
-        pending.connection_id,
-        pending.peripheral_id,
-        identifier,
-        pending.connect_command,
-    ));
-    if let (Some(manager), Some(peripheral)) = (
-        state.manager.as_ref(),
-        state.peripheral(pending.peripheral_id),
-    ) {
+        let Some(peripheral) = state.peripheral_owned(pending.peripheral_id) else {
+            push_pending_reconnect_failure(
+                pending,
+                mapper::connection_error(
+                    None,
+                    "CoreBluetooth peripheral handle is no longer available for reconnect",
+                ),
+                events,
+            );
+            return;
+        };
+        state.insert_connection(Connection::new(
+            pending.connection_id,
+            pending.peripheral_id,
+            identifier,
+            pending.connect_command,
+        ));
         unsafe {
             manager
                 .as_ref()
                 .connectPeripheral_options(peripheral.as_ref(), None)
         };
+    } else {
+        // Offline unit tests exercise pure state promotion without a live CBCentralManager.
+        state.insert_connection(Connection::new(
+            pending.connection_id,
+            pending.peripheral_id,
+            identifier,
+            pending.connect_command,
+        ));
     }
 }
 
@@ -357,6 +357,17 @@ pub(crate) fn push_connect_failure(
     error: BleEventError,
     events: &mut Vec<BleEvent>,
 ) {
+    if let ConnectionPhase::Disconnecting {
+        command,
+        pending_connect: true,
+    } = connection.phase
+    {
+        if let Some(connect_command) = connection.connect_command {
+            events.push(command_completed(connect_command, Some(error)));
+        }
+        bleng_backend_kit::push_disconnect_succeeded(events, command, connection.id);
+        return;
+    }
     events.push(BleEvent::ConnectionStateChanged {
         command_id: connection.connect_command,
         connection_id: connection.id,
@@ -366,20 +377,6 @@ pub(crate) fn push_connect_failure(
     });
     if let Some(connect_command) = connection.connect_command {
         events.push(command_completed(connect_command, Some(error)));
-    }
-    if let ConnectionPhase::Disconnecting {
-        command,
-        pending_connect: true,
-    } = connection.phase
-    {
-        events.push(BleEvent::ConnectionStateChanged {
-            command_id: Some(command),
-            connection_id: connection.id,
-            result: ConnectionStateResult::Ok {
-                state: ConnectionState::Disconnected,
-            },
-        });
-        events.push(command_completed(command, None));
     }
 }
 

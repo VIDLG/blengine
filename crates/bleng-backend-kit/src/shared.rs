@@ -90,6 +90,42 @@ impl Drop for DrainGuard<'_> {
     }
 }
 
+/// Handle returned by [`Shared::act_deferred`] representing an optional caller-driven drain of
+/// `delivery_queue`. Call [`DeferredDrain::flush`] only after releasing any external locks held
+/// around the state mutation (e.g., a backend `ProcessLease` guard).
+pub struct DeferredDrain<'a> {
+    guard: Option<DrainGuard<'a>>,
+}
+
+impl DeferredDrain<'_> {
+    /// Drains queued events to the event sink with zero locks held.
+    pub fn flush(mut self) {
+        let Some(mut guard) = self.guard.take() else {
+            return;
+        };
+        let queue_mutex = guard.queue;
+        loop {
+            let batch = {
+                let mut queue = queue_mutex.lock().unwrap_or_else(PoisonError::into_inner);
+                let batch = queue.pending.pop_front();
+                if batch.is_none() {
+                    // Give up the role while still holding the lock that saw the queue empty:
+                    // a producer that enqueues after this point sees `draining == false` and
+                    // drains its own batch. Clearing it later (after unlocking) would let that
+                    // producer see a stale `true` and strand its events until an unrelated act.
+                    queue.draining = false;
+                    guard.armed = false;
+                }
+                batch
+            };
+            let Some((ingress, events)) = batch else {
+                break;
+            };
+            deliver(ingress, events);
+        }
+    }
+}
+
 /// The shared state of one backend.
 pub struct Shared<S: EventSink> {
     state: Mutex<S>,
@@ -111,12 +147,36 @@ impl<S: EventSink> Shared<S> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Runs one state mutation atomically under the state lock and enqueues any events produced,
+    /// returning a [`DeferredDrain`] handle so callers holding an outer lock (such as a process
+    /// lease mutex) can release that outer lock before invoking `on_event` callbacks.
+    ///
+    /// When the closure emits no events, `delivery_queue` is left untouched so a caller that drops
+    /// the returned `DeferredDrain` without flushing can neither become drainer for an unrelated
+    /// batch nor strand events queued by concurrent threads.
+    pub fn act_deferred<T>(
+        &self,
+        action: impl FnOnce(&mut S, &mut Vec<BleEvent>) -> T,
+    ) -> (T, DeferredDrain<'_>) {
+        self.act_inner(action, false)
+    }
+
     /// Runs one state mutation and delivers whatever events it produced, after unlocking.
     ///
     /// Events are queued into `delivery_queue` while the state lock is held so concurrent threads
     /// always deliver in the exact causal order of their state mutations, while `ingress.push` runs
     /// with zero locks held (preventing re-entrant deadlocks).
     pub fn act<T>(&self, action: impl FnOnce(&mut S, &mut Vec<BleEvent>) -> T) -> T {
+        let (result, drain) = self.act_inner(action, true);
+        drain.flush();
+        result
+    }
+
+    fn act_inner<T>(
+        &self,
+        action: impl FnOnce(&mut S, &mut Vec<BleEvent>) -> T,
+        drain_if_empty: bool,
+    ) -> (T, DeferredDrain<'_>) {
         let (result, become_drainer) = {
             let mut state = self.lock();
             let mut events = Vec::new();
@@ -131,48 +191,28 @@ impl<S: EventSink> Shared<S> {
             if will_deliver {
                 state.observe_emitted(&events);
             }
-            let mut queue = self
-                .delivery_queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if will_deliver {
-                queue.pending.push_back((ingress, events));
+            if !will_deliver && !drain_if_empty {
+                (result, false)
+            } else {
+                let mut queue = self
+                    .delivery_queue
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if will_deliver {
+                    queue.pending.push_back((ingress, events));
+                }
+                let become_drainer = !queue.draining && !queue.pending.is_empty();
+                if become_drainer {
+                    queue.draining = true;
+                }
+                (result, become_drainer)
             }
-            let become_drainer = !queue.draining && !queue.pending.is_empty();
-            if become_drainer {
-                queue.draining = true;
-            }
-            (result, become_drainer)
         };
-        if become_drainer {
-            let mut guard = DrainGuard {
-                queue: &self.delivery_queue,
-                armed: true,
-            };
-            loop {
-                let batch = {
-                    let mut queue = self
-                        .delivery_queue
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    let batch = queue.pending.pop_front();
-                    if batch.is_none() {
-                        // Give up the role while still holding the lock that saw the queue empty:
-                        // a producer that enqueues after this point sees `draining == false` and
-                        // drains its own batch. Clearing it later (after unlocking) would let that
-                        // producer see a stale `true` and strand its events until an unrelated act.
-                        queue.draining = false;
-                        guard.armed = false;
-                    }
-                    batch
-                };
-                let Some((ingress, events)) = batch else {
-                    break;
-                };
-                deliver(ingress, events);
-            }
-        }
-        result
+        let guard = become_drainer.then_some(DrainGuard {
+            queue: &self.delivery_queue,
+            armed: true,
+        });
+        (result, DeferredDrain { guard })
     }
 }
 

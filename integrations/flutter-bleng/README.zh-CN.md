@@ -59,7 +59,7 @@ flowchart TD
 
 | 目标平台 | 消费的原生产物 | 本地仓库前置构建命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.5.2` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.5.3` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS 与 macOS** | SwiftPM 二进制目标 `apple/BlengFfiNative.xcframework`，相对于各自的 `Package.swift` | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 > Apple 侧（iOS / macOS）全面采用 **Swift Package Manager**（`ios/flutter_bleng/Package.swift` 与 `macos/flutter_bleng/Package.swift`，要求 Flutter `>= 3.44.0`），已彻底移除 CocoaPods。发布态可通过 `just package::flutter-spm-manifest` 渲染 `url:` + `checksum:` 清单。

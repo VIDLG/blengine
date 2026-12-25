@@ -80,6 +80,7 @@ def inspect_dk(spec: GattOwnerSpec, *, timeout: float = 30.0) -> dict[str, Any]:
         ],
         timeout=timeout,
         check=True,
+        merge_stderr=False,
     )
     try:
         doc = json.loads(result.stdout)
@@ -185,7 +186,12 @@ def _parse_args(
     args = parser.parse_args(argv)
     if not (math.isfinite(args.cleanup_seconds) and args.cleanup_seconds > 0):
         parser.error("invalid --cleanup-seconds value")
-    args.output = args.output.absolute()
+    raw_output = args.output.absolute()
+    if raw_output.is_symlink():
+        parser.error(f"output path must not be a symlink: {raw_output}")
+    # Resolve macOS /tmp -> /private/tmp and /var -> /private/var parent aliases so
+    # strict no_links() checks inside evidence_io never reject canonical temp roots.
+    args.output = raw_output.parent.resolve() / raw_output.name
     args.surface = surface
     args.platform = platform
     args.mode = mode
@@ -284,6 +290,7 @@ def _run_one_scene(
             gatt=gatt,
             expected_service_data=service_data,
             expected_manufacturer_data=manufacturer_data,
+            use_root=args.use_root,
         )
 
     observations: list[str] = []

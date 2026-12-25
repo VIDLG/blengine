@@ -93,6 +93,9 @@ struct DeliveryState {
     native_end: Option<NotificationEndReason>,
     /// A later disable or close must not erase an overflow.
     terminal: Option<Result<NotificationEnd, NotificationDeliveryError>>,
+    /// Once a consumer has observed a normal `Ended(_)` terminal, a late `start_failed`
+    /// signal must never retroactively mutate that retained terminal into `Err(StartFailed)`.
+    terminal_observed: bool,
 }
 
 impl DeliveryState {
@@ -171,7 +174,12 @@ impl NotificationDelivery {
             self.changed.notify_one();
             state
         });
-        if self.start_failed.load(Ordering::Acquire) && state.terminal.is_none() {
+        if self.start_failed.load(Ordering::Acquire)
+            && (state.terminal.is_none()
+                || (!state.terminal_observed
+                    && state.bound.is_none()
+                    && matches!(state.terminal, Some(Ok(_)))))
+        {
             state.fail(NotificationDeliveryError::StartFailed);
         }
         state
@@ -401,6 +409,7 @@ impl NotificationDelivery {
                         batch.push(value);
                     } else {
                         if let Some(Ok(end)) = state.terminal {
+                            state.terminal_observed = true;
                             batch.push(NotificationEvent::Ended(end));
                         }
                         break;
@@ -427,7 +436,9 @@ impl NotificationDelivery {
                     return Ok(take(&mut state, first));
                 }
                 if let Some(terminal) = state.terminal {
-                    return Ok(take(&mut state, NotificationEvent::Ended(terminal?)));
+                    let end = terminal?;
+                    state.terminal_observed = true;
+                    return Ok(take(&mut state, NotificationEvent::Ended(end)));
                 }
             }
             changed.await;

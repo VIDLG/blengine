@@ -25,7 +25,7 @@ class SceneBridgeModule(
     require(!relativePath.startsWith("/")) { "absolute path refused" }
     val root = File(reactContext.applicationInfo.dataDir).canonicalFile
     val target = File(root, relativePath).canonicalFile
-    require(target == root || target.path.startsWith(root.path + File.separator)) {
+    require(target != root && target.path.startsWith(root.path + File.separator)) {
       "path escapes app data directory"
     }
     return target

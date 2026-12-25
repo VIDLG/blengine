@@ -23,9 +23,13 @@ JS_SRC_ROOT = PROJECT_ROOT / "integrations" / "react-native-bleng" / "src"
 OPERATION_SOURCE = JS_SRC_ROOT / "operation.ts"
 INDEX_SOURCE = JS_SRC_ROOT / "index.ts"
 FAILURE_SOURCES = (
+    PROJECT_ROOT / "crates" / "bleng-core" / "src" / "contract" / "types.rs",
     PROJECT_ROOT / "crates" / "bleng" / "src" / "failure.rs",
     PROJECT_ROOT / "crates" / "bleng-ffi" / "src" / "failure.rs",
     PROJECT_ROOT / "crates" / "bleng-ffi" / "src" / "central.rs",
+    PROJECT_ROOT / "crates" / "bleng-ffi" / "src" / "views" / "adapter.rs",
+    PROJECT_ROOT / "crates" / "bleng-ffi" / "src" / "views" / "scan.rs",
+    PROJECT_ROOT / "crates" / "bleng-ffi" / "src" / "views" / "notification.rs",
 )
 OUTPUT = PROJECT_ROOT / "docs" / "research" / "abi-freeze" / "abi-freeze-inventory.md"
 
@@ -63,13 +67,22 @@ _FUNCTION = re.compile(r"^\s*(?:pub(?:\((?:crate|super)\))? )?(?:async )?fn (\w+
 
 # The path prefixes the delegated mappers (`ble_failure` / `gate_failure`) prepend. They appear as
 # literals in their callers, not as `bleng.<code>` suffixes, so they are reported separately.
-FAILURE_PATHS = ("bleng.operation", "bleng.assembly", "bleng.cleanup", "provider")
+FAILURE_PATHS = (
+    "ble",
+    "bleng.operation",
+    "bleng.assembly",
+    "bleng.cleanup",
+    "provider",
+)
 VERBATIM_PREFIXES = (
     "central.",
     "delivery.",
     "adapter.",
     "companion.",
     "bond_progress.",
+    "scan.",
+    "notification.",
+    "invalid_",
 )
 VERBATIM_EXACT = ("provider", "invalid_timeout")
 
@@ -206,9 +219,11 @@ def failure_code_groups() -> list[tuple[str, str, list[str]]]:
         for function in ("ble_failure", "gate_failure")
         for code in bodies.get(function, [])
     ]
+    prefixed_only = frozenset({"dispatch_failure", "ble_failure", "gate_failure"})
     verbatim = [
         code
-        for codes in bodies.values()
+        for function, codes in bodies.items()
+        if function not in prefixed_only
         for code in codes
         if code.startswith(VERBATIM_PREFIXES) or code in VERBATIM_EXACT
     ]

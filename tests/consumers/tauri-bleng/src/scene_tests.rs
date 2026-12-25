@@ -101,6 +101,9 @@ fn a_quoted_string_result_is_unwrapped() {
         json!({"found": true})
     );
     assert!(parse_result("not json").is_err());
+    let eval_err = parse_result("{\"__bleng_eval_error\":\"SyntaxError: bad selector\"}")
+        .expect_err("eval exception must fail fast");
+    assert!(eval_err.contains("SyntaxError: bad selector"), "{eval_err}");
 }
 
 #[test]
@@ -108,11 +111,11 @@ fn the_query_script_escapes_its_selector() {
     let script = query_script("phase");
     assert!(script.contains("document.querySelectorAll(\"[data-testid=\\\"phase\\\"]\")"));
     assert!(script.contains("count: els.length"));
-    // A testid containing a quote cannot break out of the JS string: the quote is escaped,
-    // so the literal `a"]` (which would close the string) never appears.
+    // A testid containing a quote or backslash is escaped for CSS attribute syntax AND JS string
+    // literal syntax, so it cannot break out of either layer.
     let hostile = query_script("a\"]; alert(1); //");
     assert!(!hostile.contains("a\"]"));
-    assert!(hostile.contains("a\\\""));
+    assert!(hostile.contains("a\\\\\\\""));
 }
 
 #[test]
@@ -142,9 +145,23 @@ fn a_scoped_tap_can_pick_the_node_by_text() {
 fn the_type_script_uses_the_react_compatible_setter() {
     let script = type_script("characteristic-write", "world", None, None);
     assert!(script.contains("HTMLInputElement.prototype"));
+    assert!(script.contains("reason: 'not-input'"));
     assert!(script.contains("new Event('input', { bubbles: true })"));
     assert!(script.contains("\"world\""));
     assert!(script.contains("\"[data-testid=\\\"characteristic-write\\\"]\""));
+}
+
+#[test]
+fn read_step_defaults_label_when_as_omitted() {
+    let plan = parse_plan(r#"{"scene": "x", "steps": [{"op": "read", "id": "adapter-name"}]}"#)
+        .expect("read without `as` should parse");
+    match &plan.steps[0] {
+        Step::Read { id, label, .. } => {
+            assert_eq!(id, "adapter-name");
+            assert_eq!(label.as_deref(), None);
+        }
+        other => panic!("expected Step::Read, got {other:?}"),
+    }
 }
 
 #[test]
@@ -319,4 +336,71 @@ fn tap_until_observation_matches_scene_native_advertisement_contract() {
 fn type_script_refuses_disabled_input() {
     let script = type_script("scan-service-filter", "uuid", None, None);
     assert!(script.contains("if (el.disabled) return { typed: false, reason: 'disabled' }"));
+}
+
+#[test]
+fn parse_plan_rejects_unsafe_run_id_empty_scene_and_zero_max_taps() {
+    for bad_run_id in ["", "../escape", "dir/file", "..", "a\\b", "bad run"] {
+        let json = serde_json::json!({"scene": "x", "run_id": bad_run_id, "steps": []}).to_string();
+        assert!(
+            parse_plan(&json).is_err(),
+            "run_id {bad_run_id:?} must be rejected"
+        );
+    }
+    assert!(parse_plan(r#"{"scene": "  ", "steps": []}"#).is_err());
+    assert!(
+        parse_plan(
+            r#"{"scene": "x", "steps": [{"op": "tapUntil", "id": "btn", "until": {"id": "out"}, "maxTaps": 0}]}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn condition_matches_checks_both_equals_and_label_fields() {
+    let surface =
+        json!({"found": true, "count": 1, "text": "exact-value", "enabled": true, "value": null});
+    assert!(condition_matches(
+        &surface,
+        &Condition {
+            id: "x".to_owned(),
+            equals: Some("exact-value".to_owned()),
+            label: Some("exact-value".to_owned()),
+            contains: Some("exact".to_owned()),
+            label_contains: Some("value".to_owned()),
+            ..Condition::default()
+        }
+    ));
+    assert!(!condition_matches(
+        &surface,
+        &Condition {
+            id: "x".to_owned(),
+            equals: Some("exact-value".to_owned()),
+            label: Some("other".to_owned()),
+            ..Condition::default()
+        }
+    ));
+    assert!(!condition_matches(
+        &surface,
+        &Condition {
+            id: "x".to_owned(),
+            contains: Some("exact".to_owned()),
+            label_contains: Some("missing".to_owned()),
+            ..Condition::default()
+        }
+    ));
+}
+
+#[test]
+fn resolve_container_handoff_dir_ignores_bare_receipt_paths_and_uses_parent_otherwise() {
+    if std::env::var_os(HANDOFF_ENV).is_none_or(|v| v.is_empty()) {
+        assert_eq!(
+            resolve_container_handoff_dir(Path::new("receipt.json")),
+            None
+        );
+        assert_eq!(
+            resolve_container_handoff_dir(Path::new("/tmp/scene-run/receipt.json")),
+            Some(PathBuf::from("/tmp/scene-run/handoff"))
+        );
+    }
 }

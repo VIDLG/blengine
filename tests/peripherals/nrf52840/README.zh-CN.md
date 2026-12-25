@@ -15,6 +15,8 @@
 
 两个槽位提供完全一致的 GATT 角色集合（`read-write`、`updates` 含 `0x2901` 用户描述符、`indications`、`read-only`、`write-only`），真实 ATT 句柄由板端在 `Hello.handles` 中实时广播并由 `nrfix` 按角色名动态解析。
 
+这些 Profile 文件是受审快照。改动其中一份属于受审变更：须在同一改动中更新引用它的静态选择器与覆盖声明，并且不得改写 `docs/testing/reports/` 下的既有证据。实机会话在板端与 Profile 摘要不一致时失败即闭环。
+
 ## 核心模块
 
 - [`nrfix_controller.py`](nrfix_controller.py)：共用全双工 `nrfix gatt` NDJSON 控制器（支持 `arm-fault`、`resolve-fault`、`publish`、`end-link`、`renew-lease`、`update-advertising`、`mutate-gatt`、`finish` 与 `require_clean_close`）。

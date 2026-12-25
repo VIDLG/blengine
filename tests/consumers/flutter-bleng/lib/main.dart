@@ -151,22 +151,21 @@ class _WorkbenchShell extends StatelessWidget {
                     ),
                     ElevatedButton(
                       key: const Key(WorkbenchIds.startScan),
-                      onPressed: controller.sessionState == 'started'
+                      onPressed: controller.canStartScan
                           ? () => unawaited(controller.startScan())
                           : null,
                       child: const Text('Start Scan'),
                     ),
                     OutlinedButton(
                       key: const Key(WorkbenchIds.nextScanEvent),
-                      onPressed: controller.scanPhase == 'running'
+                      onPressed: controller.canPullScan
                           ? () => unawaited(controller.pullNextScanEvent())
                           : null,
                       child: const Text('Next Scan Event'),
                     ),
                     OutlinedButton(
                       key: const Key(WorkbenchIds.stopScan),
-                      onPressed: controller.scanPhase == 'running' ||
-                              controller.scanPhase == 'starting'
+                      onPressed: controller.canStopScan
                           ? () => unawaited(controller.stopScan())
                           : null,
                       child: const Text('Stop Scan'),

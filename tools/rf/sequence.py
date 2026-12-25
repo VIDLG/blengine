@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from tools.rf.spec import (
-    NO_PEER_SCENES,
     ONLY_FLAG,
     ORDER,
     QUICK_SCENES,
@@ -20,7 +19,6 @@ from tools.rf.spec import (
 )
 
 __all__ = [
-    "NO_PEER_SCENES",
     "ONLY_FLAG",
     "ORDER",
     "QUICK_SCENES",

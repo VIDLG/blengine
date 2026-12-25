@@ -69,12 +69,29 @@ class GeneratedRoot:
     child_prefix: str = "run-"
 
 
+def _has_symlink_ancestor(path: Path, project_root: Path, *, check_leaf: bool) -> bool:
+    """True when any path component inside `project_root` (up to parent or leaf) is a symlink."""
+    try:
+        relative = path.relative_to(project_root)
+    except ValueError:
+        return True
+    parts = relative.parts if check_leaf else relative.parts[:-1]
+    current = project_root
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
 def _declared_roots(project_root: Path) -> list[tuple[GeneratedRoot, Path]]:
     """Expand every policy row to the concrete directories it owns, right now."""
     declared: list[tuple[GeneratedRoot, Path]] = []
     for root in POLICY:
         if "*" in root.path.name:
             parent = project_root / root.path.parent
+            if _has_symlink_ancestor(parent, project_root, check_leaf=True):
+                continue
             if not parent.is_dir():
                 continue
             for child in sorted(parent.glob(root.path.name)):
@@ -182,22 +199,8 @@ POLICY: tuple[GeneratedRoot, ...] = (
     ),
     GeneratedRoot(
         "rn-host-generated",
-        Path("tests/consumers/react-native-bleng/ios/Pods"),
-        "formal host CocoaPods output",
-        WHOLE,
-        opt_in="formal-host-generated",
-    ),
-    GeneratedRoot(
-        "rn-host-generated",
         Path("tests/consumers/react-native-bleng/ios/build"),
         "formal host iOS build output",
-        WHOLE,
-        opt_in="formal-host-generated",
-    ),
-    GeneratedRoot(
-        "rn-host-generated",
-        Path("tests/consumers/react-native-bleng/ios/BleHubBlengHost.xcworkspace"),
-        "formal host generated CocoaPods workspace",
         WHOLE,
         opt_in="formal-host-generated",
     ),
@@ -316,12 +319,43 @@ def _is_relative_to(path: Path, root: Path) -> bool:
     return True
 
 
-def _assert_allowed(path: Path, allowed_roots: Iterable[Path]) -> None:
-    resolved = path.resolve(strict=False)
+def _normalize_entry(path: Path) -> Path:
+    # For a symlink, check its parent directory rather than following the symlink target so
+    # an expired symlink (including a WHOLE root that is itself a symlink) can still be
+    # matched and unlinked safely.
+    return (
+        path.parent.resolve(strict=False) / path.name
+        if path.is_symlink()
+        else path.resolve(strict=False)
+    )
+
+
+def _assert_allowed(
+    path: Path, allowed_roots: Iterable[Path], *, project_root: Path
+) -> None:
+    if _has_symlink_ancestor(path, project_root, check_leaf=False):
+        raise RuntimeError(f"refusing cleanup through symlinked parent: {path}")
+    candidate = _normalize_entry(path)
+    resolved_project = project_root.resolve(strict=False)
+    if not _is_relative_to(candidate, resolved_project):
+        raise RuntimeError(f"refusing cleanup outside project root: {path}")
     if not any(
-        _is_relative_to(resolved, root.resolve(strict=False)) for root in allowed_roots
+        not _has_symlink_ancestor(root, project_root, check_leaf=False)
+        and _is_relative_to(candidate, _normalize_entry(root))
+        for root in allowed_roots
     ):
         raise RuntimeError(f"refusing cleanup outside generated roots: {path}")
+
+
+def _is_cited(token: str, citations: str) -> bool:
+    if not citations or not token:
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9_.-]){re.escape(token)}(?![A-Za-z0-9_.-])", citations
+        )
+        is not None
+    )
 
 
 def _disk_bytes(path: Path) -> int:
@@ -362,12 +396,14 @@ def discover_orphans(
 ) -> list[CleanupItem]:
     """Direct `.work/` children not declared in the active allowlist (and not cited in docs)."""
     work_root = project_root / ".work"
+    if work_root.is_symlink():
+        raise RuntimeError(f"refusing to inspect symlinked .work root: {work_root}")
     if not work_root.is_dir():
         return []
     orphans: list[CleanupItem] = []
     for child in sorted(work_root.iterdir(), key=lambda entry: entry.name):
         name = child.name
-        cited = bool(citations and f".work/{name}" in citations)
+        cited = _is_cited(f".work/{name}", citations)
         if child.is_dir() and not child.is_symlink():
             if name in ACTIVE_WORK_DIRS or name == "archive-local":
                 continue
@@ -419,6 +455,10 @@ def build_plan(
         )
         if enabled
     }
+    if (project_root / ".work").is_symlink():
+        raise RuntimeError(
+            f"refusing cleanup through symlinked .work root: {project_root / '.work'}"
+        )
     # A run named by an authored document is evidence: reports cite run ids, so deleting one
     # would break a citation the tree still makes. This is a *protection*, not a retention
     # window: a cited run survives any `keep_runs`.
@@ -430,6 +470,10 @@ def build_plan(
         if root.opt_in is not None and root.opt_in not in included_opt_ins:
             continue
         if root.retention == RUN_WINDOW:
+            if _has_symlink_ancestor(path, project_root, check_leaf=True):
+                raise RuntimeError(
+                    f"refusing cleanup through symlinked run-window root: {path}"
+                )
             if not path.is_dir():
                 continue
             runs = sorted(
@@ -447,13 +491,13 @@ def build_plan(
                 reverse=True,
             )
             for run in runs[keep_runs:]:
-                if run.name in citations or run in seen:
+                if _is_cited(run.name, citations) or run in seen:
                     continue
-                _assert_allowed(run, roots)
+                _assert_allowed(run, roots, project_root=project_root)
                 seen.add(run)
                 items.append(CleanupItem(root.label, run, root.reason))
         elif path.exists() or path.is_symlink():
-            _assert_allowed(path, roots)
+            _assert_allowed(path, roots, project_root=project_root)
             if path in seen:
                 continue
             seen.add(path)
@@ -463,7 +507,7 @@ def build_plan(
         for orphan in discover_orphans(project_root, citations=citations):
             if orphan.path in seen:
                 continue
-            _assert_allowed(orphan.path, (work_root,))
+            _assert_allowed(orphan.path, (work_root,), project_root=project_root)
             seen.add(orphan.path)
             items.append(orphan)
     return items
@@ -518,6 +562,8 @@ def print_audit(
 ) -> int:
     """Summarize `.work/` hygiene: active vs orphan top-level entries."""
     work_root = project_root / ".work"
+    if work_root.is_symlink():
+        raise RuntimeError(f"refusing to audit symlinked .work root: {work_root}")
     if not work_root.is_dir():
         print("work_root=absent active_dirs=0 orphan_dirs=0 orphan_files=0")
         return 0

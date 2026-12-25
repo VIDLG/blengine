@@ -6,6 +6,8 @@ import copy
 import hashlib
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -311,24 +313,31 @@ class ObservationQuarantineArchiveTests(unittest.TestCase):
         self.locks = self.root / "locks"
         self.output = self.root / "archive"
 
-    def quarantined(self) -> api.IosRadioLease:
+    def _dead_pid(self) -> int:
+        proc = subprocess.Popen([sys.executable, "-c", ""])
+        proc.wait()
+        return proc.pid
+
+    def quarantined(self, *, host_pid: int | None = None) -> api.IosRadioLease:
         directory = self.root / "attempt"
         directory.mkdir(exist_ok=True)
-        lease = api.IosRadioLease(
-            self.device,
-            self.run_id,
-            directory / "phone.json",
-            lock_root=self.locks,
-            scope=api.SCAN_OBSERVATION_SCOPE,
-        )
-        lease.acquire()
+        recorded_pid = self._dead_pid() if host_pid is None else host_pid
+        with patch.object(api.os, "getpid", return_value=recorded_pid):
+            lease = api.IosRadioLease(
+                self.device,
+                self.run_id,
+                directory / "phone.json",
+                lock_root=self.locks,
+                scope=api.SCAN_OBSERVATION_SCOPE,
+            )
+            lease.acquire()
 
-        def refuse() -> None:
-            raise RuntimeError("synthetic unbound App owner")
+            def refuse() -> None:
+                raise RuntimeError("synthetic unbound App owner")
 
-        errors = lease.finish_observation(
-            RuntimeError("synthetic scan failure"), finalize_owned=refuse
-        )
+            errors = lease.finish_observation(
+                RuntimeError("synthetic scan failure"), finalize_owned=refuse
+            )
         self.assertTrue(errors)
         assert lease.document["status"] == "quarantined"
         return lease
@@ -401,15 +410,26 @@ class ObservationQuarantineArchiveTests(unittest.TestCase):
             self.assertTrue(lease.lock.exists())
 
     def test_archive_refuses_a_live_recorded_host(self) -> None:
+        for live_pid in (os.getpid(), os.getppid()):
+            with self.subTest(live_pid=live_pid):
+                self.root = Path(
+                    self.enterContext(tempfile.TemporaryDirectory())
+                ).resolve()
+                self.locks = self.root / "locks"
+                self.output = self.root / "archive"
+                lease = self.quarantined(host_pid=live_pid)
+                with self.assertRaisesRegex(RuntimeError, "still alive|still own"):
+                    self.archive(lease)
+                self.assertTrue(lease.lock.exists())
+
+    def test_archive_refuses_mismatched_owner_host_pid(self) -> None:
         lease = self.quarantined()
-        document = json.loads(lease.path.read_bytes())
-        document["host_pid"] = os.getppid()
-        lease.path.write_bytes(json.dumps(document, sort_keys=True).encode())
-        with self.assertRaisesRegex(RuntimeError, "still alive|still own"):
-            self.archive(
-                lease,
-                journal_sha256=hashlib.sha256(lease.path.read_bytes()).hexdigest(),
-            )
+        owner_path = lease.lock / "owner.json"
+        owner = json.loads(owner_path.read_bytes())
+        owner["host_pid"] = self._dead_pid()
+        owner_path.write_bytes(json.dumps(owner, sort_keys=True).encode())
+        with self.assertRaisesRegex(RuntimeError, "different device/run/pid/scope"):
+            self.archive(lease)
         self.assertTrue(lease.lock.exists())
 
     def test_archive_refuses_a_journal_that_is_not_this_scopes_quarantine(self) -> None:

@@ -32,7 +32,12 @@ class MainActivity : ReactActivity() {
      */
     override fun onStop() {
         if (!isFinishing && !isChangingConfigurations && hasBluetoothKeepAlivePermissions()) {
-            BlengKeepAliveService.start(this)
+            try {
+                BlengKeepAliveService.start(this)
+            } catch (err: RuntimeException) {
+                // Android 12+/14+ can reject FGS start when backgrounded without eligibility.
+                android.util.Log.w("BlengHost", "KeepAlive foreground service start refused", err)
+            }
         }
         super.onStop()
     }

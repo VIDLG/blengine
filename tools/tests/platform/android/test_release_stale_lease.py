@@ -126,6 +126,31 @@ class StaleLeaseReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "no phone lease"):
             entry.release_stale(device=DEVICE, expected_run_id=RUN, lock_root=self.root)
 
+    def test_failed_rmdir_leaves_no_false_released_receipt_and_allows_retry(self):
+        from unittest.mock import patch
+
+        pid = self.dead_pid()
+        self.write_owner(pid=pid)
+        original_owner = (self.lock / "owner.json").read_bytes()
+        with (
+            patch.object(entry.os, "rmdir", side_effect=OSError("EBUSY")),
+            self.assertRaisesRegex(OSError, "EBUSY"),
+        ):
+            entry.release_stale(device=DEVICE, expected_run_id=RUN, lock_root=self.root)
+        # Lock and owner.json must be restored, and no final or temp release receipt may remain.
+        self.assertTrue((self.lock / "owner.json").is_file())
+        self.assertEqual((self.lock / "owner.json").read_bytes(), original_owner)
+        self.assertFalse((self.root / f"stale-release-{RUN}.json").exists())
+        self.assertEqual(list(self.root.glob(".stale-release-*.tmp")), [])
+
+        # Retry after transient rmdir failure clears must succeed cleanly.
+        receipt = entry.release_stale(
+            device=DEVICE, expected_run_id=RUN, lock_root=self.root
+        )
+        self.assertEqual(receipt["status"], "released")
+        self.assertFalse(self.lock.exists())
+        self.assertTrue((self.root / f"stale-release-{RUN}.json").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

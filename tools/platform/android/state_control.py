@@ -8,6 +8,7 @@ and quarantined journal publication only.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -86,52 +87,103 @@ class AndroidRadioController:
         self.lock_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.lock_root.is_symlink():
             raise RuntimeError("radio lock root must not be a symlink")
-        self.lock.mkdir(mode=0o700)
-        info = self.lock.lstat()
-        self.lock_identity = (info.st_dev, info.st_ino)
-        self.owner = json.dumps(
-            {"device": self.device, "run_id": self.run_id, "host_pid": os.getpid()},
+        root_fd = os.open(self.lock_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        owner_bytes = json.dumps(
+            {
+                "device": self.device,
+                "run_id": self.run_id,
+                "host_pid": os.getpid(),
+            },
             sort_keys=True,
         ).encode()
         try:
-            owner_path = self.lock / "owner.json"
-            with owner_path.open("xb") as stream:
-                stream.write(self.owner)
-            info = owner_path.lstat()
-            self._owner_signature = (
-                info.st_dev,
-                info.st_ino,
-                info.st_mode,
-                info.st_nlink,
-                info.st_size,
-                info.st_mtime_ns,
-                info.st_ctime_ns,
-            )
+            fcntl.flock(root_fd, fcntl.LOCK_EX)
+            self.lock.mkdir(mode=0o700)
+            try:
+                info = self.lock.lstat()
+                self.lock_identity = (info.st_dev, info.st_ino)
+                self.owner = owner_bytes
+                owner_path = self.lock / "owner.json"
+                with owner_path.open("xb") as stream:
+                    stream.write(self.owner)
+                info = owner_path.lstat()
+                self._owner_signature = (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_mode,
+                    info.st_nlink,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                )
+            except BaseException as primary:
+                self._cleanup_partial_acquire(primary)
+                raise
+        finally:
+            try:
+                fcntl.flock(root_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(root_fd)
+        try:
             self._publish()
-        except BaseException:
-            if self._owner_signature is not None:
-                self._release()
-            else:
-                self._cleanup_partial_acquire()
+        except BaseException as primary:
+            try:
+                if self._owner_signature is not None:
+                    self._release()
+                else:
+                    self._cleanup_partial_acquire(primary)
+            except BaseException as rollback_error:  # noqa: BLE001 -- preserve primary
+                self.finished = True
+                primary.add_note(f"radio acquire rollback failed: {rollback_error}")
             raise
 
-    def _cleanup_partial_acquire(self) -> None:
+    def _cleanup_partial_acquire(self, primary: BaseException | None = None) -> None:
+        owner_bytes = self.owner
+        lock_identity = self.lock_identity
+        unlinked = False
+        cleaned = False
         try:
             info = self.lock.lstat()
-            if (
-                stat.S_ISDIR(info.st_mode)
-                and (info.st_dev, info.st_ino) == self.lock_identity
+            if stat.S_ISDIR(info.st_mode) and (
+                lock_identity is None or (info.st_dev, info.st_ino) == lock_identity
             ):
                 owner_path = self.lock / "owner.json"
                 if owner_path.exists() and not owner_path.is_symlink():
-                    owner_path.unlink(missing_ok=True)
+                    owner_path.unlink()
+                    unlinked = True
                 self.lock.rmdir()
-        except OSError:
-            pass
+                cleaned = True
+            else:
+                self.finished = True
+                if primary is not None:
+                    primary.add_note(
+                        "radio acquire cleanup refused: lock identity changed"
+                    )
+        except BaseException as cleanup_error:  # noqa: BLE001 - preserve primary and avoid ownerless lock
+            if unlinked and owner_bytes is not None:
+                try:
+                    info = self.lock.lstat()
+                    if stat.S_ISDIR(info.st_mode) and (
+                        lock_identity is None
+                        or (info.st_dev, info.st_ino) == lock_identity
+                    ):
+                        owner_path = self.lock / "owner.json"
+                        if not owner_path.exists() and not owner_path.is_symlink():
+                            with owner_path.open("xb") as stream:
+                                stream.write(owner_bytes)
+                except BaseException as restore_error:  # noqa: BLE001 - keep cleanup note
+                    if primary is not None:
+                        primary.add_note(
+                            f"radio acquire owner restore failed: {restore_error}"
+                        )
+            self.finished = True
+            if primary is not None:
+                primary.add_note(f"radio acquire cleanup failed: {cleanup_error}")
         finally:
-            self.owner = None
-            self.lock_identity = None
-            self._owner_signature = None
+            if cleaned or self.finished:
+                self.owner = None
+                self.lock_identity = None
+                self._owner_signature = None
 
     def _require_owner(self) -> None:
         if self.owner is None or self.finished:
@@ -174,12 +226,54 @@ class AndroidRadioController:
         self._require_owner()
 
     def _release(self) -> None:
-        self._require_owner()
-        (self.lock / "owner.json").unlink()
-        self.lock.rmdir()
-        self.owner = None
-        self.lock_identity = None
-        self._owner_signature = None
+        root_fd = os.open(self.lock_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(root_fd, fcntl.LOCK_EX)
+            self._require_owner()
+            owner_bytes = self.owner
+            owner_path = self.lock / "owner.json"
+            unlinked = False
+            try:
+                owner_path.unlink()
+                unlinked = True
+                self.lock.rmdir()
+            except BaseException as error:
+                if unlinked and owner_bytes is not None:
+                    try:
+                        info = self.lock.lstat()
+                        if (
+                            not stat.S_ISDIR(info.st_mode)
+                            or (info.st_dev, info.st_ino) != self.lock_identity
+                        ):
+                            raise RuntimeError("phone lock changed during release")
+                        if not owner_path.exists() and not owner_path.is_symlink():
+                            with owner_path.open("xb") as stream:
+                                stream.write(owner_bytes)
+                            restored = owner_path.lstat()
+                            self._owner_signature = (
+                                restored.st_dev,
+                                restored.st_ino,
+                                restored.st_mode,
+                                restored.st_nlink,
+                                restored.st_size,
+                                restored.st_mtime_ns,
+                                restored.st_ctime_ns,
+                            )
+                        self._require_owner()
+                    except BaseException as restoration:  # noqa: BLE001 - keep release and recovery errors
+                        error.add_note(
+                            "App observation owner retention: "
+                            + "".join(format_exception_only(restoration)).strip()
+                        )
+                raise
+            self.owner = None
+            self.lock_identity = None
+            self._owner_signature = None
+        finally:
+            try:
+                fcntl.flock(root_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(root_fd)
 
     def finish_app_observation(
         self,
@@ -200,13 +294,15 @@ class AndroidRadioController:
         self._app_observation_finishing = True
         errors: list[str] = []
         provisional: bytes | None = None
-        self.document.update(
-            primary_error=None
-            if primary_error is None
-            else f"{type(primary_error).__name__}: {primary_error}",
-            cleanup_errors=errors,
-        )
         try:
+            self.document["cleanup_errors"] = errors
+            self.document["primary_error"] = (
+                None if primary_error is None else type(primary_error).__name__
+            )
+            if primary_error is not None:
+                self.document["primary_error"] = (
+                    f"{type(primary_error).__name__}: {primary_error}"
+                )
             self.require_owner()
             self._require_app_observation()
             finalize_owned()
@@ -258,28 +354,5 @@ class AndroidRadioController:
             raise RuntimeError("App observation requires no radio actions or state")
 
     def _release_app_observation(self) -> None:
-        """Compensate partial deletion only for the App-only finish path."""
-        try:
-            self._release()
-        except BaseException as error:
-            try:
-                # _release may have unlinked owner.json before rmdir failed.
-                # Never recreate a directory or overwrite an unknown owner.
-                info = self.lock.lstat()
-                if (
-                    self.owner is None
-                    or not stat.S_ISDIR(info.st_mode)
-                    or (info.st_dev, info.st_ino) != self.lock_identity
-                ):
-                    raise RuntimeError("phone lock changed during release")
-                owner_path = self.lock / "owner.json"
-                if not owner_path.exists() and not owner_path.is_symlink():
-                    with owner_path.open("xb") as stream:
-                        stream.write(self.owner)
-                self.require_owner()
-            except BaseException as restoration:  # noqa: BLE001 - keep release and recovery errors
-                error.add_note(
-                    "App observation owner retention: "
-                    + "".join(format_exception_only(restoration)).strip()
-                )
-            raise
+        """Release the App-only lease using the locked `_release()` rollback path."""
+        self._release()

@@ -709,6 +709,63 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(evidenceHtml).toContain(`data-testid="${Ids.workbench.lifecycleEvidence}"`);
   });
 
+  it("allows adoptPlatform without a prior scan and matches short 2902 descriptor while clearing stale values", async () => {
+    const fake = createFakeClient({
+      beginDeviceQuery: async () => ({
+        operation: 11,
+        wait: async () => [
+          { key: "7", platformId: "platform-peer-7", localName: "DK-A", connected: false, bonded: true },
+        ],
+        cancel: async () => "notCancellable" as const,
+      }),
+      beginAdoptPlatform: async () => ({
+        operation: 12,
+        wait: async () => ({ peripheral: "7" }),
+        cancel: async () => "notCancellable" as const,
+      }),
+    });
+    const ctrl = new SceneHarnessController(fake.client);
+    await ctrl.startSession();
+    // Query bonded inventory with no prior scan -> adoptPlatform must be enabled and succeed.
+    await ctrl.queryDevices("bonded");
+    expect(ctrl.getSnapshot().canAdoptPlatform).toBe(true);
+    await ctrl.adoptPlatform();
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus).platformAdopt).toBe("done");
+
+    // Short 16-bit UUID "2902" matches canonical CCCD, and changing descriptorTarget clears stale descriptorValue.
+    await ctrl.connect();
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    ctrl.setDescriptorTarget("2902");
+    await ctrl.readDescriptor();
+    expect(ctrl.getSnapshot().view.descriptorPhase).toBe("done");
+    expect(ctrl.getSnapshot().view.descriptorValue).toBeDefined();
+    ctrl.setDescriptorTarget("2901");
+    expect(ctrl.getSnapshot().view.descriptorValue).toBeUndefined();
+
+    // Switching gattTarget also clears stale descriptorValue and rejects non-SIG prefix collisions.
+    ctrl.setDescriptorTarget("00002902");
+    await ctrl.readDescriptor();
+    expect(ctrl.getSnapshot().view.descriptorValue).toBeDefined();
+    ctrl.setGattTarget("11111111-2222-3333-4444-555555555555");
+    expect(ctrl.getSnapshot().view.descriptorValue).toBeUndefined();
+    const { isCccdDescriptorTarget, matchesDescriptorUuid } = await import(
+      "../../../scene-contract/gattProjection"
+    );
+    expect(
+      isCccdDescriptorTarget("00002902-1234-5678-9abc-def012345678", "00002902-0000-1000-8000-00805f9b34fb"),
+    ).toBe(false);
+    expect(
+      matchesDescriptorUuid("00002902-0000-1000-8000-00805f9b34fb", "0000290", ""),
+    ).toBe(false);
+    expect(
+      matchesDescriptorUuid("00002902-0000-1000-8000-00805f9b34fb", "", ""),
+    ).toBe(false);
+    expect(
+      matchesDescriptorUuid("00002902-0000-1000-8000-00805f9b34fb", "00002902", ""),
+    ).toBe(true);
+  });
+
   it("guards concurrent startScan submissions and detaches orphaned scans after closeSession", async () => {
     const scanGate = deferred<ScanLane>();
     let beginScanCalls = 0;
@@ -817,5 +874,462 @@ describe("Tauri RN-aligned SceneHarness", () => {
     ctrl2.setGattTarget(CHAR_RW_UUID);
     expect(ctrl2.getSnapshot().canCancelGattRead).toBe(false);
     await ctrl2.closeSession();
+  });
+
+  it("supports StrictMode dispose+mount, pre-scan adoptPeripheral, live-link rescan guard, and non-CCCD empty-write guard", async () => {
+    const fake = createFakeClient();
+    const ctrl = new SceneHarnessController(fake.client);
+    let emits = 0;
+    const unsub = ctrl.subscribe(() => {
+      emits += 1;
+    });
+    // StrictMode unmount + remount must keep active subscribers alive.
+    ctrl.dispose();
+    ctrl.mount();
+    await ctrl.startSession();
+    expect(emits).toBeGreaterThan(0);
+
+    // Pre-scan inventory + adoptPeripheral must allow connecting without a prior scan.
+    await ctrl.queryDevices("bonded");
+    await ctrl.adoptPeripheral();
+    expect(ctrl.getSnapshot().canConnect).toBe(true);
+    await ctrl.connect();
+    expect(ctrl.getSnapshot().view.link).toBe("connected");
+
+    // Re-scanning while a live link exists must be blocked.
+    expect(ctrl.getSnapshot().canStartScan).toBe(false);
+
+    // Non-CCCD descriptor target with empty writeText must disable descriptor write instead of
+    // echoing stale CCCD bytes.
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    await ctrl.readDescriptor();
+    expect(ctrl.getSnapshot().view.descriptorValue).toBe("0100");
+    ctrl.setDescriptorTarget("00002901-0000-1000-8000-00805f9b34fb");
+    ctrl.setWriteText("");
+    expect(ctrl.getSnapshot().canWriteDescriptor).toBe(false);
+
+    unsub();
+    await ctrl.closeSession();
+  });
+
+  it("preserves running phase on transient scan-pull timeout and clears stale scan/notify errors on next event", async () => {
+    const fake = createFakeClient();
+    const baseScan = await fake.client.beginScan();
+    const ad = await baseScan.nextEvent(5000);
+    let scanCalls = 0;
+    const baseSub = await fake.client.beginSubscription(
+      { connection: "99", session: "7", characteristic: "200" },
+      "platformDefault",
+    );
+    const firstVal = {
+      kind: "value" as const,
+      connection: "99",
+      session: "7",
+      characteristic: "200",
+      subscription: "55",
+      value: new Uint8Array([0x42]),
+    };
+    let subCalls = 0;
+    const ctrl = new SceneHarnessController({
+      ...fake.client,
+      beginScan: async () => ({
+        ...baseScan,
+        nextEvent: async () => {
+          scanCalls += 1;
+          if (scanCalls === 1) {
+            throw { domain: "observation", code: "bleng.timeout", message: "idle" } as Failure;
+          }
+          return ad;
+        },
+      }),
+      beginSubscription: async () => ({
+        ...baseSub,
+        nextEvent: async () => {
+          subCalls += 1;
+          if (subCalls === 1) {
+            throw { domain: "observation", code: "bleng.timeout", message: "idle" } as Failure;
+          }
+          return firstVal;
+        },
+      }),
+    });
+
+    await ctrl.startSession();
+    await ctrl.startScan();
+    expect(ctrl.getSnapshot().view.phase).toBe("running");
+    await ctrl.pullScan();
+    expect(ctrl.getSnapshot().view.phase).toBe("running");
+    expect(ctrl.getSnapshot().view.error).toContain("observation/bleng.timeout");
+    await ctrl.pullScan();
+    expect(ctrl.getSnapshot().view.phase).toBe("running");
+    expect(ctrl.getSnapshot().view.error).toBeUndefined();
+
+    await ctrl.connect();
+    await ctrl.discoverGatt();
+    await ctrl.enableNotifications(CHAR_NOTIFY_UUID);
+    await ctrl.pullNotification();
+    expect(ctrl.getSnapshot().view.notifyPhase).toBe("subscribed");
+    expect(ctrl.getSnapshot().view.notifyError).toContain("observation/bleng.timeout");
+    await ctrl.pullNotification();
+    expect(ctrl.getSnapshot().view.notifyPhase).toBe("subscribed");
+    expect(ctrl.getSnapshot().view.notifyError).toBeUndefined();
+
+    // Overlapping read + failed cancelRead: subsequent read completion clears stale gattError.
+    const readGate = deferred<Uint8Array>();
+    const fake2 = createFakeClient({
+      beginReadCharacteristic: async () => ({
+        operation: 77,
+        wait: () => readGate.promise,
+        cancel: async () => {
+          throw { domain: "operation", code: "ble.backend", message: "cancel refused" } as Failure;
+        },
+      }),
+    });
+    const ctrl2 = await connectedScene(fake2.client);
+    await ctrl2.discoverGatt();
+    ctrl2.setGattTarget(CHAR_RW_UUID);
+    const pendingRead = ctrl2.readGatt();
+    await settle();
+    await ctrl2.cancelRead();
+    expect(ctrl2.getSnapshot().view.gattError).toContain("cancel refused");
+    readGate.resolve(new Uint8Array([0xab]));
+    await pendingRead;
+    expect(ctrl2.getSnapshot().view.gattRead).toBe("done");
+    expect(ctrl2.getSnapshot().view.gattError).toBeUndefined();
+    await ctrl2.closeSession();
+
+    // Late waitUntilStarted resolution after a failed stopScan must preserve error & failed phase,
+    // and late waitUntilStarted rejection during stopPending must not clobber stopPending.
+    const fake3 = createFakeClient();
+    const baseScan3 = await fake3.client.beginScan({});
+    type StartedView = Awaited<ReturnType<typeof baseScan3.waitUntilStarted>>;
+    const startGate1 = deferred<StartedView>();
+    const ctrl3 = new SceneHarnessController({
+      ...fake3.client,
+      beginScan: async () => ({
+        ...baseScan3,
+        waitUntilStarted: () => startGate1.promise,
+        beginStop: async () => ({
+          operation: 88,
+          wait: async () => {
+            throw { domain: "operation", code: "ble.backend", message: "stop rejected" } as Failure;
+          },
+          cancel: async () => "requested" as const,
+        }),
+      }),
+    });
+    await ctrl3.startSession();
+    const pendingStart1 = ctrl3.startScan();
+    await settle();
+    await ctrl3.stopScan();
+    expect(ctrl3.getSnapshot().view.phase).toBe("failed");
+    expect(ctrl3.getSnapshot().view.error).toContain("stop rejected");
+    startGate1.resolve(await baseScan3.waitUntilStarted());
+    await pendingStart1;
+    expect(ctrl3.getSnapshot().view.phase).toBe("failed");
+    expect(ctrl3.getSnapshot().view.error).toContain("stop rejected");
+    await ctrl3.closeSession();
+
+    const startGate2 = deferred<StartedView>();
+    const beginStopGate = deferred<Awaited<ReturnType<typeof baseScan3.beginStop>>>();
+    const ctrl4 = new SceneHarnessController({
+      ...fake3.client,
+      beginScan: async () => ({
+        ...baseScan3,
+        waitUntilStarted: () => startGate2.promise,
+        beginStop: () => beginStopGate.promise,
+      }),
+    });
+    await ctrl4.startSession();
+    const pendingStart2 = ctrl4.startScan();
+    await settle();
+    const pendingStop2 = ctrl4.stopScan();
+    await settle();
+    expect(ctrl4.getSnapshot().view.phase).toBe("stopPending");
+    startGate2.reject({ domain: "operation", code: "ble.backend", message: "late start fail" } as Failure);
+    await pendingStart2;
+    expect(ctrl4.getSnapshot().view.phase).toBe("stopPending");
+    beginStopGate.resolve({
+      operation: 89,
+      wait: async () => {},
+      cancel: async () => "requested" as const,
+    });
+    await pendingStop2;
+    expect(ctrl4.getSnapshot().view.phase).toBe("stopped");
+    await ctrl4.closeSession();
+
+    // Clean GATT invalidation retires an active subscription to `ended` and clears stale notifyError.
+    const invalidatedGate = deferred<void>();
+    const fake5 = createFakeClient({
+      awaitGattInvalidated: () => invalidatedGate.promise,
+    });
+    const baseSub5 = await fake5.client.beginSubscription(
+      { connection: "99", session: "7", characteristic: "200" },
+      "platformDefault",
+    );
+    const ctrl5 = await connectedScene({
+      ...fake5.client,
+      beginSubscription: async () => ({
+        ...baseSub5,
+        nextEvent: async () => {
+          throw { domain: "observation", code: "bleng.timeout", message: "pull idle" } as Failure;
+        },
+      }),
+    });
+    await ctrl5.discoverGatt();
+    await ctrl5.enableNotifications(CHAR_NOTIFY_UUID);
+    await ctrl5.pullNotification();
+    expect(ctrl5.getSnapshot().view.notifyError).toContain("pull idle");
+    invalidatedGate.resolve();
+    await settle();
+    expect(ctrl5.getSnapshot().view.notifyPhase).toBe("ended");
+    expect(ctrl5.getSnapshot().view.notifyError).toBeUndefined();
+    await ctrl5.closeSession();
+
+    // 1. startScan in-flight IPC blocks concurrent inventory/adopt controls and never clobbers a link.
+    const beginScanGate = deferred<typeof baseScan3>();
+    const fake6 = createFakeClient({
+      beginScan: () => beginScanGate.promise,
+    });
+    const ctrl6 = new SceneHarnessController(fake6.client);
+    await ctrl6.startSession();
+    await ctrl6.queryDevices("bonded");
+    expect(ctrl6.getSnapshot().canAdopt).toBe(true);
+    const pendingScanStart = ctrl6.startScan();
+    await settle();
+    expect(ctrl6.getSnapshot().canAdopt).toBe(false);
+    expect(ctrl6.getSnapshot().canAdoptPlatform).toBe(false);
+    expect(ctrl6.getSnapshot().canQueryInventory).toBe(false);
+    beginScanGate.resolve(baseScan3);
+    await pendingScanStart;
+    await ctrl6.closeSession();
+
+    // 2. Disconnect during in-flight beginSubscription settles notifyPhase to `ended` (not stranded `enabling`).
+    const beginSubGate = deferred<typeof baseSub5>();
+    const connEndGate = deferred<ConnectionEndedView>();
+    const fake7 = createFakeClient({
+      beginSubscription: () => beginSubGate.promise,
+      connectionEnd: () => connEndGate.promise,
+    });
+    const ctrl7 = await connectedScene(fake7.client);
+    await ctrl7.discoverGatt();
+    const pendingEnable = ctrl7.enableNotifications(CHAR_NOTIFY_UUID);
+    await settle();
+    expect(ctrl7.getSnapshot().view.notifyPhase).toBe("enabling");
+    connEndGate.resolve({ connection: "99", reason: "unrequested", message: null });
+    await settle();
+    expect(ctrl7.getSnapshot().view.link).toBe("disconnected");
+    expect(ctrl7.getSnapshot().view.notifyPhase).toBe("ended");
+    beginSubGate.resolve(baseSub5);
+    await pendingEnable;
+    expect(ctrl7.getSnapshot().view.notifyPhase).toBe("ended");
+    await ctrl7.closeSession();
+
+    // 3. pullScan ended resolving after stopScan already settled `stopped` preserves `stopped`.
+    const pullGate8 = deferred<Awaited<ReturnType<typeof baseScan3.nextEvent>>>();
+    const fake8 = createFakeClient();
+    const baseScan8 = await fake8.client.beginScan({});
+    const ctrl8 = new SceneHarnessController({
+      ...fake8.client,
+      beginScan: async () => ({
+        ...baseScan8,
+        nextEvent: () => pullGate8.promise,
+      }),
+    });
+    await ctrl8.startSession();
+    await ctrl8.startScan();
+    const pendingPull8 = ctrl8.pullScan();
+    await settle();
+    await ctrl8.stopScan();
+    expect(ctrl8.getSnapshot().view.phase).toBe("stopped");
+    pullGate8.resolve({
+      kind: "ended",
+      session: "1",
+      error: "late end",
+      reason: "failed",
+      failure: { domain: "operation", code: "ble.backend", message: "late end" },
+    });
+    await pendingPull8;
+    expect(ctrl8.getSnapshot().view.phase).toBe("stopped");
+    expect(ctrl8.getSnapshot().view.error).toBeUndefined();
+    await ctrl8.closeSession();
+
+    // 4. Late waitUntilStarted resolution after beginStop rejects before assigning run.stop keeps failed.
+    const startGate9 = deferred<StartedView>();
+    const ctrl9 = new SceneHarnessController({
+      ...fake8.client,
+      beginScan: async () => ({
+        ...baseScan8,
+        waitUntilStarted: () => startGate9.promise,
+        beginStop: async () => {
+          throw { domain: "operation", code: "ble.backend", message: "beginStop refused" } as Failure;
+        },
+      }),
+    });
+    await ctrl9.startSession();
+    const pendingStart9 = ctrl9.startScan();
+    await settle();
+    await ctrl9.stopScan();
+    expect(ctrl9.getSnapshot().view.phase).toBe("failed");
+    expect(ctrl9.getSnapshot().view.error).toContain("beginStop refused");
+    startGate9.resolve(await baseScan8.waitUntilStarted());
+    await pendingStart9;
+    expect(ctrl9.getSnapshot().view.phase).toBe("failed");
+    expect(ctrl9.getSnapshot().view.error).toContain("beginStop refused");
+    await ctrl9.closeSession();
+
+    // 5. GATT observation loss clears link.reads (canCancelGattRead === false), and a stale
+    //    rejected cancelRead from an invalidated GATT session must not overwrite gattError.
+    const invGate10 = deferred<void>();
+    const readGate10 = deferred<Uint8Array>();
+    const cancelReadGate10 = deferred<"requested">();
+    const fake10 = createFakeClient({
+      awaitGattInvalidated: () => invGate10.promise,
+      beginReadCharacteristic: async () => ({
+        operation: 101,
+        wait: () => readGate10.promise,
+        cancel: () => cancelReadGate10.promise,
+      }),
+    });
+    const ctrl10 = await connectedScene(fake10.client);
+    await ctrl10.discoverGatt();
+    ctrl10.setGattTarget(CHAR_RW_UUID);
+    const pendingRead10 = ctrl10.readGatt();
+    await settle();
+    const pendingCancelRead10 = ctrl10.cancelRead();
+    await settle();
+    expect(ctrl10.getSnapshot().canCancelGattRead).toBe(false);
+    invGate10.reject({ domain: "observation", code: "ble.backend", message: "observer failed" } as Failure);
+    await settle();
+    expect(ctrl10.getSnapshot().view.gattPhase).toBe("failed");
+    expect(ctrl10.getSnapshot().view.gattRead).toBe("none");
+    expect(ctrl10.getSnapshot().runStatus).toContain("gattReads=0");
+    expect(ctrl10.getSnapshot().canCancelGattRead).toBe(false);
+    cancelReadGate10.reject({ domain: "operation", code: "ble.backend", message: "stale cancelRead err" } as Failure);
+    await pendingCancelRead10;
+    expect(ctrl10.getSnapshot().view.gattError).toContain("observer failed");
+    expect(ctrl10.getSnapshot().view.gattError).not.toContain("stale cancelRead err");
+    readGate10.reject({ domain: "operation", code: "bleng.cancelled", message: "cancelled" } as Failure);
+    await pendingRead10;
+    await ctrl10.closeSession();
+
+    // 6. Late rejected cancelConnect after connect succeeded must not clobber live link error.
+    const connectGate11 = deferred<{ connection: string }>();
+    const cancelConnectGate11 = deferred<"requested">();
+    const fake11 = createFakeClient({
+      beginConnect: async () => ({
+        operation: 111,
+        wait: () => connectGate11.promise,
+        cancel: () => cancelConnectGate11.promise,
+      }),
+    });
+    const ctrl11 = new SceneHarnessController(fake11.client);
+    await ctrl11.startSession();
+    await ctrl11.startScan();
+    await ctrl11.pullScan();
+    await ctrl11.stopScan();
+    const pendingConnect11 = ctrl11.connect();
+    await settle();
+    const pendingCancelConn11 = ctrl11.cancelConnect();
+    await settle();
+    connectGate11.resolve({ connection: "99" });
+    await pendingConnect11;
+    expect(ctrl11.getSnapshot().view.link).toBe("connected");
+    cancelConnectGate11.reject({ domain: "operation", code: "ble.backend", message: "stale cancelConnect" } as Failure);
+    await pendingCancelConn11;
+    expect(ctrl11.getSnapshot().view.link).toBe("connected");
+    expect(ctrl11.getSnapshot().view.error).toBeUndefined();
+    await ctrl11.closeSession();
+
+    // 7. Racing cancelRead rejection after read already settled on the SAME GATT session must not
+    //    poison gattError; closing session while a read is waiting withdraws gattRead to `none`.
+    const readGate12 = deferred<Uint8Array>();
+    const cancelReadGate12 = deferred<"requested">();
+    const fake12 = createFakeClient({
+      beginReadCharacteristic: async () => ({
+        operation: 121,
+        wait: () => readGate12.promise,
+        cancel: () => cancelReadGate12.promise,
+      }),
+    });
+    const ctrl12 = await connectedScene(fake12.client);
+    await ctrl12.discoverGatt();
+    ctrl12.setGattTarget(CHAR_RW_UUID);
+    const pendingRead12 = ctrl12.readGatt();
+    await settle();
+    const pendingCancelRead12 = ctrl12.cancelRead();
+    await settle();
+    readGate12.resolve(new Uint8Array([0x55]));
+    await pendingRead12;
+    expect(ctrl12.getSnapshot().view.gattRead).toBe("done");
+    cancelReadGate12.reject({ domain: "input", code: "unknown_operation", message: "already finished" } as Failure);
+    await pendingCancelRead12;
+    expect(ctrl12.getSnapshot().view.gattError).toBeUndefined();
+
+    // Closing while another read is waiting withdraws gattRead from `waiting` to `none`.
+    const hangingRead = deferred<Uint8Array>();
+    const fake13 = createFakeClient({
+      beginReadCharacteristic: async () => ({
+        operation: 131,
+        wait: () => hangingRead.promise,
+        cancel: async () => "requested" as const,
+      }),
+    });
+    const ctrl13 = await connectedScene(fake13.client);
+    await ctrl13.discoverGatt();
+    ctrl13.setGattTarget(CHAR_RW_UUID);
+    const pendingRead13 = ctrl13.readGatt();
+    await settle();
+    expect(ctrl13.getSnapshot().view.gattRead).toBe("waiting");
+    await ctrl13.closeSession();
+    expect(ctrl13.getSnapshot().view.gattRead).toBe("none");
+    hangingRead.reject({ domain: "operation", code: "bleng.closed", message: "closed" } as Failure);
+    await pendingRead13;
+
+    // 8. ownerClosed withdraws owner-scoped pending probes even when runRef is undefined,
+    //    and settleEnd withdraws in-flight link-scoped phases (e.g. refreshPhase = "pending").
+    const queryGate14 = deferred<import("@blengine/bleng-core").DeviceRecord[]>();
+    const fake14 = createFakeClient({
+      beginDeviceQuery: async () => ({
+        operation: 141,
+        wait: () => queryGate14.promise,
+        cancel: async () => "requested" as const,
+      }),
+    });
+    const ctrl14 = new SceneHarnessController(fake14.client);
+    await ctrl14.startSession();
+    const pendingQuery14 = ctrl14.queryDevices("bonded");
+    await settle();
+    expect(ctrl14.getSnapshot().view.deviceQueryPhase).toBe("pending");
+    await ctrl14.closeSession();
+    expect(ctrl14.getSnapshot().view.deviceQueryPhase).toBe("none");
+    queryGate14.reject({ domain: "operation", code: "bleng.closed", message: "closed" } as Failure);
+    await pendingQuery14;
+
+    const refreshGate15 = deferred<void>();
+    const endGate15 = deferred<ConnectionEndedView>();
+    const fake15 = createFakeClient({
+      beginGattCacheRefresh: async () => ({
+        operation: 151,
+        wait: () => refreshGate15.promise,
+        cancel: async () => "requested" as const,
+      }),
+      connectionEnd: () => endGate15.promise,
+    });
+    const ctrl15 = await connectedScene(fake15.client);
+    const pendingRefresh15 = ctrl15.refreshGattCache();
+    await settle();
+    expect(ctrl15.getSnapshot().view.refreshPhase).toBe("pending");
+    endGate15.resolve({ connection: "99", reason: "unrequested", message: null });
+    await settle();
+    expect(ctrl15.getSnapshot().view.link).toBe("disconnected");
+    expect(ctrl15.getSnapshot().view.refreshPhase).toBe("none");
+    refreshGate15.reject({ domain: "operation", code: "ble.disconnected", message: "lost" } as Failure);
+    await pendingRefresh15;
+    await ctrl15.closeSession();
+
+    await ctrl12.closeSession();
+    await ctrl.closeSession();
   });
 });

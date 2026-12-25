@@ -56,8 +56,17 @@ async fn run_with_deadline<T: Send + 'static>(
     future: impl Future<Output = T> + Send + 'static,
 ) -> Result<T, BlengError> {
     let deadline = completion_deadline(timeout_ms)?;
+    let aborted = owner.aborted_tasks();
     owner
         .run_task(async move {
+            // Let any previously dropped observation task release its `PullGuard` on `bleng-owner`
+            // before polling a fresh pull on the same lane. Running this inside the single private
+            // task keeps first-poll scheduling eager.
+            if aborted.has_pending() {
+                tokio::time::timeout_at(deadline, aborted.wait_drained())
+                    .await
+                    .map_err(|_| BlengError::Timeout)?;
+            }
             // timeout_at polls the inner future first. An expired pull must not
             // consume a ready item, even when the owner was slow to resume it.
             let mut future = std::pin::pin!(future);

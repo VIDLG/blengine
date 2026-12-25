@@ -44,6 +44,8 @@ function adaptAdapter(snapshot: AdapterSnapshot): DaemonState["adapter"] {
 /** Everything this page knows about one connection the lease owns. */
 export interface ConnectionView extends GattEpoch {
   connection: string;
+  /** True only after this page observed a `gatt` topology frame for the active session. */
+  discovered?: boolean;
   services: GattService[];
   /** characteristic id → subscription id */
   subscriptions: Record<string, string>;
@@ -158,7 +160,13 @@ function ownSet<T>(record: Record<string, T>, key: string, value: T): void {
 }
 
 function emptyView(connection: string): ConnectionView {
-  return { connection, gattSession: null, services: [], subscriptions: {}, values: {} };
+  return {
+    connection,
+    gattSession: null,
+    services: [],
+    subscriptions: {},
+    values: {},
+  };
 }
 
 function clearGatt(view: ConnectionView, epoch: GattEpoch = invalidateGatt(view)): ConnectionView {
@@ -359,6 +367,9 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       return { ...state, advertisements };
     }
     case "scanDone":
+      if (state.scanSession !== null && state.scanSession !== frame.session) {
+        return state;
+      }
       return {
         ...state,
         scanning: false,
@@ -427,6 +438,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       return {
         ...withView(state, frame.connection, (view) => ({
           ...(view.gattSession === frame.session ? view : clearGatt(view, { gattSession: frame.session })),
+          discovered: true,
           services: frame.services,
         })),
         log: pushLog(
@@ -604,7 +616,11 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         frame.code === "no_scan" ||
         frame.code === "no_connection" ||
         frame.code === "no_subscription" ||
-        frame.code === "stale_session";
+        frame.code === "stale_session" ||
+        frame.code.startsWith("gatt.") ||
+        frame.code.startsWith("scan.") ||
+        frame.code.startsWith("bond.") ||
+        frame.code.startsWith("link.");
       const what = [frame.category, frame.domain, frame.code]
         .filter((part): part is string => part !== null)
         .join("/");
@@ -639,8 +655,8 @@ function readToken(): string | null {
   const params = new URLSearchParams(location.hash.replace(/^#/, ""));
   const token = params.get("token");
   if (token !== null) {
-    // Keep the token out of the address bar, history and later navigations.
-    history.replaceState(null, "", location.pathname);
+    // Keep the token out of the address bar, history and later navigations while preserving query params.
+    history.replaceState(null, "", `${location.pathname}${location.search}`);
     if (isValidWsToken(token)) {
       sessionStorage.setItem(key, token);
       return token;
@@ -768,6 +784,8 @@ export function useDaemon(options: DaemonOptions = {}): Daemon {
   const tauri = useMemo(isTauri, []);
 
   useEffect(() => {
+    attemptsRef.current = 0;
+    fatalRef.current = false;
     // Inside a Tauri webview there is no token: the plugin owns the host.
     if (!customTransport && !token && !tauri) {
       setState((current) => ({ ...current, phase: "rejected" }));

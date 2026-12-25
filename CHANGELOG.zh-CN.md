@@ -12,6 +12,34 @@
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-25
+
+### 修复
+
+- **核心引擎、契约、FFI 与服务端（`bleng`、`bleng-core`、`bleng-backend-kit`、`bleng-ffi`、`bleng-wire`、`bleng-server`）**：
+  - `EventIngressState::push` 改为在入口状态锁之外投递 sink 回调，`close()` 等待在途投递结束；强制有界 service UUID 过滤，并在命令/线协议 `Debug` 输出中脱敏 bond PIN。
+  - 加固运行时 reservation/发布会顺序与取消：合并 disconnect reservation、将子状态事件延迟到待定 dispatch 之后、防止旧 delivery guard 覆盖新 claim、修复 dropped-wait 重试回退、在驱逐健康订阅前清除停用后的死通知，并新增发布顺序回归套件。
+  - 将 `bleng-ffi` `Central` 拆分为 `central/{state,rollback,retire}.rs` 并启用全 crate `#![deny(unsafe_code)]`，增强强制回收与回滚屏障；将服务端会话操作追踪拆入 `serve/operation.rs`，限制 daemon 级 `auto_connect` 上限，并在 WebSocket 升级时释放 HTTP 连接许可。
+- **平台后端（`backends/apple`、`backends/android`、`backends/in-memory`）**：
+  - Android 抽取 `SeamLifetime`（进程租约、可重入命令/扫描门控、有序销毁）并拆分 adapter/GATT handler；以 generation+command 结算串行化 GATT 优先级与缓存刷新，处理 connect 竞态下的 disconnect，将 JNI SecurityException 映射为权限错误，统一扫描 MAC 大小写，并加固 bond token/pin 与 OEM 空回调路径。
+  - Apple 抽取 `recovery.rs`/`watchdog.rs`，加固重入/外部 dispose 与管理器恢复，使 watchdog 超时以 fail-closed 方式退役链路并中止排队工作，修复持有读取时的 GATT 缓存刷新，避免畸形 CBUUID 触发 Objective-C 异常，并在 panic 后结算 disconnecting/cancelling 链路。
+  - 内存后端生命周期与测试同步到加固后的契约行为。
+- **跨端集成、前端、CLI 与 Quickstart（`react-native`、`flutter`、`tauri`、`frontends`、`examples`）**：
+  - RN 与 Flutter 共享有界单拉取游标的终态/分离事件行为，校验写入与过滤字节输入，并加固 Hot Restart 与销毁屏障；Flutter 改为由插件生命周期接管并移除 Dart owner finalizer 依赖。
+  - Tauri guest JS 拆分为 `types`/`errors`/`codec`/`transport`/`lanes`/`watch` 模块；插件生命周期独立成模块，并加固扫描/GATT/订阅/owner 退役与权限路径。
+  - Dashboard Tauri 传输增加终态排空与 retired 错误处理；scene-contract 增加 descriptor 归一化辅助；桌面 CLI 的 `unix_cli` 拆分模块并补强信号/停机处理；三个 Quickstart 统一生命周期与销毁修复。
+- **工具链、打包安全与 RF 自动化（`tools/*`、`tests/rf-rust`、`.github/workflows`）**：
+  - 加固打包与归档校验，拦截符号链接、路径穿越、硬链接与 ZIP-slip；核验 npm/pub/Maven/SwiftPM 归档内部结构；补充 release-smoke 与打包回归测试。
+  - 将 RF driver/evidence/session 编排拆为更小的 ledger 与 peer-hold 辅助，严格化 handoff/evidence 顺序、脱敏检查与租约/清理守卫；Layer 1 Rust RF 测试拆分为离线契约与 Apple 硬件套件。
+  - 加固有界工具 I/O 捕获/超时清理、Android/iOS 平台租约与候选工具链，并修复 Just 配方与 CI 的 shell 引号及工作流环境变量插值。
+  - 修复 iOS scene bridge `resolveSafePath` 的 stat/lstat 竞态（可能把刚创建的 handoff `.ack` 误判为悬空 symlink），并让 `tauri::ios-build` 从 `APPLE_DEVELOPMENT_TEAM` 或 `blengine.local.toml` 解析 Apple 开发团队。
+
+### 变更
+
+- **结构精简与文档**：
+  - 将过大的 Android、Apple、FFI、服务端、CLI 与 Tauri 模块拆分为聚焦文件并统一契约校验器；同步 `api-freeze-inventory` 中新增的允许错误码。
+  - 重写 `AGENTS.md`、新增 `AGENTS.zh-CN.md`，并在 packaging §6 补充发版 runbook（bump → check → verify → tag），从 AGENTS、README 与文档索引链接。
+
 ## [0.5.2] - 2026-12-24
 
 ### 修复

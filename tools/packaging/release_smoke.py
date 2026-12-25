@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import lzma
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 from tools.packaging import dist
@@ -40,10 +42,26 @@ def _blengine_dependencies(package: dict) -> set[str]:
 
 
 def _package_json(archive: tarfile.TarFile) -> dict:
-    manifest = archive.extractfile("package/package.json")
-    if manifest is None:
-        raise dist.PackageError(f"missing package.json in {archive.name}")
-    return json.load(manifest)
+    try:
+        dist._validate_tar_members(
+            archive, root_name="package", label=str(archive.name or "npm tarball")
+        )
+        manifest = archive.extractfile("package/package.json")
+        if manifest is None:
+            raise dist.PackageError(f"missing package.json in {archive.name}")
+        parsed = json.load(manifest)
+    except (
+        KeyError,
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        *dist._TAR_ERRORS,
+    ) as error:
+        raise dist.PackageError(
+            f"invalid package.json in {archive.name}: {error}"
+        ) from error
+    if not isinstance(parsed, dict):
+        raise dist.PackageError(f"package.json in {archive.name} must be a JSON object")
+    return parsed
 
 
 def _development_assets(root: Path) -> dict[str, tuple[Path, dict]]:
@@ -53,7 +71,7 @@ def _development_assets(root: Path) -> dict[str, tuple[Path, dict]]:
         if len(matches) != 1 or matches[0].is_symlink():
             raise dist.PackageError(f"expected one development manifest for {name}")
         path = matches[0]
-        manifest = json.loads(path.read_text("utf-8"))
+        manifest = dist._load_json_object(path, f"development manifest for {name}")
         if manifest.get("name") != name or not path.resolve().is_relative_to(
             root.resolve()
         ):
@@ -68,10 +86,14 @@ def _release_assets(root: Path) -> dict[str, tuple[Path, dict]]:
     if not dist.verify_release(root)["releases"]:
         raise dist.PackageError("no release export; run just package::release first")
     release = next(p for p in (root / dist.RELEASE_DIRECTORY).iterdir() if p.is_dir())
-    index = json.loads((release / dist.RELEASE_INDEX).read_text("utf-8"))
+    index = dist._load_json_object(release / dist.RELEASE_INDEX, dist.RELEASE_INDEX)
     assets = {}
     for name in PACKAGES:
-        matches = [a for a in index["assets"] if a.get("package") == name]
+        matches = [
+            a
+            for a in index.get("assets", [])
+            if isinstance(a, dict) and a.get("package") == name
+        ]
         if len(matches) != 1 or matches[0].get("kind") != "npm":
             raise dist.PackageError(f"expected one npm release asset for {name}")
         entry = matches[0]
@@ -91,16 +113,17 @@ def _stage_assets(root: Path, scratch: Path, *, development: bool) -> dict[str, 
             or Path(asset).name != asset
             or not asset.endswith(".tgz")
             or directory.is_symlink()
-            or (directory / asset).is_symlink()
-            or not (directory / asset).is_file()
             or not {"sha256", "bytes"} <= manifest.keys()
         ):
+            raise dist.PackageError(f"invalid npm asset for {name}: {asset}")
+        asset_path = dist._safe_child(directory, asset, f"npm asset for {name}")
+        if not asset_path.is_file():
             raise dist.PackageError(f"invalid npm asset for {name}: {asset}")
 
         # Verify the exact copies pnpm will install, even if dist changes during smoke.
         target = scratch / "dist" / name / directory.name / asset
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(directory / asset, target)
+        shutil.copyfile(asset_path, target)
         dist.verify_npm(target.parent, manifest)
         # Even a warm cache or registry access must not hide an internal dependency.
         with tarfile.open(target) as archive:
@@ -140,7 +163,7 @@ def _verify_installed(host: Path, tarballs: dict[str, Path]) -> None:
             metadata = installed / "package.json"
             if not metadata.is_file():
                 raise dist.PackageError(f"missing installed {name}/package.json")
-            actual = json.loads(metadata.read_text("utf-8"))
+            actual = dist._load_json_object(metadata, f"installed {name}/package.json")
             for field in (
                 "name",
                 "version",
@@ -154,20 +177,23 @@ def _verify_installed(host: Path, tarballs: dict[str, Path]) -> None:
                         f"installed {name}/package.json {field} differs from {tarball.name}"
                     )
             main = declared.get("main")
-            if (
-                not isinstance(main, str)
-                or not main
-                or Path(main).is_absolute()
-                or ".." in Path(main).parts
-            ):
+            entry = dist._safe_child(installed, main, f"main entry for {name}")
+            if entry == installed:
                 raise dist.PackageError(f"invalid main entry for {name}: {main!r}")
-            member = archive.getmember((Path("package") / main).as_posix())
-            stream = archive.extractfile(member) if member.isfile() else None
-            entry = installed / main
+            try:
+                member = archive.getmember(
+                    (Path("package") / entry.relative_to(installed)).as_posix()
+                )
+                stream = archive.extractfile(member) if member.isfile() else None
+                expected_bytes = stream.read() if stream is not None else None
+            except (KeyError, *dist._TAR_ERRORS) as error:
+                raise dist.PackageError(
+                    f"missing or corrupt {name}/{main} in {tarball.name}: {error}"
+                ) from error
             if (
-                stream is None
+                expected_bytes is None
                 or not entry.is_file()
-                or entry.read_bytes() != stream.read()
+                or entry.read_bytes() != expected_bytes
             ):
                 raise dist.PackageError(
                     f"installed {name}/{main} does not match {tarball.name}"
@@ -234,6 +260,9 @@ def main() -> int:
         dist.PackageError,
         OSError,
         ValueError,
+        EOFError,
+        zlib.error,
+        lzma.LZMAError,
         tarfile.TarError,
         subprocess.CalledProcessError,
     ) as error:
