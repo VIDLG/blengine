@@ -215,24 +215,54 @@ either a single scene bundle (`bundle.json`) or a batched sequence (`session.jso
 `bundle.json`). Verification checks:
 
 - `tools.fixture_runtime.rf_runtime()` admission of the pinned pure-Rust PyO3 `nrfix` wheel;
-- preflight and postflight `nrfix inspect` idle proofs with matching `image_sha256` and
-  `profile_sha256`;
-- every child scene's SHA-256-pinned `driver/record.json` and `fixture.json`, distinct `run_id`s,
-  canonical observation trace, and clean `WireInspection`;
-- for fault scenes (`cancellation`, `write-reject`, `ccc-enable-reject`, `ccc-disable-reject`),
-  matching `peer_hold.terminal` (`event == "fault-completed"`, numeric `outcome` `1=commit`/`2=reject`,
-  and `att_code == 14` on rejections).
+- for each scene, SHA-256-pinned `driver/record.json`, App receipts and `fixture.json`, matching
+  run identity, the canonical observation trace and a clean closing inspection;
+- for a session, distinct child `run_id`s, the selected order, phone release and matching
+  `image_sha256` and `profile_sha256` across preflight, child closes and postflight;
+- for fault scenes, the single-link and operation evidence below. A scene bundle alone cannot
+  prove the session's preflight, postflight or phone release.
 
 ### Fault evidence
 
-When verifying `cancellation`, `write-reject`, `ccc-enable-reject`, and `ccc-disable-reject`, the
-[offline evidence verifier](../../tools/rf/evidence.py) cross-checks `peer_hold` and
-`completed_handoffs` in `driver/record.json` against the single-protocol `nrfix gatt` terminal
-records in `fixture.json` (fault rule, held event, decision, and terminal `outcome` / `att_code`).
-Ordered handoffs, phased receipts, and the app's `action-ledger` must refer to the same operation:
-`cancellation` commits the held first read (`outcome=1`) while cancelling the queued second read;
-`write-reject` proves the first held write receives an ATT rejection (`outcome=2`, `att_code=14`)
-and the retry commits cleanly. A timeout or incomplete record cannot prove remote rejection.
+For all four fault scenes, offline verification rebuilds the expected plan from the digest-matched frozen profile. It checks the complete App step sequence, re-derives each phase and its observations from the raw receipt using the live checks, and compares them to the sealed records. Matching hashes and a topology snapshot alone are not evidence of a refusal, recovery or delivered value.
+
+**One connection per fault scene.** Only `cancellation`, `write-reject`, `ccc-enable-reject`
+and `ccc-disable-reject` run `nrfix gatt --persistent false`. With the default persistent `nrfix` session,
+the DK resumes advertising on disconnect and can reuse `conn_id` within the same `generation`.
+The pair identifies a slot in a lease, not a unique connection. With persistence off the DK
+returns to idle on disconnect. The [controller](../../tests/peripherals/nrf52840/nrfix_controller.py)
+also rejects a second `peer-connected`, even with identical IDs. Other scenes, including
+`recovery` and `recovery-ten`, retain automatic advertising. `fixture.json` records the host
+option `persistent: false` as a JSON boolean, not a field reported by the radio.
+
+The [live check](../../tools/rf/peer_hold.py) and [offline verifier](../../tools/rf/evidence.py)
+use the same rules for `driver/record.json` → `peer_hold`:
+
+- Match the redacted `connected` event, `held` and `terminal` by `conn_id`, lease `generation`
+  and nondecreasing `timestamp_us`. Match `seq` on the held and completed events and host hold
+  actions. Require both `arm-fault` and `resolve-fault` ACKs. ACKs identify the command, not the
+  radio outcome; the resolve ACK and terminal can arrive in either order.
+- Check the actual `fault-held.operation` and resolve its role through this run's inspection
+  `handles`. A CCC write targets the CCCD, not the characteristic value. Check `value_len`:
+  zero for a read, the declared write length for a write, two bytes for CCC. `requested_hex`
+  is intent only (`value_capture: "length-only"`); the `nrfix-gatt-v1` event does not report the held bytes.
+- Require `fault-completed` with matching `decision`, numeric `outcome` and `att_code`.
+  `cancellation` commits the first read (`commit`, `1`, `0`) while the App cancels the queued
+  read. The refusal scenes require `reject`, `2`, `14`. A timeout cannot prove rejection.
+
+The [scene observations](../../tools/rf/observations/) check the App's phase receipts and
+`action-ledger` separately. For `write-reject`, the first pending write must fail with the
+peer's ATT status and leave the value unchanged. The retry must succeed and read back correctly.
+
+Replay checks `session_id` and matches `completed_handoffs` against the ordered `host_actions`
+in `fixture.json`. It compares the frozen `fault_target` with the App's topology and, for a
+write, its input. `advertising_event` and `closing_inspection` must agree on `generation` and
+`database_epoch`. In a batch containing faults, the handle table must match across preflight,
+fault scene closes and postflight. Each scene opens one DK lease, advancing the generation by
+one (skip zero on wrap); `inspect` does not advance it.
+
+Keep failed attempts and older candidate evidence unchanged. Missing witnesses fail current
+verification; never backfill them or reuse the output directory.
 
 ## 6. Standalone mobile RF probes
 

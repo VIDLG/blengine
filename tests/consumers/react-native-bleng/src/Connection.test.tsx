@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, render, screen, userEvent } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterSnapshot, BlengCancelOutcome, BlengConnection, BlengEnd, BlengFailureInfo,
@@ -84,7 +84,7 @@ beforeEach(() => {
 })
 
 async function press(id: string) {
-  await act(async () => { fireEvent.press(screen.getByTestId(id)) })
+  await userEvent.press(screen.getByTestId(id))
 }
 
 /** Starts the session, scans, and pulls one advertisement so a capability exists. */

@@ -70,6 +70,7 @@ impl ActorHandle {
         Self {
             inbox_tx,
             cmd_permits: Arc::new(Semaphore::new(1)),
+            cancel_permits: Arc::new(Semaphore::new(1)),
             ingress_permits: IngressPermits::new(1, 1),
             shutdown_token: CancellationToken::new(),
         }

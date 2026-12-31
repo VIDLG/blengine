@@ -83,7 +83,9 @@ For one characteristic instance on one connection and session, a pending read an
 
 Observe `validity.invalidated()` in Rust, `session.awaitInvalidated()` in RN and Flutter, `awaitGattInvalidated(connection, session)` in Tauri or `gattInvalidated` on the daemon. A timed-out observation can be retried. Discard stale handles and explicitly rediscover on a live connection. Only install results belonging to the current owner, connection and session. If a client missed events during a transport gap, discard unverified cached topology on reattachment.
 
-For notifications on other handles, follow [`ObservationRouter::publish`](../../crates/bleng/src/lanes/mod.rs) and [notification routing](../../crates/bleng/src/lanes/notification.rs) by subscription ID and GATT session. After `GattInvalidated`, old-session values must stay out of new subscriptions.
+Before charging a scan lane's pending observation budget, `BlengActor` resolves the advertisement's session to its original start command. A late advertisement cannot consume a successor's slots. Start and stop control events still reach detached observers.
+
+For notifications on other handles, follow [`ObservationRouter::publish_routed`](../../crates/bleng/src/lanes/mod.rs) and [notification routing](../../crates/bleng/src/lanes/notification.rs) by subscription ID and GATT session. After `GattInvalidated`, old-session values must stay out of new subscriptions.
 
 Try two more tests. The [facade test](../../crates/bleng/src/tests/facade_tests.rs) separates `wait` from `cancel`. The [multi-device test](../../crates/bleng/src/runtime/tests/multi_device.rs) reuses characteristic IDs across two peers to check routing isolation.
 

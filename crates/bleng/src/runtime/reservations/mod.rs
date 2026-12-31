@@ -184,6 +184,8 @@ impl ReservationCoordinator {
         }
 
         to self.scan {
+            #[call(start_for_event)]
+            pub(super) fn scan_start_for_event(&self, event: &BleEvent) -> Option<CommandId>;
             pub(super) fn stop_command(&self) -> Option<CommandId>;
             pub(super) fn require_scan_available(&self) -> Result<(), WaiterError>;
             pub(super) fn validate_scan_stop(&self, session_id: ScanSessionId) -> Result<(), WaiterError>;
@@ -359,34 +361,11 @@ impl ReservationCoordinator {
                 PublicationTarget::Publish
             }
             None => match event {
-                BleEvent::ScanStarted { .. }
-                | BleEvent::AdvertisementObserved { .. }
-                | BleEvent::ScanStopped { .. } => PublicationTarget::Scan,
-                BleEvent::ConnectionStateChanged { connection_id, .. }
-                | BleEvent::CharacteristicRead { connection_id, .. }
-                | BleEvent::CharacteristicWritten { connection_id, .. }
-                | BleEvent::DescriptorRead { connection_id, .. }
-                | BleEvent::DescriptorWritten { connection_id, .. }
-                | BleEvent::NotificationStateChanged { connection_id, .. }
-                | BleEvent::NotificationReceived { connection_id, .. }
-                | BleEvent::RssiRead { connection_id, .. }
-                | BleEvent::BondStateChanged { connection_id, .. }
-                | BleEvent::MtuRead { connection_id, .. }
-                | BleEvent::PhyRead { connection_id, .. }
-                | BleEvent::GattInvalidated { connection_id, .. } => {
-                    PublicationTarget::Connection(*connection_id)
-                }
-                BleEvent::GattDiscovered { database, .. } => {
-                    PublicationTarget::Connection(database.connection_id)
-                }
                 BleEvent::CommandCompleted { command_id, .. } => {
                     PublicationTarget::Command(*command_id)
                 }
-                BleEvent::AdapterSnapshotChanged { .. }
-                | BleEvent::DevicesListed { .. }
-                | BleEvent::PlatformPeerAdopted { .. }
-                | BleEvent::CompanionPresenceChanged { .. }
-                | BleEvent::BackendError { .. } => PublicationTarget::Publish,
+                _ => ConnectionReservations::connection_id_for_event(event)
+                    .map_or(PublicationTarget::Publish, PublicationTarget::Connection),
             },
         }
     }

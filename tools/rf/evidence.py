@@ -1,11 +1,8 @@
 """Unified single-protocol mobile RF scene catalog, APK checks, and sealed evidence verifier.
 
-This module owns two responsibilities:
-1. The canonical 18-scene managed mobile RF vocabulary (`SceneEvidence`, `SCENES`,
-   `FAULT_KINDS`, `render_gatt_value`, `att_status_token`, `recovery_trace`, APK image
-   verification).
-2. Sealing and offline fail-closed verification of single-protocol `nrfix gatt` + `nrfix inspect`
-   mobile RF evidence bundles (`bundle.json` per scene, `session.json` per batched sequence).
+This module verifies APK images and seals and replays single-protocol `nrfix gatt` +
+`nrfix inspect` evidence (`bundle.json` per scene, `session.json` per sequence). It
+re-exports the scene vocabulary from `spec` and App renderers from `observations.facts`.
 
 It never opens a device, acquires a lease, starts a fixture, or upgrades a pending gate.
 """
@@ -14,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import stat
@@ -24,15 +22,37 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from tests.peripherals.nrf52840.fixture_profile import load_profile_view
 from tests.peripherals.nrf52840.nrfix_controller import (
-    FAULT_OUTCOME_CODE,
+    FAULT_OUTCOME_CODE,  # noqa: F401 - re-exported for evidence consumers
     require_clean_close,
 )
 from tools.fixture_runtime import rf_runtime, runtime_identity
 from tools.io import evidence_files, evidence_io
 from tools.io.capture import publish_new_json
 from tools.io.digest import sha256_file
-from tools.rf.native_codec import checked_bytes, exact_match, hex_digest
+from tools.rf import targets
+from tools.rf.native_codec import PROFILES_DIR, checked_bytes, exact_match, hex_digest
+from tools.rf.observations import faults
+from tools.rf.observations.facts import (  # noqa: F401 - re-exported for evidence consumers
+    GATT_VALUE_TEXT,
+    SceneReadings,
+    att_status_token,
+    render_gatt_value,
+)
+from tools.rf.peer_hold import (
+    _peer_hold_spec,
+    require_fault_close,
+    require_fault_trace,
+    require_scene_generation,
+)
+from tools.rf.plans import plans
+from tools.rf.receipt import (
+    decode_projection,
+    merge_phases,
+    require_plan_receipt,
+    require_same_json,
+)
 from tools.rf.spec import (  # noqa: F401 - canonical re-exports for RF callers
     AUTO_CONNECT_SCENE,
     BACKGROUND_SCENE,
@@ -142,31 +162,6 @@ def _forbid_raw_identity_keys(value: Any, label: str) -> None:
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ScanEvidenceError(message)
-
-
-GATT_VALUE_TEXT = re.compile(
-    r"[0-9]{1,3} bytes \[(?:[0-9a-f]{2}(?: [0-9a-f]{2})*(?: …)?)?\]"
-)
-
-
-def render_gatt_value(payload: bytes) -> str:
-    """The App's own rendering of one byte payload, matching `binary()` in JS/Dart/Rust."""
-    shown = " ".join(f"{byte:02x}" for byte in payload[:16])
-    suffix = " …" if len(payload) > 16 else ""
-    return f"{len(payload)} bytes [{shown}{suffix}]"
-
-
-_ATT_IDENTITY = re.compile(r"[A-Za-z]+/([^/\s]+)")
-_ATT_MARKER = re.compile(r"\[([^/\]\s:]+)/([^\]\s:]+)")
-
-
-def att_status_token(text: str) -> str | None:
-    """The platform status one failure rendering carries, or None if it carries none."""
-    identity = _ATT_IDENTITY.fullmatch(text)
-    if identity is not None:
-        return identity[1]
-    marker = _ATT_MARKER.search(text)
-    return marker[2] if marker is not None else None
 
 
 # -- APK structural & native-image verification -------------------------------
@@ -337,6 +332,188 @@ def _verify_idle_inspection(doc: Any, label: str) -> dict[str, Any]:
     hex_digest(doc.get("image_sha256"), f"{label} image_sha256")
     hex_digest(doc.get("profile_sha256"), f"{label} profile_sha256")
     return doc
+
+
+def require_fault_inspection(
+    preflight: dict,
+    inspection: dict,
+    index: int,
+    label: str,
+) -> None:
+    """The image, profile and handle table span leases; the generation advances per scene."""
+    try:
+        require_scene_generation(preflight, index, inspection.get("generation"))
+        for key in ("handles", "image_sha256", "profile_sha256"):
+            exact_match(inspection.get(key), preflight.get(key), f"{label}.{key}")
+    except (RuntimeError, evidence_io.EvidenceError) as error:
+        raise ScanEvidenceError(f"{label} inspection mismatch: {error}") from error
+
+
+def _verify_fault_trace(
+    scene: SceneEvidence,
+    record: dict,
+    fixture: dict,
+    receipt: dict,
+) -> None:
+    hold = record.get("peer_hold")
+    _require(isinstance(hold, dict), f"fault scene {scene.name} missing peer_hold")
+    closing = fixture["closing_inspection"]
+    advertising = fixture["advertising_event"]
+    actions = fixture["host_actions"]
+    _require(
+        record.get("completed_handoffs") == [a["action"] for a in actions],
+        "fault scene completed_handoffs mismatch",
+    )
+
+    # Replay the profile-derived declaration sealed on this run, never today's local profile.
+    target = fixture.get("fault_target")
+    _require(
+        isinstance(target, dict) and isinstance(target.get("uuid"), str),
+        "missing fault_target",
+    )
+    expected = FAULT_SPECS[scene.kind]
+    operation, role, _ = expected
+    if operation == "write":
+        _require(isinstance(target.get("write"), str), "invalid fault_target write")
+    if operation == "ccc":
+        _require(isinstance(target.get("mode"), str), "invalid fault_target mode")
+    try:
+        require_fault_close(advertising, closing)
+        _, requested, _ = _peer_hold_spec(scene.kind, target, target)
+        require_fault_trace(
+            hold,
+            expected=expected,
+            generation=advertising["generation"],
+            persistent=fixture.get("persistent"),
+            handles=closing.get("handles"),
+            requested=requested,
+            target_uuid=target["uuid"],
+        )
+    except (RuntimeError, ValueError) as error:
+        raise ScanEvidenceError(f"fault scene {scene.name}: {error}") from error
+    if operation == "write":
+        inputs = [
+            row
+            for row in receipts.steps(receipt) or []
+            if isinstance(row, dict)
+            and isinstance(row.get("step"), dict)
+            and row["step"].get("op") == "setText"
+            and row["step"].get("id") == "gatt-write-value"
+        ]
+        _require(
+            len(inputs) == 1
+            and inputs[0].get("ok") is True
+            and inputs[0]["step"].get("text") == target["write"]
+            and isinstance(inputs[0].get("observed"), dict)
+            and inputs[0]["observed"].get("value") == target["write"],
+            "fault scene App write input mismatch",
+        )
+
+    for action in actions:
+        _require(
+            type(action.get("conn_id")) is int
+            and action["conn_id"] == hold["connected"]["conn_id"],
+            f"fault scene host_action {action['action']!r} conn_id mismatch",
+        )
+        if action["action"].startswith("hold-"):
+            _require(
+                action["seq"] == hold["seq"],
+                f"fault scene host_action {action['action']!r} seq mismatch",
+            )
+        elif action["action"] == "publish":
+            mode = "indicate" if target["mode"] == "indication" else "notify"
+            _require(
+                action.get("role") == role and action.get("mode") == mode,
+                "fault scene publication target mismatch",
+            )
+
+
+def _replay_fault_app(
+    scene: SceneEvidence,
+    bundle: dict,
+    record: dict,
+    fixture: dict,
+    merged: dict,
+    phase_docs: dict[str, dict],
+) -> None:
+    # Neither an echoed step nor an unpinned plan.json defines the expected plan.
+    # Never substitute the current slot by name for a different profile revision.
+    path = next(
+        (
+            p
+            for p in PROFILES_DIR.glob("*.json")
+            if not p.is_symlink()
+            and p.is_file()
+            and sha256_file(p) == bundle["profile_sha256"]
+        ),
+        None,
+    )
+    if path is None:
+        raise ScanEvidenceError(
+            "fault scene requires the digest-matched frozen profile"
+        )
+    profile = load_profile_view(path, allow_historical=True)
+    _require(
+        profile.profile_id == bundle["profile_id"], "fault scene profile_id mismatch"
+    )
+    subscription, gatt, service_data, name = targets.derive_profile_targets(
+        profile, scene
+    )
+    target = subscription or gatt
+    assert target is not None
+    require_same_json(
+        fixture["fault_target"],
+        {k: v for k, v in target.items() if k != "value"},
+        "fault_target",
+    )
+    for action in fixture["host_actions"]:
+        if action["action"] == "publish":
+            _require(
+                subscription is not None
+                and action.get("value_hex") == subscription["value"],
+                "fault scene publication payload mismatch",
+            )
+
+    local = plans(
+        attach=True,
+        scene=scene.name,
+        expected_local_name=name,
+        service_filter=profile.service_uuid,
+        subscription=subscription,
+        gatt=gatt,
+    )
+    phases = phases_for(scene)
+    plan = merge_phases(phases, lambda phase: local[f"{scene.name}.{phase.name}"])
+    receipt = merged["receipt"]
+    require_plan_receipt(
+        receipt,
+        driver=record["driver"],
+        run_id=bundle["run_id"],
+        scene=scene.name,
+        steps=plan.steps,
+    )
+    require_same_json(
+        merged.get("projection"),
+        decode_projection({"steps": plan.steps}, receipt),
+        "fault scene projection",
+    )
+    # Only the verified raw rows may supply the phase views used by the live derivations.
+    replayed = plan.split(merged)
+    for phase, view in replayed.items():
+        require_same_json(phase_docs[phase], view, f"fault phase {phase}")
+    reads = SceneReadings(
+        phases=replayed,
+        first_phase=phases[0].name,
+        expected_local_name=name,
+        service_filter=profile.service_uuid,
+        expected_service_data=service_data,
+        expected_manufacturer_data=targets.advertising_manufacturer_data(profile),
+    )
+    require_same_json(
+        faults.derive(scene.kind, reads, target),
+        bundle["observations"],
+        "fault observations",
+    )
 
 
 def publish_scene_bundle(
@@ -639,6 +816,7 @@ def _verify_scene_bundle_detail(
         )
     seen_phase_results: set[str] = {str(scene_artifact.get("path"))}
     seen_phase_receipts: set[str] = set()
+    fault_phases: dict[str, dict] = {}
     for phase in phases:
         _require(
             "result_sha256" in phase and phase.get("result") is not None,
@@ -719,6 +897,8 @@ def _verify_scene_bundle_detail(
             raise ScanEvidenceError(
                 f"phase result {phase.get('name')!r} embedded receipt disagrees with pinned receipt: {error}"
             ) from error
+        if scene.kind in FAULT_KINDS:
+            fault_phases[phase["name"]] = phase_doc
         if surface == "tauri" or receipt_doc.get("resources") is not None:
             _require(
                 is_zero_shutdown_resources(receipt_doc.get("resources")),
@@ -803,67 +983,27 @@ def _verify_scene_bundle_detail(
                     f"scene {scene.name} host_action 'resume' requires advertising-updated or idle-advertising state wire proof",
                 )
     if scene.kind in FAULT_KINDS:
-        expected_op, expected_role, expected_decision = FAULT_SPECS[scene.kind]
-        hold = driver_record.get("peer_hold")
-        _require(isinstance(hold, dict), f"fault scene {scene.name} missing peer_hold")
         _require(
-            hold.get("operation") == expected_op,
-            f"fault scene {scene.name} peer_hold operation mismatch",
+            fixture_doc.get("session_id") == bundle.get("session_id")
+            and bundle.get("session_id") is not None,
+            "fault scene fixture session_id mismatch",
         )
-        _require(
-            hold.get("role") == expected_role,
-            f"fault scene {scene.name} peer_hold role mismatch",
-        )
-        _require(
-            hold.get("decision") == expected_decision,
-            f"fault scene {scene.name} peer_hold decision mismatch",
-        )
-        seq = hold.get("seq")
-        _require(
-            type(seq) is int and seq > 0,
-            f"fault scene {scene.name} peer_hold seq must be a positive int",
-        )
-        arm_ack = hold.get("arm_ack")
-        _require(
-            isinstance(arm_ack, dict)
-            and arm_ack.get("event") == "ack"
-            and arm_ack.get("op") == "arm-fault",
-            f"fault scene {scene.name} missing or invalid peer_hold arm_ack",
-        )
-        for action_entry in host_actions:
-            if action_entry["action"].startswith("hold-"):
-                _require(
-                    action_entry.get("seq") == seq,
-                    f"fault scene {scene.name} host_action {action_entry['action']!r} seq mismatch",
-                )
-        held = hold.get("held")
-        _require(
-            isinstance(held, dict)
-            and held.get("event") == "fault-held"
-            and type(held.get("seq")) is int
-            and held.get("seq") == seq,
-            f"fault scene {scene.name} missing or mismatched fault-held evidence",
-        )
-        terminal = hold.get("terminal")
-        _require(
-            isinstance(terminal, dict)
-            and terminal.get("event") == "fault-completed"
-            and type(terminal.get("seq")) is int
-            and terminal.get("seq") == seq,
-            f"fault scene {scene.name} missing or mismatched fault-completed terminal event",
-        )
-        expected_code = FAULT_OUTCOME_CODE[expected_decision]
-        _require(
-            type(terminal.get("outcome")) is int
-            and terminal.get("outcome") == expected_code,
-            f"fault scene {scene.name} terminal outcome mismatch",
-        )
-        if expected_decision == "reject":
-            _require(
-                type(terminal.get("att_code")) is int
-                and terminal.get("att_code") == REJECT_ATT_RESULT,
-                f"fault scene {scene.name} terminal att_code mismatch",
+        _verify_fault_trace(scene, driver_record, fixture_doc, scene_receipt)
+        try:
+            _replay_fault_app(
+                scene, bundle, driver_record, fixture_doc, scene_doc, fault_phases
             )
+        except (
+            RuntimeError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            IndexError,
+        ) as error:
+            raise ScanEvidenceError(
+                f"fault scene {scene.name} App evidence: {error}"
+            ) from error
     return bundle, fixture_doc
 
 
@@ -1014,7 +1154,9 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
         )
     seen_run_ids: set[str] = set()
     seen_paths: set[str] = set()
-    for expected_scene, child in zip(order, children, strict=True):
+    if any(SCENES[name].kind in FAULT_KINDS for name in order):
+        require_fault_inspection(pre, post, len(order) - 1, "postflight")
+    for index, (expected_scene, child) in enumerate(zip(order, children, strict=True)):
         _require(isinstance(child, dict), "child entry must be an object")
         _require(child.get("scene") == expected_scene, "child scene order mismatch")
         rel = child.get("path")
@@ -1042,8 +1184,11 @@ def verify_session_bundle(session_dir: Path) -> dict[str, Any]:
         child_closing = _verify_idle_inspection(
             child_fixture.get("closing_inspection"), "child fixture close"
         )
-        exact_match(child_closing["image_sha256"], pre["image_sha256"])
-        exact_match(child_closing["profile_sha256"], pre["profile_sha256"])
+        if SCENES[verified["scene"]].kind in FAULT_KINDS:
+            require_fault_inspection(pre, child_closing, index, expected_scene)
+        else:
+            exact_match(child_closing["image_sha256"], pre["image_sha256"])
+            exact_match(child_closing["profile_sha256"], pre["profile_sha256"])
         _require(verified["scene"] == expected_scene, "child bundle scene mismatch")
         _require(verified["surface"] == doc["surface"], "child surface mismatch")
         _require(verified["platform"] == platform, "child platform mismatch")
@@ -1081,10 +1226,38 @@ def verify_path(target: Path) -> dict[str, Any]:
     raise ScanEvidenceError(f"no session.json or bundle.json found under {target}")
 
 
+def verified_summary(document: dict[str, Any]) -> dict[str, Any]:
+    """Expose only vocabulary verified against this checkout, never raw device or app data."""
+    session = document.get("scope") == SESSION_SCOPE
+    order = document["order"] if session else [document["scene"]]
+    _require(
+        document.get("verdict") == "passed"
+        and document["surface"] in MANAGED_SURFACES
+        and document["platform"] in MANAGED_PLATFORMS
+        and isinstance(order, list)
+        and bool(order)
+        and all(name in SCENES for name in order),
+        "invalid evidence summary",
+    )
+    return {
+        "kind": "session" if session else "scene",
+        "surface": document["surface"],
+        "platform": document["platform"],
+        "scenes": order,
+        "bundleVerified": True,
+        "hostGate": "not_assessed",
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m tools.rf.evidence",
         description="Offline fail-closed verification of single-protocol mobile RF evidence.",
+    )
+    parser.add_argument(
+        "--summary-json",
+        action="store_true",
+        help="Return the verified target and scene names only.",
     )
     parser.add_argument("target", type=Path, help="Scene bundle or session directory.")
     args = parser.parse_args(argv)
@@ -1096,7 +1269,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ScanEvidenceError(
                     f"evidence target must not be a symlink: {args.target}"
                 )
+            if args.summary_json:
+                evidence_io.no_links(args.target.absolute())
             result = verify_path(args.target.resolve())
+            if args.summary_json:
+                print(json.dumps(verified_summary(result)))
+                return 0
             elapsed = time.monotonic() - started
     except (OSError, ValueError, ScanEvidenceError, RuntimeError) as error:
         print(f"evidence=failed error={error}", file=sys.stderr)

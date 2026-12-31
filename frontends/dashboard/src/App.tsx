@@ -10,6 +10,14 @@ import {
   TextInput,
   VStack,
 } from "@astryxdesign/core";
+import {
+  ActionButton,
+  ActionRow,
+  DeviceList,
+  GattDetails,
+  ScanOverview,
+  ScanStatus,
+} from "@blengine/workbench-ui";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   bytesToBase64,
@@ -283,32 +291,27 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
 
   return (
     <Section title="Scan">
-      <HStack gap={2} wrap="wrap" align="center">
-        <Button
-          size="sm"
-          label="Scan 5s"
-          isDisabled={state.scanning || filterError !== null}
-          onClick={() => {
+      <ActionRow>
+        <ActionButton
+          title="Scan 5s"
+          disabled={state.scanning || filterError !== null}
+          onPress={() => {
             if ("filters" in build) {
               send({ type: "scanStart", millis: 5000, filters: build.filters });
             }
           }}
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Stop"
-          isDisabled={!state.scanning || state.scanSession === null}
-          onClick={() => send({ type: "scanStop" })}
+        <ActionButton
+          title="Stop"
+          disabled={!state.scanning || state.scanSession === null}
+          onPress={() => send({ type: "scanStop" })}
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Watch active scan"
-          isDisabled={state.scanning}
-          onClick={() => send({ type: "scanWatch" })}
+        <ActionButton
+          title="Watch active scan"
+          disabled={state.scanning}
+          onPress={() => send({ type: "scanWatch" })}
         />
-      </HStack>
+      </ActionRow>
       <HStack gap={2} wrap="wrap" align="center" data-testid="scan-filters">
         <TextInput
           size="sm"
@@ -359,13 +362,13 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
           data-testid="scan-duplicates"
         />
       </HStack>
-      <Text color="secondary" data-testid="scan-note">
-        {state.note}
-      </Text>
+      <ScanOverview
+        phase={{ value: state.phase !== "connected" ? "unknown" : state.scanning ? "scanning" : "idle" }}
+        resultCount={state.advertisements.length}
+      />
+      <ScanStatus data-testid="scan-note" live>{state.note}</ScanStatus>
       {filterError !== null && (
-        <Text type="code" color="secondary" data-testid="scan-filter-error">
-          filter: {filterError}
-        </Text>
+        <ScanStatus data-testid="scan-filter-error" error live>{`filter: ${filterError}`}</ScanStatus>
       )}
       <CheckboxInput
         size="sm"
@@ -375,36 +378,16 @@ function ScanSection(props: { state: DaemonState; send: (request: ClientRequest)
         description="Ask for a standing link: connect whenever the peer appears. The platform may refuse."
         data-testid="auto-connect"
       />
-      <VStack as="ul" gap={0} className="plain-list">
-        {state.advertisements.map((advertisement) => (
-          <HStack
-            as="li"
-            key={advertisement.peripheral}
-            gap={2}
-            wrap="wrap"
-            align="center"
-            className="list-row"
-            data-testid="advertisement"
-          >
-            <Text type="code">
-              {advertisement.rssi === null ? "?" : `${advertisement.rssi} dBm`}{" "}
-              {advertisement.name ?? "(unnamed)"} [{advertisement.services.join(", ")}]
-              peripheral={advertisement.peripheral} ×{advertisement.count}
-            </Text>
-            <Button
-              size="sm"
-              label="Connect"
-              onClick={() =>
-                send({
-                  type: "connect",
-                  peripheral: advertisement.peripheral,
-                  autoConnect: autoConnect,
-                })
-              }
-            />
-          </HStack>
-        ))}
-      </VStack>
+      <DeviceList
+        data-testid="advertisement"
+        devices={state.advertisements.map(({ peripheral, rssi, name, services, count }) => ({
+          key: peripheral,
+          rssi,
+          name,
+          details: ` [${services.join(", ")}] peripheral=${peripheral} ×${count}`,
+          onConnect: () => send({ type: "connect", peripheral, autoConnect }),
+        }))}
+      />
     </Section>
   );
 }
@@ -464,24 +447,18 @@ function ConnectionSection(props: {
         {view.values.mtu && <Value>{view.values.mtu}</Value>}{" "}
         {view.values.phy && <Value>{view.values.phy}</Value>}
       </Text>
-      <HStack gap={2} wrap="wrap">
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Discover GATT"
-          onClick={() => send({ type: "discoverGatt", connection })}
+      <ActionRow>
+        <ActionButton
+          title="Discover GATT"
+          onPress={() => send({ type: "discoverGatt", connection })}
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Refresh GATT"
-          onClick={() => send({ type: "refreshGattCache", connection })}
+        <ActionButton
+          title="Refresh GATT"
+          onPress={() => send({ type: "refreshGattCache", connection })}
         />
-        <Button
-          size="sm"
-          variant="secondary"
-          label="Read RSSI"
-          onClick={() => send({ type: "readRssi", connection })}
+        <ActionButton
+          title="Read RSSI"
+          onPress={() => send({ type: "readRssi", connection })}
         />
         <Button
           size="sm"
@@ -541,7 +518,7 @@ function ConnectionSection(props: {
           label="Disconnect"
           onClick={() => send({ type: "disconnect", connection })}
         />
-      </HStack>
+      </ActionRow>
 
       {view.unverifiedSession && (
         <HStack gap={2} wrap="wrap">
@@ -596,11 +573,7 @@ function ServiceView(props: {
 }) {
   const { service, view, send } = props;
   return (
-    <VStack gap={1}>
-      <Text type="code">
-        service {service.uuid}
-        {service.primary === false ? " (secondary)" : ""}
-      </Text>
+    <GattDetails rows={[`service ${service.uuid}${service.primary === false ? " (secondary)" : ""}`]}>
       {service.characteristics.map((characteristic) => (
         <CharacteristicView
           key={`${view.connection}:${view.gattSession ?? "none"}:${characteristic.id}`}
@@ -609,7 +582,7 @@ function ServiceView(props: {
           send={send}
         />
       ))}
-    </VStack>
+    </GattDetails>
   );
 }
 
@@ -661,13 +634,11 @@ function CharacteristicView(props: {
         </Text>{" "}
         {value && <Value>{value}</Value>}
       </Text>
-      <HStack gap={2} wrap="wrap" data-testid="characteristic-controls">
+      <ActionRow data-testid="characteristic-controls">
         {properties.readable && (
-          <Button
-            size="sm"
-            variant="secondary"
-            label="Read"
-            onClick={() =>
+          <ActionButton
+            title="Read"
+            onPress={() =>
               send({
                 type: "readCharacteristic",
                 connection,
@@ -696,12 +667,10 @@ function CharacteristicView(props: {
               data-testid="characteristic-write-mode"
               onClick={() => setHex((current) => !current)}
             />
-            <Button
-              size="sm"
-              variant="secondary"
-              label="Write"
-              isDisabled={writeValue === null}
-              onClick={() => {
+            <ActionButton
+              title="Write"
+              disabled={writeValue === null}
+              onPress={() => {
                 if (writeValue === null) {
                   return;
                 }
@@ -720,11 +689,9 @@ function CharacteristicView(props: {
           </>
         )}
         {subscription ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            label="Unsubscribe"
-            onClick={() => send({ type: "unsubscribe", connection, session, subscription })}
+          <ActionButton
+            title="Unsubscribe"
+            onPress={() => send({ type: "unsubscribe", connection, session, subscription })}
           />
         ) : (
           (properties.notifiable || properties.indicatable) && (
@@ -742,11 +709,9 @@ function CharacteristicView(props: {
                   }
                 />
               )}
-              <Button
-                size="sm"
-                variant="secondary"
-                label="Subscribe"
-                onClick={() =>
+              <ActionButton
+                title="Subscribe"
+                onPress={() =>
                   send({
                     type: "subscribe",
                     connection,
@@ -759,7 +724,7 @@ function CharacteristicView(props: {
             </>
           )
         )}
-      </HStack>
+      </ActionRow>
       {characteristic.descriptors.map((descriptor) => (
         <DescriptorView
           key={`${view.connection}:${session}:${descriptor.id}`}
@@ -791,15 +756,13 @@ function DescriptorView(props: {
   const value = ownGet(view.values, `d${descriptorId}`);
 
   return (
-    <HStack gap={2} wrap="wrap" align="center" data-testid="descriptor">
+    <ActionRow data-testid="descriptor">
       <Text type="code" color="secondary">
         descriptor {uuid} of {characteristicUuid}
       </Text>
-      <Button
-        size="sm"
-        variant="secondary"
-        label="Read"
-        onClick={() =>
+      <ActionButton
+        title="Read"
+        onPress={() =>
           send({
             type: "readDescriptor",
             connection,
@@ -819,11 +782,9 @@ function DescriptorView(props: {
         value={text}
         onChange={(next) => setText(next)}
       />
-      <Button
-        size="sm"
-        variant="secondary"
-        label="Write"
-        onClick={() =>
+      <ActionButton
+        title="Write"
+        onPress={() =>
           send({
             type: "writeDescriptor",
             connection,
@@ -835,7 +796,7 @@ function DescriptorView(props: {
         }
       />
       {value && <Value>{value}</Value>}
-    </HStack>
+    </ActionRow>
   );
 }
 

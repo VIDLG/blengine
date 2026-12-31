@@ -223,6 +223,19 @@ class ToolingLayoutTests(unittest.TestCase):
                 with self.subTest(path=path.relative_to(ROOT)):
                     self.assertFalse(private | forbidden)
 
+    def test_host_tools_do_not_require_a_python_mcp_server(self) -> None:
+        for source in TOOLS.rglob("*.py"):
+            deps = imports(ast.parse(source.read_text(encoding="utf-8")), path=source)
+            self.assertFalse(
+                {
+                    d
+                    for d in deps
+                    if d in {"mcp", "tools.agent"}
+                    or d.startswith(("mcp.", "tools.agent."))
+                },
+                source,
+            )
+
     def test_tools_packages_respect_acyclic_layering(self) -> None:
         for rel_dir, forbidden_prefixes in FORBIDDEN_IMPORTS.items():
             base = ROOT / rel_dir

@@ -27,15 +27,22 @@ custom retry, caching, or auto-reconnect policy.
 
 ## Reference screen layout (bring your own RN host shell)
 
-This directory intentionally contains **only TypeScript/JavaScript** (`src/`, `metro.config.js`,
-`babel.config.js`) and no `ios/` or `android/` template folders (which rot across RN releases). Drop
-`src/App.tsx`, `src/screen.ts`, `metro.config.js`, and `babel.config.js` into an app created via
-`npx @react-native-community/cli init`.
+This directory contains **only TypeScript/JavaScript** and no `ios/` or `android/` template.
+`src/App.tsx` uses the [shared React Strict DOM UI](../../frontends/workbench-ui/README.md) for
+scan/link status, recent sightings, actions, GATT services and received values. Each Connect
+callback captures the actual advertisement. `src/screen.ts` still owns the JSI central, handles,
+pull loops and cleanup; the screen does not open a WebView or a socket.
+
+When moving this screen to an RN shell, include the shared UI source and adjust its relative
+import and Metro watch path. Resolve React, `react-strict-dom@0.0.55`, `@babel/runtime` and
+`@ubjs/core` from the shell. Keep the native RSD preset and React Compiler plugin in
+`babel.config.js`. This checkout also supports `npm ci --ignore-scripts`, `npm run typecheck`
+and `npm run compile` in this directory using `package-lock.json`.
 
 ## Automated verification
 
 ```sh
 # Reuses the formal consumer's installed toolchain without a duplicate node_modules tree:
 pixi run just react-native::quickstart-typecheck   # TypeScript contract check
-pixi run just react-native::quickstart-compile     # Babel + React Compiler optimization check
+pixi run just react-native::quickstart-compile     # native RSD + React Compiler, including shared sources
 ```

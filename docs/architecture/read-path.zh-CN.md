@@ -83,7 +83,9 @@ sequenceDiagram
 
 Rust 观察 `validity.invalidated()`，RN 和 Flutter 等待 `session.awaitInvalidated()`，Tauri 等待 `awaitGattInvalidated(connection, session)`，Daemon 推送 `gattInvalidated`。观察超时可重试。丢弃旧句柄后，在仍存活的连接上显式重新发现。只安装当前 owner、连接和会话的结果。客户端在传输中断期间可能错过事件，重附时应丢弃无法确认的缓存拓扑。
 
-排查其他句柄的通知时，按订阅 ID 和 GATT 会话跟踪 [`ObservationRouter::publish`](../../crates/bleng/src/lanes/mod.rs) 和[通知路由](../../crates/bleng/src/lanes/notification.rs)。`GattInvalidated` 之后旧会话的值不得进入新订阅。
+在计入扫描观察通道的待处理预算前，`BlengActor` 先根据广告的 session 找到原启动命令，避免旧广告挤占新通道。启动与停止控制事件仍会到达已 detach 的观察者。
+
+排查其他句柄的通知时，按订阅 ID 和 GATT 会话跟踪 [`ObservationRouter::publish_routed`](../../crates/bleng/src/lanes/mod.rs) 和[通知路由](../../crates/bleng/src/lanes/notification.rs)。`GattInvalidated` 之后旧会话的值不得进入新订阅。
 
 再运行两条测试。第一条在[门面测试](../../crates/bleng/src/tests/facade_tests.rs)里分离 `wait` 和 `cancel`。第二条在[多设备测试](../../crates/bleng/src/runtime/tests/multi_device.rs)里让两台设备复用特征编号，检查路由隔离。
 

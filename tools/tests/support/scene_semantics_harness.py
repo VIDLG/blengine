@@ -1,10 +1,7 @@
 """What a managed scene *means*, driven without any platform.
 
-`scene_native` owns the scene vocabulary and its derivations: which phases run, where the host
-must act between two runs of the App, how one process-wide receipt is sliced back into phase
-views, what each scene's own receipt must prove, and what a failed scene still publishes. That
-logic used to be reachable only through the iOS executor's tests, which made an Android-only
-bug look like an iOS-only bug — and priced every new scene as an xctestrun plus a patched lane.
+`tools.rf.driver` owns the phase boundaries, handoffs and evidence publication.
+`tools.rf.observations` derives each scene's trace from the resulting App receipts.
 
 Two drivers carry the tests here, and both implement only the seams the scene driver declares
 (artifact, platform refusal, candidate binding, and one plan run or one phase run):
@@ -29,10 +26,8 @@ import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from unittest.mock import patch
 
-from tests.peripherals.nrf52840.fixture_profile import load_slot_profile
-from tools.rf import inproc_driver, run_status
+from tools.rf import run_status
 from tools.rf.driver import (
     _RECOVERY_CYCLE_LEDGER,
     AUTO_CONNECT_LEDGER,
@@ -76,8 +71,6 @@ from tools.rf.evidence import (
     WRITE_REJECT_SCENE,
     render_gatt_value,
 )
-from tools.rf.plans import STATUS_ID
-from tools.scenes import receipts
 
 LOCAL_NAME = "RF-Test-A"
 DEVICE = "00000000-0000-0000-0000-000000000000"
@@ -816,66 +809,6 @@ class _Peer:
         }
 
 
-class _FaultPeer(_Peer):
-    """Fake single-protocol `NrfixGattController` supporting deferred fault holds."""
-
-    def __init__(
-        self,
-        root: Path,
-        scene,
-        mode: str = "notification",
-        *,
-        profile=None,
-    ) -> None:
-        del root, mode
-        prof = load_slot_profile("a") if profile is None else profile
-        super().__init__(prof.notification_value)
-        self.profile = prof
-        self.remote_value = prof.characteristic_for_role("read-write").initial_value
-        self._seq = 0
-        self._armed: dict[int, Any] = {}
-
-    def arm_fault(
-        self, request, *, conn_id: int | None = None, timeout: float | None = None
-    ):
-        del conn_id, timeout
-        self._seq += 1
-        seq = self._seq
-        self._armed[seq] = request
-        self.calls.append(f"arm:{request.operation}:{request.role}")
-        return seq, {"event": "ack", "op": "arm-fault", "seq": seq}
-
-    def wait_fault_held(
-        self, seq: int, *, timeout: float | None = None
-    ) -> dict[str, Any]:
-        del timeout
-        if seq not in self._armed:
-            raise RuntimeError(f"unknown fault seq {seq}")
-        self.calls.append("held:armed")
-        return {"event": "fault-held", "conn_id": 1, "seq": seq}
-
-    def resolve_fault(
-        self,
-        seq: int,
-        *,
-        decision: str,
-        att_error_code: int = 0,
-        conn_id: int | None = None,
-        timeout: float | None = None,
-    ) -> dict[str, Any]:
-        del conn_id, timeout
-        if seq not in self._armed:
-            raise RuntimeError(f"unknown fault seq {seq}")
-        self.calls.append(f"release:{decision}")
-        return {
-            "event": "fault-completed",
-            "conn_id": 1,
-            "seq": seq,
-            "outcome": 1 if decision == "commit" else 2,
-            "att_code": att_error_code if decision == "reject" else 0,
-        }
-
-
 def _write_reject_projection() -> dict[str, dict[str, dict[str, str]]]:
     """The three phases of the refused-write scene: reach, parked write, settlement."""
     opened = {
@@ -1280,163 +1213,6 @@ def _recovery_ledger(
     if closed:
         entries.append(("close", "succeeded", ""))
     return _ledger_from(entries)
-
-
-def drive_fault(
-    driver: NativeSceneDriver, profile, root: Path
-) -> tuple[dict, list[str], str]:
-    """Exercise a real in-process driver and the fake single-protocol peer, replacing only IPC."""
-    scene = driver._scene
-    peer = _FaultPeer(root, scene, profile=profile)
-    driver._run_id = str(uuid.uuid4())
-    tauri = driver._receipt_driver == receipts.TAURI.driver
-    target = driver._subscription or driver._gatt
-    characteristic = target["uuid"]
-    value = f"{characteristic}: {render_gatt_value(peer.remote_value)}"
-    notification = render_gatt_value(peer.value)
-    if scene == CANCELLATION_SCENE:
-        frames = _cancellation_projection()
-        values = {
-            "queue::cancel": "operation/bleng.cancelled: Bleng operation was cancelled",
-            "settle::completed-value": value,
-            "settle::recovered-value": value,
-            "settle::ledger": _cancellation_ledger(),
-        }
-    elif scene == WRITE_REJECT_SCENE:
-        frames = _write_reject_projection()
-        payload = target["write"].encode("ascii")
-        values = {
-            "open::initial-value": value,
-            "dispatch::ledger": _dispatch_ledger(),
-            "settle::rejection": f"gatt/gatt: refused [apple/{REJECT_ATT_RESULT} ATT]",
-            "settle::unchanged": value,
-            "settle::recovered": f"{characteristic}: wrote {len(payload)} bytes (withResponse)",
-            "settle::stored": f"{characteristic}: {render_gatt_value(payload)}",
-            "settle::ledger": _write_reject_ledger(),
-        }
-    elif scene == CCC_ENABLE_REJECT_SCENE:
-        frames = _ccc_enable_projection()
-        values = {
-            "enable::ledger": _parked_ledger("notify-enable", "pending"),
-            "collect::notify-value": notification,
-            "collect::ledger": _ccc_enable_ledger(),
-        }
-    else:
-        assert scene == CCC_DISABLE_REJECT_SCENE
-        frames = _ccc_disable_projection(delivered=True)
-        values = {
-            "hold::ledger": _parked_ledger("notify-disable", "pending"),
-            "value::notify-value": notification,
-            "probe::probe-value": notification,
-            "probe::ledger": _ccc_disable_ledger(delivered=True),
-        }
-    frames["open"]["topology"]["gattTarget"] = characteristic
-
-    def app(*, plan, on_handoff, **_):
-        rows = []
-        reads = {}
-        for index, step in enumerate(plan["steps"]):
-            op = step["op"]
-            echo = dict(step)
-            observed = {}
-            if op == "handoff":
-                action = step["action"]
-                on_handoff(action)
-                observed = (
-                    {"action": action, "acknowledged": True}
-                    if tauri
-                    else {"handoff": action}
-                )
-            elif op == "tapUntil":
-                service, data = driver._expected_service_data
-                company, manufacturer = driver._expected_manufacturer_data
-                observed = {
-                    "scan-latest": (
-                        f'exists label=name="{driver._expected_local_name}"; rssi=-50; '
-                        f"service=0000{service}-0000-1000-8000-00805f9b34fb: {render_gatt_value(data)}; "
-                        f"company={company}: {render_gatt_value(manufacturer)}"
-                    )
-                }
-                if tauri:
-                    echo["until"] = {**step["until"], "exists": None}
-            elif op == "read":
-                key = step["as"]
-                phase, name = key.split("::")
-                if step["id"] == STATUS_ID:
-                    text = ";".join(f"{k}={v}" for k, v in frames[phase][name].items())
-                else:
-                    text = values[key]
-                reads[key] = text
-                observed = {"text": text}
-                if tauri:
-                    echo.update(optional=False, contains=None)
-            elif op == "setText":
-                observed = {
-                    "value": step["text"],
-                    "typed": True if tauri else step["id"],
-                }
-            elif op == "waitAny":
-                observed = {"waitAny": "0"}
-            elif op == "answerAlert" and tauri:
-                echo.pop("timeout", None)
-                echo.pop("grace", None)
-            rows.append(
-                {
-                    "index": index,
-                    "op": op,
-                    "step": echo,
-                    "ok": True,
-                    "observed": observed,
-                }
-            )
-        receipt = {
-            "schema_version": 1,
-            "driver": driver._receipt_driver,
-            "scene": plan["scene"],
-            "run_id": plan["run_id"],
-            "verdict": "passed",
-            "failure": None,
-            "steps": rows,
-            "observations": reads,
-        }
-        if tauri:
-            receipt.update(
-                mode="harness",
-                resources={
-                    "callbacks": 0,
-                    "connections": 0,
-                    "pending_io": 0,
-                    "peripherals": 0,
-                },
-            )
-        return receipt
-
-    ipc = (
-        inproc_driver.android_ipc
-        if driver.platform_name == "android"
-        else inproc_driver.ios_ipc
-    )
-    observations = []
-    with (
-        patch.object(ipc, "run_harness_plan", side_effect=app),
-        patch.object(inproc_driver, "_pace_android_scan_start"),
-    ):
-        driver.drive(
-            scene,
-            {
-                "deadline": time.monotonic() + 30,
-                "timeout": 30,
-                "fixture": peer,
-                "plan": profile,
-                "require_app_authority": lambda: None,
-                "observations": observations,
-            },
-        )
-    return (
-        driver._handoff_document(),
-        observations,
-        peer.board.wire.ticket.boot_nonce.hex(),
-    )
 
 
 class _InProcessDriver(NativeSceneDriver):

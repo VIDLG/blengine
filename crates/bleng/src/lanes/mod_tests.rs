@@ -39,6 +39,10 @@ impl EventTap {
 }
 
 impl ObservationRouter {
+    pub(crate) fn publish(&self, event: BleEvent) -> Option<BleEvent> {
+        self.publish_routed(event, None)
+    }
+
     pub(crate) fn test_event_rx(
         &self,
     ) -> &tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<BleEvent>>> {
@@ -259,10 +263,13 @@ fn detached_scan_lane_still_observes_stopped_while_ads_go_only_to_current() {
         slot.current = std::sync::Arc::downgrade(&first);
         slot.live.push(std::sync::Arc::downgrade(&first));
     }
-    router.publish(BleEvent::ScanStarted {
-        command_id: 10.into(),
-        scan_id: 1.into(),
-    });
+    router.publish_routed(
+        BleEvent::ScanStarted {
+            command_id: 10.into(),
+            scan_id: 1.into(),
+        },
+        Some(10.into()),
+    );
     first.detach();
     assert!(!first.is_native_ended());
     {
@@ -270,19 +277,25 @@ fn detached_scan_lane_still_observes_stopped_while_ads_go_only_to_current() {
         slot.current = std::sync::Arc::downgrade(&second);
         slot.live.push(std::sync::Arc::downgrade(&second));
     }
-    router.publish(BleEvent::ScanStarted {
-        command_id: 11.into(),
-        scan_id: 2.into(),
-    });
+    router.publish_routed(
+        BleEvent::ScanStarted {
+            command_id: 11.into(),
+            scan_id: 2.into(),
+        },
+        Some(11.into()),
+    );
 
-    router.publish(BleEvent::ScanStopped {
-        scan_id: 1.into(),
-        result: bleng_core::ScanStopResult::Ok {
-            reason: bleng_core::ScanStopReason::Requested {
-                command_id: 12.into(),
+    router.publish_routed(
+        BleEvent::ScanStopped {
+            scan_id: 1.into(),
+            result: bleng_core::ScanStopResult::Ok {
+                reason: bleng_core::ScanStopReason::Requested {
+                    command_id: 12.into(),
+                },
             },
         },
-    });
+        Some(10.into()),
+    );
 
     assert!(first.is_native_ended());
     assert!(!second.is_native_ended());

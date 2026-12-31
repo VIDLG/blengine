@@ -1,7 +1,7 @@
 //! Owner-scoped bounded observation lanes and adapter snapshot watch.
 //!
 //! One [`crate::Bleng`] instance drives every lane synchronously from its actor's single event
-//! handler (`ObservationRouter::publish`). Each submission lane registers before dispatch under
+//! handler (`ObservationRouter::publish_routed`). Each submission lane registers before dispatch under
 //! its own lane-set lock, so events cannot race ahead of registration, while
 //! `ScanDelivery::mark_start_failed` uses an atomic signal that never acquires a lane lock.
 
@@ -487,29 +487,17 @@ impl ObservationRouter {
         })
     }
 
-    fn publish_scan(&self, event: ScanEvent) {
+    fn publish_scan_control(&self, start: CommandId, event: ScanEvent) {
         let mut slot = Self::lock_unpoisoned(&self.scan);
         let poisoned = self.scan.is_poisoned();
-        if matches!(event, ScanEvent::Advertisement { .. }) {
-            if let Some(delivery) = slot.current.upgrade() {
-                if poisoned {
-                    delivery.fail_unavailable();
-                } else {
-                    delivery.offer(event);
-                }
-            }
-            return;
-        }
-        // Control events (`Started` / `Stopped`) must reach every live `ScanDelivery`, including
-        // detached handles whose `slot.current` was superseded, so `is_native_ended()` and
-        // `observed_scan_id()` remain truthful.
+        // The matching delivery may be detached and no longer be `slot.current`.
         slot.live.retain(|weak| {
             let Some(delivery) = weak.upgrade() else {
                 return false;
             };
             if poisoned {
                 delivery.fail_unavailable();
-            } else {
+            } else if delivery.start_command_id == start {
                 delivery.offer(event.clone());
             }
             true
@@ -518,7 +506,11 @@ impl ObservationRouter {
 
     /// Move single-destination payloads into their lane. Only control events carry
     /// evidence that the actor still needs after publication.
-    pub(crate) fn publish(&self, event: BleEvent) -> Option<BleEvent> {
+    pub(crate) fn publish_routed(
+        &self,
+        event: BleEvent,
+        scan_start: Option<CommandId>,
+    ) -> Option<BleEvent> {
         if self.revoked.load(Ordering::Acquire) {
             return None;
         }
@@ -526,7 +518,19 @@ impl ObservationRouter {
         self.tap.record(&event);
         match event {
             BleEvent::AdvertisementObserved { advertisement } => {
-                self.publish_scan(ScanEvent::Advertisement { advertisement });
+                // The current lane may already belong to a newer submission. Before
+                // ScanStarted, only the actor knows which start owns this session.
+                let start = scan_start?;
+                let slot = Self::lock_unpoisoned(&self.scan);
+                if let Some(delivery) = slot.current.upgrade()
+                    && delivery.start_command_id == start
+                {
+                    if self.scan.is_poisoned() {
+                        delivery.fail_unavailable();
+                    } else {
+                        delivery.offer(ScanEvent::Advertisement { advertisement });
+                    }
+                }
                 None
             }
             BleEvent::NotificationReceived {
@@ -550,6 +554,11 @@ impl ObservationRouter {
                 None
             }
             event => {
+                if let Some(start) = scan_start
+                    && let Some(control) = scan_event(&event)
+                {
+                    self.publish_scan_control(start, control);
+                }
                 self.publish_event(&event);
                 Some(event)
             }
@@ -557,9 +566,6 @@ impl ObservationRouter {
     }
 
     fn publish_event(&self, event: &BleEvent) {
-        if let Some(projected) = scan_event(event) {
-            self.publish_scan(projected);
-        }
         match event {
             BleEvent::AdapterSnapshotChanged { snapshot, .. } => {
                 self.adapter_watch.send_replace(snapshot.clone());

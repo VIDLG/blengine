@@ -70,13 +70,14 @@ pub(crate) struct BeginItem {
 ///
 /// Using one FIFO preserves exact causality between synchronous callbacks pushed during native
 /// `dispatch(gate)` (`InboxItem::Ingress`) and the subsequent dispatch result (`InboxItem::Internal`),
-/// while bounded permits on `Begin` (64) and `Ingress` (512) enforce backpressure independently.
+/// while submissions, cancellation requests and ingress have independent permit pools.
 pub(crate) enum InboxItem {
     Begin(BeginItem, Arc<OwnedSemaphorePermit>),
     WithdrawParked(Arc<OwnedSemaphorePermit>),
     RequestCancellation {
         command_id: CommandId,
         reply: oneshot::Sender<Result<CancellationStart, WaiterError>>,
+        permit: OwnedSemaphorePermit,
     },
     Ingress(bleng_core::BleEvent, OwnedSemaphorePermit),
     Internal(InternalCompletion),

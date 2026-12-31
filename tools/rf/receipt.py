@@ -20,17 +20,92 @@ does not satisfy a condition); the strict rejection lives here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from tools.io.evidence_io import canonical
 from tools.rf import run_status
-from tools.rf.plans import STATUS_ID
+from tools.rf.plans import STATUS_ID, handoff_step
+from tools.rf.spec import Phase
 from tools.scenes import receipts
 
 #: The executor identities this package's two drivers publish; the spec owns them, so a rename
 #: is one diff in `tests/scenes/spec/receipts.json`.
 ANDROID_DRIVER = receipts.REACT_NATIVE.driver_for("android")
 IOS_DRIVER = receipts.REACT_NATIVE.driver_for("ios")
+
+
+@dataclass(frozen=True)
+class MergedPlan:
+    """One row order for both receipt verification and phase-local projections."""
+
+    steps: tuple[dict, ...]
+    # Handoffs belong to the merged plan only. Other rows retain their local step.
+    phases: dict[str, list[tuple[int, dict]]]
+
+    def split(self, merged: dict) -> dict[str, dict]:
+        receipt = merged.get("receipt")
+        rows = receipts.steps(receipt)
+        if type(receipt) is not dict or type(rows) is not list:
+            raise RuntimeError("the merged scene receipt is incomplete")
+        if len(rows) > len(self.steps):
+            raise RuntimeError("the merged scene receipt is longer than the plan")
+        if len(rows) < len(self.steps) and receipts.verdict(receipt) == "passed":
+            raise RuntimeError("the merged scene receipt is shorter than the plan")
+        values = receipts.observations(receipt) or {}
+        results = {}
+        for name, origins in self.phases.items():
+            reads = {}
+            sliced = []
+            for index, step in origins:
+                if index >= len(rows) or rows[index] is None:
+                    break  # A failed receipt is a prefix; retain the original failure.
+                row = rows[index]
+                sliced.append({**row, "step": step} if type(row) is dict else row)
+                if step.get("op") == "read":
+                    key = self.steps[index].get("as")
+                    if key in values:
+                        reads[str(step.get("as"))] = values[key]
+            results[name] = {
+                **merged,
+                "receipt": {**receipt, "steps": sliced, "observations": reads},
+                "projection": decode_projection(
+                    {"steps": [step for _, step in origins]},
+                    {"observations": reads},
+                    partial=True,
+                ),
+            }
+        return results
+
+
+def merge_phases(
+    phases: tuple[Phase, ...],
+    steps_for: Callable[[Phase], tuple[dict, ...]],
+    *,
+    one_process: bool = True,
+) -> MergedPlan:
+    """Namespace reads that share a receipt, and reactivate only after backgrounding."""
+    steps: list[dict] = []
+    origins: dict[str, list[tuple[int, dict]]] = {}
+    previous_was_background = False
+    for index, phase in enumerate(phases):
+        if phase.host is not None:
+            steps.append(handoff_step(phase.host))
+        origins[phase.name] = []
+        local = steps_for(phase)
+        for step in local:
+            if index and not previous_was_background and step.get("op") == "activate":
+                continue
+            emitted = dict(step)
+            if one_process and len(phases) > 1 and step.get("op") == "read":
+                name = step.get("as")
+                if type(name) is str and name:
+                    emitted["as"] = f"{phase.name}::{name}"
+            origins[phase.name].append((len(steps), step))
+            steps.append(emitted)
+        previous_was_background = any(step.get("op") == "background" for step in local)
+    return MergedPlan(tuple(steps), origins)
 
 
 def require_receipt(receipt: Any, *, driver: str, steps: int) -> dict[str, Any]:

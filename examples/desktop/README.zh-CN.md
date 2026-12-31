@@ -59,6 +59,62 @@ flowchart LR
 `--name RF-Test-` 可匹配两台设备，指定 `RF-Test-A` 或 `RF-Test-B` 可选定其中一台。
 `bleng-desktop read --name RF-Test- fff30000` 读取只读特征，预期值为 `READ_1`（`52 45 41 44 5f 31`）。
 
+## 内置 MCP 服务
+
+`bleng-desktop mcp` 使用官方 Rust SDK 通过 stdio 提供 Model Context Protocol。它与 `serve --stdio`（带长度前缀的 daemon 帧）、`agent`（macOS launchd 管理）、`nrfix gatt`（夹具 NDJSON）是不同入口。客户端启动同一可执行文件作为子进程，stdout 只传协议消息，发现工具不创建 BLE owner 或占用夹具。
+
+```sh
+# 维护者在现有 Dashboard 依赖准备好后执行：
+pixi run just test::agent
+pixi run just desktop::cli-release
+```
+
+第二条命令把 Dashboard 和 MCP 内嵌进同一个优化二进制。默认 Pixi 输出是 `.work/cargo-target/release/bleng-desktop`，macOS 构建包含 Apple 后端。它只生成本机候选，不执行分发签名、公证或发布，不改变现有五份 SDK 发行归档。将可执行文件单独复制到兼容主机即可。默认 MCP 不需要源码仓库、Python、Pixi、Node、daemon、账号或模型密钥。
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) 插件条目如下。若 CLI 不在 PATH 中，`command` 使用可执行文件的绝对路径。
+
+```yaml
+- id: mcp-blengine
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: blengine
+    transport: stdio
+    command: bleng-desktop
+    args: ['mcp']
+    toolCallTimeoutMs: 60000
+    reconnect:
+      enabled: false
+```
+
+使用 DSH profile overlay 时将条目放在 `insert` 下。可让 DSH 调用 `mcp__blengine__lab_list_scenes`，传 `tier: quick`，或调用 `mcp__blengine__bleng_status`。其他 MCP 客户端使用相同的命令和参数。工具参数和结果可能进入模型服务商上下文并产生费用，凭证交由客户端管理。无需为这些工具开放任意 shell。
+
+| 操作员指定的启动选项 | 客户端能做什么 |
+|---|---|
+| 无 | `bleng_status` 用 fake owner 检查状态和关闭结果；`bleng_scan` 始终只做 1 秒模拟扫描，最多给 32 条摘要，不返回名称、设备 ID 或载荷。`lab_list_scenes`、`lab_list_profiles` 读取内嵌快照，不代表现场盘点。 |
+| `--daemon-socket PATH`（Unix） | 只有状态查询连接指定的已有 daemon。不自动回退，不新开真实蓝牙，不操作外设，不关闭 daemon。 |
+| `--lab-root DIR --evidence ALIAS=DIR` | 重复 `--evidence` 授权多个封存目录。`lab_list_runs`、`lab_verify_evidence`、`lab_compare_runs` 只接受别名，不接受模型指定的文件路径。每次用新的验证器进程复核（20 秒预算）；只对比场景覆盖和顺序，不评定性能，`hostGate` 保持 `not_assessed`。 |
+| `--lab-root DIR --offline-tests` | `lab_run_offline` 只接受 `engine`、`conformance`、`fixture-contracts`。将返回的 `jobId` 作为 `job_id` 调用 `lab_job_status` 或 `lab_cancel_job`。同一时间只运行一项，保留最近一次结果，时限 180 秒。MCP 等待超时不代表任务已回滚。 |
+
+`--lab-root` 必须是经操作员信任、已装好锁定 Pixi 环境的 BLEngine 开发仓库。上述可选能力执行仓库已有命令，不启动 Python MCP；证据验证还需已审核的 wheel。MCP 不提供刷板、配对、写入、发起真实 RF 测试的工具。[受管移动测试](../../docs/testing/mobile-scene-lanes.zh-CN.md)由操作员执行。刻意更新目录时运行 `pixi run python -m tools.rf.desktop_catalog --write`，评审生成的 JSON 差异并重跑 `test::agent`。
+
+## 供工具使用的 JSON 诊断
+
+其他脚本可为 `doctor` 或 `status` 加上 `--json`，无需解析人类可读文本。成功时 stdout 仅输出一行 JSON 对象；失败时退出码非零，错误写入 stderr，stdout 不输出部分结果。不加 `--json` 时两条命令保持原有文本输出。
+
+`bleng-desktop doctor --backend fake --json` 在本地打开引擎，关闭前读取适配器快照，只有 `shutdown_checked()` 成功后才输出报告。`cleanup` 保留后端资源计数的原始键名，所有计数都必须为零：
+
+```json
+{"adapter":{"connectionAuthorization":"authorized","scanAuthorization":"authorized","state":"poweredOn"},"backend":"fake","cleanup":{"callbacks":0,"connections":0,"pending_io":0,"peripherals":0},"contractVersion":9,"platform":"test"}
+```
+
+`bleng-desktop status --socket /tmp/bleng-desktop.sock --json` 通过已运行的守护进程获取 `hello` 快照，随后用 `quit` 退出租约，不会另开本地引擎。`hello` 只报告 `platform`，不提供后端选择，因此 `backend` 为 `null`。`scanActive` 是布尔值，不是扫描会话 ID。在另一个终端运行 `bleng-desktop serve --backend fake --socket /tmp/bleng-desktop.sock` 且没有活动扫描时，输出为：
+
+```json
+{"adapter":{"connectionAuthorization":"authorized","scanAuthorization":"authorized","state":"poweredOn"},"backend":null,"contractVersion":9,"platform":"test","scanActive":false}
+```
+
+`contractVersion` 是 BLE 契约版本号（整数），不是守护进程协议版本。`platform`、`adapter.state`、`adapter.scanAuthorization` 和 `adapter.connectionAuthorization` 均使用契约枚举的序列化字符串。两种 JSON 报告均不含令牌、地址、名称、客户端/连接/会话/设备原始 ID 或载荷。
+
 ## 三种传输承载与安全边界
 
 | 传输承载 | 启用参数 | 帧封装格式 | 访问控制边界（全部 Fail-Closed） |

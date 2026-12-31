@@ -14,6 +14,18 @@ allowBuilds:
   "@astryxdesign/core": true
   esbuild: true
 
+# RSD ships conditional web/native exports but declares both renderers as peers.
+# Only the web export is part of this build; share Astryx's StyleX compiler and runtime.
+packageExtensions:
+  react-strict-dom@0.0.55:
+    peerDependenciesMeta:
+      react-native:
+        optional: true
+overrides:
+  "react-strict-dom>@stylexjs/stylex": 0.19.2
+  "react-strict-dom>@stylexjs/babel-plugin": 0.19.2
+  "postcss-react-strict-dom>@stylexjs/babel-plugin": 0.19.2
+
 # pnpm refuses packages published inside its minimum-release-age window. The
 # Astryx peer range pins vite 8.4.0, which was inside that window when this
 # lockfile was first resolved, so the exact version is named here rather than

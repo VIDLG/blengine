@@ -11,6 +11,10 @@
 
 ## 阅读与使用守则
 
+- [0.6.0 本地发布候选](2026-12/2026-12-31-0.6.0-candidate.zh-CN.md) · [六组完整会话摘要](2026-12/2026-12-31-0.6.0-candidate.json)。使用 nrfix 0.4.0 宿主重新实测，另经 Rust MCP 复验。
+
+- [2026-12-31 工作台与 DK 实测](2026-12/2026-12-31-workbench-rf.zh-CN.md) · [六个 full 批次摘要](2026-12/2026-12-31-workbench-rf.json)。保留首次失败、iOS 续传限制与 MCP 复验结果。
+
 - 架构规范与阶段准出条件请以 [`.plan/PLAN.md`](../../../.plan/PLAN.md) 为准。
 - 日常开发边界与最新证据导航请查阅 [`AGENTS.md`](../../../AGENTS.md)。
 - 测试命令与分层职责请查阅 [`../README.zh-CN.md`](../README.zh-CN.md)。

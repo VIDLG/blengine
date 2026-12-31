@@ -26,10 +26,7 @@ function externalizeLayerStatement(): Plugin {
       const file = resolve(outDir, "index.html");
       const html = readFileSync(file, "utf8");
       const stripped = html.replace(/<style>\s*@layer[^<]*<\/style>\s*/, "");
-      if (stripped === html) {
-        return;
-      }
-      if (/<style[\s>]/.test(stripped) || /\sstyle=/.test(stripped)) {
+      if (/<style[\s>]/i.test(stripped) || /\sstyle\s*=/i.test(stripped)) {
         throw new Error(
           `${file} still carries an inline style; the served CSP (style-src 'self') would drop it`,
         );
@@ -48,7 +45,14 @@ export default defineConfig({
   plugins: [
     // Astryx source build: splits StyleX output into `astryx-base` (library) and
     // `product` layers, and resolves `@astryxdesign/core` to its TypeScript source.
-    ...astryxStylex({ rootDir }),
+    ...astryxStylex({
+      rootDir,
+      // Compile both RSD's web defaults and our css.create calls in the existing
+      // product layer. A second StyleX pass would lose rules from the shared store.
+      stylexOverrides: {
+        importSources: ["@stylexjs/stylex", "stylex", { from: "react-strict-dom", as: "css" }],
+      },
+    }),
     react({
       // React Compiler. The dashboard is the product UI, so it is the place the compiler must
       // prove itself; the sample UIs use the same switch (`@vitejs/plugin-react` v6 drives it
@@ -57,8 +61,19 @@ export default defineConfig({
     }),
     externalizeLayerStatement(),
   ],
+  // RSD's web entry calls stylex.create itself. Do not let Vite's dev optimizer
+  // or Vitest's SSR externalization bypass the same static transform as build.
+  optimizeDeps: {
+    exclude: ["react-strict-dom"],
+    // RSD imports the prebundled JSX runtime during the cold crawl. Waiting for
+    // the crawl to finish before serving that dependency can block both sides.
+    holdUntilCrawlEnd: false,
+  },
+  ssr: { noExternal: ["react-strict-dom"] },
   resolve: {
+    dedupe: ["react", "react-dom", "react-strict-dom", "@stylexjs/stylex"],
     alias: {
+      "@blengine/workbench-ui": fileURLToPath(new URL("../workbench-ui", import.meta.url)),
       "@": fileURLToPath(new URL("./src", import.meta.url)),
       // The plugin's typed JS surface, consumed by source: this sample demonstrates the
       // adapter, so it must not depend on a published copy that would drift from `guest-js/`.

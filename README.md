@@ -25,6 +25,8 @@ callbacks, handles, and threading discipline its OS actually has.
 | Integrate BLE into a **Flutter** app (Android / iOS / macOS) | [`integrations/flutter-bleng/API.md`](integrations/flutter-bleng/API.md) | [`examples/flutter-bleng-quickstart/`](examples/flutter-bleng-quickstart/README.md) |
 | Integrate BLE into a **Tauri 2** app (macOS / iOS / Android) | [`integrations/tauri-plugin-bleng/API.md`](integrations/tauri-plugin-bleng/API.md) | [`examples/tauri-quickstart/`](examples/tauri-quickstart/README.md) |
 | Drive BLE from a **CLI, editor plugin, or browser** | [`examples/desktop/README.md`](examples/desktop/README.md) | `examples/desktop/cli` (`bleng-desktop`) |
+| Share **React Strict DOM** views across mobile and Web | [Workbench UI](frontends/workbench-ui/README.md) | RN quickstart, RN host and Dashboard |
+| Connect **DeepSeek Harness or another MCP client** | [Built-in Rust MCP tools](examples/desktop/README.md#built-in-mcp-server) | `bleng-desktop mcp` |
 | **Start maintaining BLEngine** | [Design and ownership](docs/architecture/README.md) · [Trace a GATT read](docs/architecture/read-path.md) | [Changes and debugging](docs/architecture/maintenance.md) |
 | Understand or modify the **4-layer Rust core & backends** | [`crates/README.md`](crates/README.md) · [`backends/README.md`](backends/README.md) | `crates/bleng` + `backends/{apple,android}` |
 | Run **offline gates or physical-device 18-scene RF suites** | [`docs/testing/README.md`](docs/testing/README.md) · [`tests/consumers/README.md`](tests/consumers/README.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |

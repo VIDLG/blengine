@@ -25,7 +25,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -56,6 +56,8 @@ objc2 = "0.6.5"
 objc2-core-bluetooth = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io", "macros"] }
+rustix = { version = "1.1.6", features = ["process"] }
 scopeguard = { version = "1.2.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"

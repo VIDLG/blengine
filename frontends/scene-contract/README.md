@@ -7,6 +7,7 @@ declarative scene plan (`tools/rf/plans.py`) drives React Native, Tauri, and Flu
 
 | File | Responsibility |
 |---|---|
+| `scanView.ts`, `scanControls.ts`, `scanResults.ts` | Pure state projections and control predicates shared by RN and Tauri. Handles, asynchronous submission, cancellation and owner retirement remain in each host. |
 | `ids.ts` | Canonical pinned machine-surface control and status node identifiers (`formal-host-title`, `run-status`, `action-ledger`, `start-scan`, `connect-peripheral`, …), mechanically checked against Python and Flutter (`tools/tests/rf/test_workbench_ids.py`). |
 | `runStatus.ts` | Single-node `key=value;...` scalar projection encoder matching `tools/rf/run_status.py`. |
 | `actionLedger.ts` | Bounded `omitted=<n>` + `seq|action|result|detail` ledger encoder matching `tools/rf/action_ledger.py`. |

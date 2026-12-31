@@ -12,6 +12,8 @@
  * The decoder is `tools/rf/action_ledger.py`.
  */
 
+import { EVIDENCE_LIMIT } from './scanFilter'
+
 export type SessionState =
   | 'idle'
   | 'starting'
@@ -94,6 +96,34 @@ export interface ActionLedgerEntry {
   action: string
   result: string
   error?: string | undefined
+}
+
+export interface SceneEvidence<Snapshot> {
+  run: number
+  entries: ActionLedgerEntry[]
+  omitted: number
+  snapshot?: Snapshot | undefined
+}
+
+export function recordAction<Snapshot>(
+  previous: SceneEvidence<Snapshot> | undefined, run: number, sequence: number, action: LedgerAction,
+): SceneEvidence<Snapshot> {
+  const current = previous?.run === run ? previous : { run, entries: [], omitted: 0 }
+  const entries = [...current.entries, { sequence, action, result: 'pending' }]
+  return {
+    ...current,
+    entries: entries.slice(-EVIDENCE_LIMIT),
+    omitted: current.omitted + Math.max(0, entries.length - EVIDENCE_LIMIT),
+  }
+}
+
+export function settleAction<Snapshot>(
+  current: SceneEvidence<Snapshot>, sequence: number, result: ActionResult, error?: string,
+): SceneEvidence<Snapshot> {
+  return {
+    ...current,
+    entries: current.entries.map(entry => entry.sequence === sequence ? { ...entry, result, error } : entry),
+  }
 }
 
 const SEPARATOR = '|'

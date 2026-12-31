@@ -1,6 +1,10 @@
 import React from 'react'
 import { Ids } from './ids'
-import { Button, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ScrollView, StyleSheet } from 'react-native'
+import {
+  ActionButton, ActionRow, DeviceList, GattDetails, InfoPanel, NotificationHistory,
+  ScanOverview, ScanStatus, WorkbenchNote,
+} from '@blengine/workbench-ui'
 import type { useManualScan } from './useManualScan'
 import { gattCharacteristicText } from './gattProjection'
 
@@ -20,16 +24,16 @@ type Controller = ReturnType<typeof useManualScan>
 
 export function ScanConfiguration({ scan }: { scan: Controller }): React.JSX.Element {
   return (
-    <View testID={Ids.scan.configuration} style={styles.group}>
-      <Text testID={Ids.scan.filter}>{scan.filterSummary}</Text>
-      {scan.filterError ? <Text testID={Ids.scan.filterError}>{scan.filterError}</Text> : null}
-      <Text style={styles.note}>
+    <InfoPanel data-testid={Ids.scan.configuration}>
+      <ScanStatus data-testid={Ids.scan.filter}>{scan.filterSummary}</ScanStatus>
+      {scan.filterError ? <ScanStatus data-testid={Ids.scan.filterError} error>{scan.filterError}</ScanStatus> : null}
+      <WorkbenchNote size="detail">
         Manual scan — UI observations, not unique devices or an RF verdict. Bounded delivery:
         an unfiltered scan in a dense environment fails closed instead of dropping
         advertisements. The scan request is the filter above; the inputs are pinned with the
         commands.
-      </Text>
-    </View>
+      </WorkbenchNote>
+    </InfoPanel>
   )
 }
 
@@ -37,43 +41,49 @@ export function ScanConfiguration({ scan }: { scan: Controller }): React.JSX.Ele
 export function ScanSummary({ scan }: { scan: Controller }): React.JSX.Element {
   const { view } = scan
   return (
-    <View testID={Ids.scan.summary} style={styles.group}>
-      <Text testID={Ids.scan.state}>{view.phase}</Text>
-      <Text testID={Ids.link.state}>{view.link}</Text>
-      <Text testID={Ids.gatt.state}>{view.gattPhase}</Text>
-      <Text testID={Ids.notify.state}>{view.notifyPhase}</Text>
-      <Text testID={Ids.scan.count}>{`${view.total} advertisements observed; ${Math.max(0, view.total - view.samples.length)} samples omitted (latest 8 only).`}</Text>
-      {view.accepted ? <Text testID={Ids.scan.accepted}>Submission accepted; only the original start wait observes startup.</Text> : null}
-      {view.error ? <Text testID={Ids.scan.error}>{view.error}</Text> : null}
-      {view.ended ? <Text testID={Ids.scan.ended}>ended: {view.ended}</Text> : null}
-      <Text testID={Ids.scan.resource}>{view.retained
+    <InfoPanel data-testid={Ids.scan.summary}>
+      <ScanOverview
+        phase={{ value: view.phase, id: Ids.scan.state }}
+        resultCount={view.samples.length}
+        link={{ value: view.link, id: Ids.link.state }}
+        gatt={{ value: view.gattPhase, id: Ids.gatt.state }}
+        notifications={{ value: view.notifyPhase, id: Ids.notify.state }}
+      />
+      <ScanStatus data-testid={Ids.scan.count}>{`${view.total} advertisements observed; ${Math.max(0, view.total - view.samples.length)} samples omitted (latest 8 only).`}</ScanStatus>
+      {view.accepted ? <ScanStatus data-testid={Ids.scan.accepted}>Submission accepted; only the original start wait observes startup.</ScanStatus> : null}
+      {view.error ? <ScanStatus data-testid={Ids.scan.error} error>{view.error}</ScanStatus> : null}
+      {view.ended ? <ScanStatus data-testid={Ids.scan.ended}>{`ended: ${view.ended}`}</ScanStatus> : null}
+      <ScanStatus data-testid={Ids.scan.resource}>{view.retained
         ? 'Scan/control retained; native stop/resource-zero is not proven by an observation failure.'
-        : 'No scan retained for active controls; not proof of owner resource-zero.'}</Text>
+        : 'No scan retained for active controls; not proof of owner resource-zero.'}</ScanStatus>
       <ScrollView testID={Ids.scan.sampleViewport} nestedScrollEnabled style={styles.sampleViewport}>
-        <Text testID={Ids.scan.samples}>{view.samples.join('\n\n')}</Text>
+        <DeviceList data-testid={Ids.scan.samples} samples={view.samples} />
       </ScrollView>
-    </View>
+    </InfoPanel>
   )
 }
 
 /** The peer's discovered topology, as a human reads it: full rows, properties, descriptors. */
 export function GattPanel({ scan }: { scan: Controller }): React.JSX.Element {
-  const { view } = scan
+  const { gatt } = scan.view
   return (
-    <View testID={Ids.gatt.panel} style={styles.group}>
-      <Text testID={Ids.gatt.summary}>{view.gatt
-        ? `${view.gatt.services.length} services, ${view.gatt.characteristics} characteristics; ${view.gatt.omitted} not addressable from this screen.`
-        : 'No topology discovered for the current link.'}</Text>
-      <Text testID={Ids.gatt.rows}>{view.gatt === undefined || view.gatt.addressable.length === 0 ? 'none'
-        : view.gatt.addressable.map(entry => `${entry.key} ${gattCharacteristicText(entry)}`).join('\n')}</Text>
-      <Text testID={Ids.gatt.targetStatus}>{resolveText(scan)}</Text>
+    <GattDetails
+      data-testid={Ids.gatt.panel}
+      summaryId={Ids.gatt.summary}
+      topology={gatt ? {
+        services: gatt.services.length, characteristics: gatt.characteristics, omitted: gatt.omitted,
+      } : null}
+      rowsId={Ids.gatt.rows}
+      rows={gatt?.addressable.map(entry => `${entry.key} ${gattCharacteristicText(entry)}`) ?? []}
+    >
+      <ScanStatus data-testid={Ids.gatt.targetStatus}>{resolveText(scan)}</ScanStatus>
       {/* The outcome of a read, write or RSSI request is pinned in the command console:
           it must be observable without scrolling, so it is never rendered here. */}
-      <Text style={styles.note}>
+      <WorkbenchNote size="detail">
         Rows are keyed by discovery position for reading only. The action strip targets the
         characteristic UUID you declare in the console, so acting never depends on a position.
-      </Text>
-    </View>
+      </WorkbenchNote>
+    </GattDetails>
   )
 }
 
@@ -92,49 +102,50 @@ function resolveText(scan: Controller): string {
 export function NotifyPanel({ scan }: { scan: Controller }): React.JSX.Element {
   const { view } = scan
   return (
-    <View testID={Ids.notify.panel} style={styles.group}>
-      <Text testID={Ids.notify.mode}>{view.notifyMode === undefined
-        ? 'Actual mode not reported'
-        : `Actual mode: ${view.notifyMode}`}</Text>
-      <Text testID={Ids.notify.count}>{`${view.notifyTotal} values received; ${Math.max(0, view.notifyTotal - view.notifySamples.length)} omitted (latest 8 only).`}</Text>
-      <Text testID={Ids.notify.samples}>{view.notifySamples.join('\n') || 'none'}</Text>
-      {/* The sentence a human reads. A scene asserts the pinned `failure` identity instead:
-          an error line here cannot push a command out of the screen, and prose of unbounded
-          length is not something a machine should have to match. */}
-      {view.notifyError ? <Text testID={Ids.notify.error}>{view.notifyError}</Text> : null}
-      <Text style={styles.note}>
+    <NotificationHistory
+      ids={{
+        panel: Ids.notify.panel, mode: Ids.notify.mode, count: Ids.notify.count,
+        samples: Ids.notify.samples, error: Ids.notify.error,
+      }}
+      mode={view.notifyMode}
+      total={view.notifyTotal}
+      samples={view.notifySamples}
+      error={view.notifyError}
+    >
+      <WorkbenchNote size="detail">
         A subscription is a stream: a value backlog that overflows fails closed instead of
         dropping values. An observation timeout is not a stopped subscription.
-      </Text>
-    </View>
+      </WorkbenchNote>
+    </NotificationHistory>
   )
 }
 
 /** The run's narration and its retire-cancel controls, which stay human-only. */
 export function ManualScanDetails({ scan }: { scan: Controller }): React.JSX.Element {
   return (
-    <View style={styles.group}>
-      <Text testID={Ids.link.detail}>{scan.view.link === 'connected'
+    <InfoPanel>
+      <ScanStatus data-testid={Ids.link.detail}>{scan.view.link === 'connected'
         ? 'Connection retained; native teardown is only proven by a successful disconnect receipt.'
-        : 'Connect uses the newest observed capability; a capability outlives its scan session.'}</Text>
-      <Button testID={Ids.scan.cancelStart} title="Cancel start" onPress={() => scan.cancel('start')} disabled={!scan.canCancelStart} />
-      <Button testID={Ids.scan.cancelStop} title="Cancel stop" onPress={() => scan.cancel('stop')} disabled={!scan.canCancelStop} />
-      <Text style={styles.note}>
+        : 'Connect uses the newest observed capability; a capability outlives its scan session.'}</ScanStatus>
+      <ActionRow>
+        <ActionButton data-testid={Ids.scan.cancelStart} title="Cancel start" onPress={() => scan.cancel('start')} disabled={!scan.canCancelStart} />
+        <ActionButton data-testid={Ids.scan.cancelStop} title="Cancel stop" onPress={() => scan.cancel('stop')} disabled={!scan.canCancelStop} />
+      </ActionRow>
+      <WorkbenchNote size="detail">
         Observation timeout (ms); a timeout does not stop scanning. Rust validates the actual
         timeout limit; an enabled button is not native acceptance.
-      </Text>
-      <Text style={styles.note}>
+      </WorkbenchNote>
+      <WorkbenchNote size="detail">
         Cancel is a receipt, not rollback. A consumed stop wait is never repeated. Rejected
         submission keeps the previous cancel control. Rust input/invalid_timeout leaves the
         original wait available after correcting the timeout. No automatic retry or stop.
         Close remains independent.
-      </Text>
-    </View>
+      </WorkbenchNote>
+    </InfoPanel>
   )
 }
 
 const styles = StyleSheet.create({
-  group: { gap: 4 },
-  note: { color: '#50545a', fontSize: 12, lineHeight: 16 },
+
   sampleViewport: { maxHeight: 160, flexGrow: 0 },
 })

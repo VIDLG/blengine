@@ -1,11 +1,12 @@
 import React from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterSnapshot, BlengCancelOutcome, BlengFailureInfo, BlengOperation,
   BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent, BlengCentral,
 } from '@blengine/react-native-bleng'
 import App from './App'
+import { clearHarnessRegistry } from './sceneHarnessRegistry'
 
 // Only the native factory is replaced: the package's own error/helper layer is the real one, so
 // the App's own error and ledger text is exercised exactly as it ships.
@@ -87,13 +88,14 @@ function fixture() {
 let current: ReturnType<typeof fixture>
 let closeTrace: jest.SpyInstance
 beforeEach(() => {
+  clearHarnessRegistry()
   jest.clearAllMocks()
   closeTrace = jest.spyOn(console, 'info').mockImplementation(() => {})
   current = fixture()
   createCentral.mockReturnValue(current.central as unknown as BlengCentral)
 })
 async function press(id: string) {
-  await act(async () => { fireEvent.press(screen.getByTestId(id)) })
+  await userEvent.press(screen.getByTestId(id))
 }
 async function startedApp() {
   render(<App />)
@@ -115,7 +117,7 @@ it('requires a successfully started owner; accepted scan is not running and uses
   await press('workbench-current')
   expect(screen.getByTestId('start-scan')).toBeDisabled()
   expect(createCentral).not.toHaveBeenCalled()
-  fireEvent.press(screen.getByTestId('start-session'))
+  await press('start-session')
   expect(screen.getByTestId('start-scan')).toBeDisabled()
   await act(async () => { ownerStart.resolve(snapshot) })
   expect(current.central.beginScan).not.toHaveBeenCalled()
@@ -126,7 +128,7 @@ it('requires a successfully started owner; accepted scan is not running and uses
   expect(screen.getByTestId('scan-accepted')).toHaveTextContent(/accepted/)
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^starting$/)
   expect(current.scan.nextEvent).not.toHaveBeenCalled()
-  fireEvent.press(screen.getByTestId('start-scan'))
+  await press('start-scan')
   expect(current.central.beginScan).toHaveBeenCalledTimes(1)
   await press('workbench-tests')
   await press('workbench-evidence')
@@ -409,7 +411,7 @@ it('keeps a newly submitted stop wait pending across navigation and independent 
   await press('stop-scan')
   expect(screen.getByTestId('scan-state')).toHaveTextContent(/^stopPending$/)
   expect(screen.getByTestId('stop-scan')).toBeDisabled()
-  fireEvent.press(screen.getByTestId('stop-scan'))
+  await press('stop-scan')
   for (const page of ['tests', 'evidence', 'current']) await press(`workbench-${page}`)
   expect(screen.getByTestId('stop-scan')).toBeDisabled()
   expect(screen.getByTestId('cancel-scan-stop')).toBeEnabled()
@@ -437,7 +439,7 @@ it('allows only one pending pull even through navigation, and never polls automa
   await press('start-scan')
   await press('next-scan-event')
   expect(screen.getByTestId('next-scan-event')).toBeDisabled()
-  fireEvent.press(screen.getByTestId('next-scan-event'))
+  await press('next-scan-event')
   for (const page of ['tests', 'evidence', 'current']) await press(`workbench-${page}`)
   expect(screen.getByTestId('next-scan-event')).toBeDisabled()
   expect(current.scan.nextEvent).toHaveBeenCalledTimes(1)
@@ -520,9 +522,15 @@ it('cancels start and stop independently from their original pending waits, not 
 it('bounds advertisement summaries and shared evidence, disclosing total observations and omitted samples', async () => {
   await startedApp()
   await press('start-scan')
-  for (let index = 0; index < 56; ++index) {
-    current.scan.nextEvent.mockResolvedValueOnce({ kind: 'advertisement', advertisement: advertisement(index) })
-    await press('next-scan-event')
+  // Advance press durations without shortening the bounded-history exercise.
+  jest.useFakeTimers()
+  try {
+    for (let index = 0; index < 56; ++index) {
+      current.scan.nextEvent.mockResolvedValueOnce({ kind: 'advertisement', advertisement: advertisement(index) })
+      await press('next-scan-event')
+    }
+  } finally {
+    jest.useRealTimers()
   }
   expect(screen.getByTestId('scan-count')).toHaveTextContent(/56 advertisements observed; 48 samples omitted/)
   expect(screen.getByTestId('scan-samples')).not.toHaveTextContent(/name="sample-47"/)
@@ -553,7 +561,7 @@ it('sends the declared service filter as the scan request and refuses a half-par
   fireEvent.changeText(filter, ' not-a-uuid ')
   expect(screen.getByTestId('scan-filter-error')).toHaveTextContent(/Not a full 128-bit UUID/)
   expect(screen.getByTestId('start-scan')).toBeDisabled()
-  fireEvent.press(screen.getByTestId('start-scan'))
+  await press('start-scan')
   expect(current.central.beginScan).not.toHaveBeenCalled()
   // Case is normalised and duplicates collapse: the request states exactly one UUID.
   fireEvent.changeText(
@@ -579,7 +587,7 @@ it('validates only safe positive integer timeout syntax locally, leaving the act
   for (const invalid of ['0', '-1', '1.5', '9007199254740992']) {
     fireEvent.changeText(screen.getByTestId('scan-observation-timeout'), invalid)
     expect(screen.getByTestId('start-scan')).toBeDisabled()
-    fireEvent.press(screen.getByTestId('start-scan'))
+    await press('start-scan')
   }
   expect(current.central.beginScan).not.toHaveBeenCalled()
   fireEvent.changeText(screen.getByTestId('scan-observation-timeout'), '2147483648')

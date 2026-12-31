@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterSnapshot, BlengCancelOutcome, BlengConnection, BlengFailureInfo,
@@ -98,7 +98,7 @@ beforeEach(() => {
 })
 
 async function press(id: string) {
-  await act(async () => { fireEvent.press(screen.getByTestId(id)) })
+  await userEvent.press(screen.getByTestId(id))
 }
 
 /** The action strip acts on a characteristic UUID the caller declares, never a row key. */

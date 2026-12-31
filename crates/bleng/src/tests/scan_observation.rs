@@ -311,6 +311,22 @@ fn scan_lane_lifecycle_rejection_on_close_or_fault_reports_owner_retired_not_sta
 }
 
 #[test]
+fn actor_routed_cancellation_needs_no_caller_runtime() {
+    let (bleng, _) = scan_fixture(true);
+    let operation = bleng.begin_start_scan(ScanOptions::default()).unwrap();
+    block_on_without_runtime(operation.wait(2000)).unwrap();
+    assert_eq!(
+        block_on_without_runtime(operation.cancel()).unwrap(),
+        CancelOutcome::AlreadyTerminal
+    );
+    assert_eq!(
+        block_on_without_runtime(bleng.cancel_operation(999.into())).unwrap(),
+        CancelOutcome::NotInFlight
+    );
+    block_on_without_runtime(bleng.shutdown_checked()).unwrap();
+}
+
+#[test]
 fn scan_lane_preclaim_cancel_reports_start_failed_without_dispatch() {
     let (bleng, handle) = scan_fixture(false);
     let owner = Arc::clone(&bleng.owner);

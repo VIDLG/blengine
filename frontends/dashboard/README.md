@@ -2,8 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-The **shared front end** for the desktop lane. React + TypeScript + Astryx is the standard for
-every package under `frontends/`, and this package is consumed, not owned, by the apps:
+The **shared front end** for the desktop lane. Both apps consume the same build:
 
 - the daemon sample (`examples/desktop/cli`) embeds `dist/` and `bleng-desktop serve --http` serves it
   at `/` with the protocol at `/ws` from the same origin;
@@ -19,21 +18,22 @@ on `examples/` or `tests/consumers/`.
 
 ## Components
 
-UI controls are **Astryx** (`@astryxdesign/core`), Meta's open-source design system:
-`Button`, `TextInput`, `Badge`, `Card`, `Banner`, `Heading`, `Text`, `HStack`/`VStack`.
-Styling is StyleX compiled by `@astryxdesign/build`'s Vite plugin, which splits the
-output into `astryx-base` (library) and `product` layers. **React Compiler** is on (`react({ compiler:
- true })`, driven through oxc by `@vitejs/plugin-react` v6): the product UI is where the compiler has
- to prove itself, and every React sample in this repository follows the same switch. Nothing is vendored and no
-control is hand-written: when a new widget is needed, add the Astryx component and
-check its props with
+**Astryx** owns the Dashboard theme, cards and form controls. The [shared React Strict DOM UI](../workbench-ui/README.md)
+renders scan phases, device results, GATT rows and actions in the browser and Tauri. The scene
+view shares navigation, session snapshots, command strips, status and evidence with the RN host.
+Its inputs remain DOM controls; the normal Dashboard's live adapter data is not an initialization
+snapshot. The Dashboard still builds filters and binds callbacks to the selected link,
+GATT session and attribute IDs.
 
-```sh
-npx @astryxdesign/cli component Button
-```
+Vite 8 keeps React Compiler enabled through `@vitejs/plugin-react` v6 and Oxc. Astryx's existing
+StyleX pass also recognizes the `css` export of `react-strict-dom`; it compiles both the web
+entry's default styles and shared `css.create` calls into external CSS. Keep RSD out of dev
+prebundling and Vitest SSR externalization so neither skips this transform. On a cold dev start,
+`holdUntilCrawlEnd: false` lets RSD load React's optimized JSX runtime during the crawl. The pnpm workspace
+shares Astryx's StyleX version and marks the unused native renderer peer optional for this build.
 
-`src/styles.css` holds only page-level layout (the `.page`, `.row`, `.kv`, `.log`
-boxes), borrowing Astryx's own CSS tokens so light/dark follows the theme. The
+`src/styles.css` holds page layout and web-only wrapping for multiline readings, borrowing
+Astryx's own CSS tokens so light/dark follows the theme. The
 `Theme` provider is mounted in `src/main.tsx`; its slug list is the generated
 `src/astryx-themes.ts` (`npx @astryxdesign/cli theme add <slug>` regenerates it).
 
@@ -70,7 +70,8 @@ pnpm run build       # tsc --noEmit && vite build → dist/
 ```
 
 Or from the repository root: `pixi run just desktop::web`, which also records a content
-fingerprint of the build's inputs in `dist/ui-build.json` (`tools/desktop/assets.py`). Two hosts
+fingerprint of the build's inputs, including `frontends/workbench-ui/{package.json,src/}`,
+in `dist/ui-build.json` (`tools/desktop/assets.py`). Two hosts
 embed `dist/` at compile time (the daemon and the Tauri workbench) while rebuilding it is a
 separate step, so the stamp is what lets
 `pixi run just desktop::web-stale` answer — by content, never by timestamps — whether the built

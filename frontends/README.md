@@ -8,6 +8,7 @@ Shared UI and scene-harness primitives consumed by BLEngine hosts. Frontends dep
 
 | Directory | Role |
 | --- | --- |
+| [`workbench-ui/`](workbench-ui/README.md) | React Strict DOM controls and views shared by the RN quickstart, RN host and Dashboard. Owners, permissions and transports remain host-specific. |
 | [`dashboard/`](dashboard/README.md) | React + TypeScript + Astryx BLE workbench UI. Built into `dashboard/dist/` and embedded by both the desktop daemon (`examples/desktop/cli`) and the Tauri workbench (`tests/consumers/tauri-bleng`). |
 | [`scene-contract/`](scene-contract/README.md) | Framework-neutral TypeScript vocabulary shared across the Tauri WebView, React Native, and Flutter (via mechanical parity tests) in-process RF scene harnesses (`ids`, `scanFilter`, `runStatus`, `actionLedger`, `gattProjection`). |
 
@@ -27,12 +28,16 @@ flowchart TD
     subgraph Shared["frontends/"]
         DASH["frontends/dashboard"]
         SC["frontends/scene-contract"]
+        UI["frontends/workbench-ui"]
     end
 
     CLI -->|"embeds dist/ (WS)"| DASH
     TW -->|"embeds dist/ (Tauri IPC)"| DASH
     TW --> SC
     RNW --> SC
+    RNW --> UI
+    DASH --> UI
+    QS["RN quickstart"] --> UI
     FLW -.->|"test_workbench_ids.py parity"| SC
     DASH -->|"types"| Wire["bleng-wire & tauri-bleng"]
 ```

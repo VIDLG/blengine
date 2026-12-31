@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import sys
 import tempfile
 import textwrap
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -18,13 +22,16 @@ from tests.peripherals.nrf52840.nrfix_controller import (
     NrfixGattController,
     require_clean_close,
 )
+from tools.rf.peer_hold import _NativePeerHold
+from tools.rf.spec import CANCELLATION_SCENE
+from tools.tests.rf.fault_fixtures import fault_trace, handles
 
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-_FAKE_CLI_SCRIPT = textwrap.dedent(
+_FAKE_CLI_SCRIPT = f"handles = {handles()!r}\n" + textwrap.dedent(
     """\
     import json, sys
 
@@ -32,8 +39,8 @@ _FAKE_CLI_SCRIPT = textwrap.dedent(
         sys.stdout.write(json.dumps(obj, separators=(",", ":")) + "\\n")
         sys.stdout.flush()
 
-    emit({"event": "advertising", "mode": 1})
-    emit({"event": "peer-connected", "conn_id": 7})
+    emit({"event": "advertising", "mode": 1, "generation": 23})
+    emit({"event": "peer-connected", "conn_id": 7, "generation": 23, "timestamp_us": 10})
 
     for line in sys.stdin:
         cmd = json.loads(line)
@@ -49,15 +56,20 @@ _FAKE_CLI_SCRIPT = textwrap.dedent(
         elif op == "publish":
             emit({"event": "ack", "op": "publish", "role": cmd["role"], "mode": cmd["mode"]})
         elif op == "arm-fault":
-            emit({"event": "ack", "op": "arm-fault", "seq": cmd["seq"]})
+            emit({"event": "ack", "op": "arm-fault"})
             if cmd["decision"] == "hold":
-                emit({"event": "fault-held", "conn_id": cmd["conn_id"], "seq": cmd["seq"]})
+                emit({"event": "fault-held", "conn_id": cmd["conn_id"], "seq": cmd["seq"],
+                      "generation": 23, "timestamp_us": 20, "operation": cmd["operation"],
+                      "handle": handles[cmd["role"].replace("-", "_")], "value_len": 0})
             else:
                 emit({"event": "fault-completed", "conn_id": cmd["conn_id"], "seq": cmd["seq"], "outcome": cmd["decision"]})
         elif op == "resolve-fault":
             emit({"event": "ack", "op": "resolve-fault"})
             emit({
                 "event": "fault-completed",
+                "generation": 23,
+                "timestamp_us": 30,
+                "decision": cmd["decision"],
                 "conn_id": cmd["conn_id"],
                 "seq": cmd["seq"],
                 "outcome": 1 if cmd["decision"] == "commit" else 2,
@@ -80,6 +92,184 @@ _FAKE_CLI_SCRIPT = textwrap.dedent(
 
 
 class NrfixControllerTests(unittest.TestCase):
+    def _owner(
+        self, script: str = _FAKE_CLI_SCRIPT, *, persistent: bool = True
+    ) -> NrfixGattController:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        cli = root / "stub.py"
+        cli.write_text(script, encoding="utf-8")
+        manifest = root / "manifest.json"
+        manifest.write_text("{}", encoding="utf-8")
+
+        class _Stub(NrfixGattController):
+            def _argv(self) -> list[str]:
+                return [sys.executable, "-u", *super()._argv()]
+
+        return _Stub(
+            GattOwnerSpec(
+                cli,
+                _sha256(cli),
+                manifest,
+                _sha256(manifest),
+                "stub",
+                "stub",
+                persistent=persistent,
+            )
+        )
+
+    def test_fault_hold_uses_one_link_and_real_controller_acks(self) -> None:
+        target, trace = fault_trace(CANCELLATION_SCENE)
+        with self._owner(persistent=False) as owner:
+            argv = owner._argv()
+            self.assertEqual(argv.count("--persistent"), 1)
+            self.assertEqual(argv[argv.index("--persistent") + 1], "false")
+            owner.handles = handles()
+            owner.wait_advertising(timeout=2)
+            hold = _NativePeerHold(
+                controller=owner,
+                role=trace["role"],
+                operation=trace["operation"],
+                target_uuid=target["uuid"],
+                requested=b"",
+                decision=trace["decision"],
+                guard=lambda: None,
+                deadline=time.monotonic() + 3,
+            )
+            hold.arm()
+            hold.require_held()
+            hold.resolve("commit")
+            hold.require_receipt("read", "commit")
+            self.assertEqual(hold.evidence(), trace)
+            self.assertEqual(owner.resolve_ack, trace["resolve_ack"])
+            # A later failed resolution must not borrow this successful ACK.
+            owner._enqueue("stdout", json.dumps(trace["terminal"]))
+            with self.assertRaisesRegex(NativeFixtureError, "already completed"):
+                owner.resolve_fault(trace["seq"], decision="commit", timeout=1)
+            self.assertIsNone(owner.resolve_ack)
+            owner.end_link(timeout=2)
+            require_clean_close(owner.finish(timeout=2))
+
+    def test_nonpersistent_rejects_reused_slot_before_command_and_during_wait(
+        self,
+    ) -> None:
+        _, trace = fault_trace(CANCELLATION_SCENE)
+        first = trace["connected"]
+        disconnected = first | {"event": "peer-disconnected", "timestamp_us": 11}
+        second = first | {"timestamp_us": 12}
+        for before_command in (False, True):
+            with self.subTest(before_command=before_command):
+                owner = self._owner(persistent=False)
+                for event in (first, disconnected, second, trace["held"]):
+                    owner._enqueue("stdout", json.dumps(event))
+                self.assertEqual(owner.wait_connected(timeout=1), first)
+                with self.assertRaisesRegex(NativeFixtureError, "unexpected reconnect"):
+                    if before_command:
+                        owner.arm_fault(
+                            FaultRequest("read", "read-write", defer=True), timeout=1
+                        )
+                    else:
+                        owner.wait_fault_held(trace["seq"], timeout=1)
+                with self.assertRaisesRegex(NativeFixtureError, "unexpected reconnect"):
+                    owner.wait_fault_held(trace["seq"], timeout=1)
+
+        owner = self._owner()
+        self.assertNotIn("--persistent", owner._argv())
+        for event in (first, disconnected, second):
+            owner._enqueue("stdout", json.dumps(event))
+        self.assertEqual(owner.wait_connected(timeout=1), first)
+        self.assertEqual(owner.wait_disconnected(timeout=1), disconnected)
+        self.assertEqual(owner.wait_connected(timeout=1), second)
+
+    def test_persistent_requires_a_real_boolean(self) -> None:
+        for invalid in (0, 1, "false", None):
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(NativeFixtureError, "persistent"),
+            ):
+                self._owner(persistent=invalid)
+
+    def test_reader_overflow_is_sticky_even_with_pending_match_and_drains_to_eof(
+        self,
+    ) -> None:
+        with patch.object(nrfix_controller, "MAX_QUEUED_EVENTS", 2, create=True):
+            owner = self._owner()
+            owner._buffer_unmatched({"event": "advertising"})
+            stream = io.StringIO('{"event":"finished"}\n' * 1000)
+            pump = threading.Thread(
+                target=owner._pump, args=(stream, "stdout"), daemon=True
+            )
+            pump.start()
+            pump.join(timeout=1)
+            self.assertFalse(pump.is_alive())
+            self.assertEqual(stream.tell(), len(stream.getvalue()))
+            self.assertLessEqual(owner._events.qsize(), 2)
+            with self.assertRaisesRegex(NativeFixtureError, "overflow"):
+                owner.wait_advertising(timeout=1)
+            with self.assertRaisesRegex(NativeFixtureError, "overflow"):
+                owner._drain_unread_into_pending()
+            with self.assertRaisesRegex(NativeFixtureError, "overflow"):
+                owner.finish(timeout=1)
+
+    def test_raw_capture_limits_include_stderr_and_unterminated_lines(self) -> None:
+        for kind, data in (("stderr", "one\ntwo\nthree\n"), ("stdout", "x" * 1000)):
+            with (
+                self.subTest(kind=kind),
+                patch.object(nrfix_controller, "MAX_RAW_LINES", 2, create=True),
+                patch.object(nrfix_controller, "MAX_LINE_CHARS", 64, create=True),
+            ):
+                owner = self._owner()
+                stream = io.StringIO(data)
+                owner._pump(stream, kind)
+                self.assertEqual(stream.tell(), len(data))
+                self.assertLessEqual(len(owner.raw_lines), 2)
+                self.assertTrue(all(len(line) <= 64 for _, line in owner.raw_lines))
+                with self.assertRaisesRegex(NativeFixtureError, "overflow"):
+                    owner.wait_event("finished", timeout=0.1)
+
+    def test_finish_rejects_late_overflow_and_close_does_not_block_the_pipe(
+        self,
+    ) -> None:
+        script = """
+import sys
+sys.stdin.readline()
+print('{"event":"finished"}')
+print('{"mode":0,"active_connections":0,"active_fault_rules":0,"resyncs":0}', flush=True)
+for _ in range(20000):
+    print('diagnostic', file=sys.stderr)
+"""
+        with patch.object(nrfix_controller, "MAX_RAW_LINES", 8, create=True):
+            owner = self._owner(script)
+            owner.start()
+            started = time.monotonic()
+            try:
+                with self.assertRaisesRegex(NativeFixtureError, "overflow"):
+                    owner.finish(timeout=3)
+            finally:
+                owner.close()
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertFalse(owner._stderr_thread.is_alive())
+            self.assertLessEqual(len(owner.raw_lines), 8)
+
+    def test_fault_terminal_does_not_substitute_for_either_ack(self) -> None:
+        for missing in ("arm-fault", "resolve-fault", "fault-completed"):
+            with self.subTest(missing=missing):
+                owner = self._owner(
+                    _FAKE_CLI_SCRIPT.replace(
+                        "def emit(obj):",
+                        f"def emit(obj):\n    if obj.get('op', obj['event']) == {missing!r}: return",
+                    )
+                )
+                marker = owner.spec.cli.parent / "terminal"
+                with owner:
+                    owner.wait_connected(timeout=2)
+                    with self.assertRaises(NativeFixtureError):
+                        owner.fault(
+                            FaultRequest("read", "read-only", defer=True),
+                            timeout=0.2,
+                            terminal_ack_marker=marker,
+                        )
+                    self.assertFalse(marker.exists())
+
     def test_fault_request_document_validation(self) -> None:
         immediate = FaultRequest(
             operation="write", role="read-write", decision="reject", att_error_code=0x03
@@ -413,6 +603,9 @@ class NrfixControllerTests(unittest.TestCase):
                 owner.wait_fault_held(seq, timeout=5)
                 done = owner.resolve_fault(seq, decision="commit", timeout=5)
                 self.assertEqual(done["outcome"], 1)
+                self.assertEqual(
+                    owner.resolve_ack, {"event": "ack", "op": "resolve-fault"}
+                )
                 self.assertFalse(
                     any(
                         e.get("event") == "ack" and e.get("op") == "resolve-fault"

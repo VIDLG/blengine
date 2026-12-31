@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { render, screen, userEvent } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterSnapshot, BlengConnection, BlengFailureInfo,
@@ -60,7 +60,7 @@ beforeEach(() => {
 })
 
 async function press(id: string) {
-  await act(async () => { fireEvent.press(screen.getByTestId(id)) })
+  await userEvent.press(screen.getByTestId(id))
 }
 
 const fact = (key: string): string | null => {

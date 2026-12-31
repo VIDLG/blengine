@@ -36,6 +36,13 @@ flowchart LR
 
 ## 工作台 UI 与固定视口机器面契约
 
+`App`、`CommandConsole`、`ProbeConsole` 和 `ManualScan` 使用[共享 React Strict DOM 组件](../../../frontends/workbench-ui/README.zh-CN.md)
+展示会话导航、初始化快照、固定状态、命令行、操作结果和观察历史。JSI、Owner 重置与退役、命令准入和注册仍归宿主。
+样本文本不会产生第二条连接路径。安全区、收起键盘的标题、不合并子节点的无障碍容器、`TextInput` 和有界滚动视口保持原生。
+
+Metro 和 Jest 都使用 RSD 原生入口。测试用 `await userEvent.press(button)` 走原生按压序列，包括禁用控件。
+原生 `testID`、选中态、紧凑标签和命令顺序的断言与进程内注册表测试相互独立。
+
 - **单一会话高于导航切换（`Tests → Current run → Evidence`）**：页面切换仅改变展示视图，绝不隐式创建 Owner、提交蓝牙命令、取消等待或清空当前证据。非终态关闭失败保留同一 Owner 供显式重试；终态清理异常显示 `closedWithError`，绝不伪装成资源归零。
 - **有界内存态证据保留**：`Evidence` 最多保留最近 32 条动作记录（附显式省略计数）并在 `close()` 后保留初始化快照；`Current run` 最多持有 8 个特征能力句柄与 16 字节负载前缀，防止 UI 状态钉死无界原生对象。
 - **跨端共享控件词表（`src/ids.ts` 与 `frontends/scene-contract/`）**：所有自动化断言节点（`run-status`、`action-ledger`、`notify-latest` 等）固定渲染在首屏视口内，绝不依赖手势滚动（由离线测试 `tools/tests/rf/test_workbench_ids.py` 与 Android 运行时视口溢出检查双重守卫）。

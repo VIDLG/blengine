@@ -14,8 +14,8 @@ use std::time::Duration;
 use bleng::CancelOutcome;
 use bleng_backend_in_memory::FakeBackend;
 use bleng_core::{
-    BondState, ConnectionEndReason, ConnectionPriority, DeviceQueryKind, NotificationModeRequest,
-    ValueCallbackMode, WriteType,
+    BleBackend, BondState, ConnectionEndReason, ConnectionPriority, DeviceQueryKind,
+    NotificationModeRequest, ValueCallbackMode, WriteType,
 };
 use bleng_rf_rust::CentralHarness;
 use bleng_rf_rust::fixture::{
@@ -412,6 +412,19 @@ async fn scene_cancel_held_gatt_read_recovers_lane() {
         .engine()
         .begin_read_characteristic(conn_id, db.gatt_session_id, ch.id)
         .unwrap();
+    // The one-shot hold is consumed only by native dispatch, not by a queued
+    // submission. A pre-claim cancellation would leave it armed for the recovery read.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !backend
+            .active_resource_counts()
+            .iter()
+            .any(|(key, count)| key == "pending_io" && *count == 1)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the first read never reached the held backend slot");
     let cancel = held_op.cancel().await.unwrap();
     assert_eq!(cancel, CancelOutcome::Requested);
     let cancel_err = held_op

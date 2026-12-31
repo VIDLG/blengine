@@ -1,0 +1,195 @@
+{
+  "profiles": [
+    {
+      "profile": "nrf52840-multifunction-v2-a",
+      "roles": [
+        "read-write",
+        "updates",
+        "indications",
+        "read-only",
+        "write-only"
+      ]
+    },
+    {
+      "profile": "nrf52840-multifunction-v2-b",
+      "roles": [
+        "read-write",
+        "updates",
+        "indications",
+        "read-only",
+        "write-only"
+      ]
+    }
+  ],
+  "scenes": [
+    {
+      "name": "scan",
+      "kind": "scan",
+      "role": null,
+      "tiers": [
+        "smoke",
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "notification",
+      "kind": "subscription",
+      "role": "updates",
+      "tiers": [
+        "smoke",
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "indication",
+      "kind": "subscription",
+      "role": "indications",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "background",
+      "kind": "background",
+      "role": "updates",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "io",
+      "kind": "io",
+      "role": "read-write",
+      "tiers": [
+        "quick",
+        "smoke",
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "link-facts",
+      "kind": "link-facts",
+      "role": "read-write",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "disconnect",
+      "kind": "disconnect",
+      "role": "updates",
+      "tiers": [
+        "quick",
+        "smoke",
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "descriptor-io",
+      "kind": "descriptor-io",
+      "role": "updates",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "inventory-adopt",
+      "kind": "inventory-adopt",
+      "role": null,
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "connect-failure",
+      "kind": "connect-failure",
+      "role": null,
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "cancel-connect",
+      "kind": "cancel-connect",
+      "role": null,
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "auto-connect",
+      "kind": "auto-connect",
+      "role": null,
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "cancellation",
+      "kind": "cancellation",
+      "role": "read-write",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "write-reject",
+      "kind": "write-reject",
+      "role": "read-write",
+      "tiers": [
+        "quick",
+        "smoke",
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "ccc-enable-reject",
+      "kind": "ccc-enable-reject",
+      "role": "updates",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "ccc-disable-reject",
+      "kind": "ccc-disable-reject",
+      "role": "updates",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "recovery",
+      "kind": "recovery",
+      "role": "read-write",
+      "tiers": [
+        "gate",
+        "full"
+      ]
+    },
+    {
+      "name": "recovery-ten",
+      "kind": "recovery",
+      "role": "read-write",
+      "tiers": [
+        "full"
+      ]
+    }
+  ]
+}

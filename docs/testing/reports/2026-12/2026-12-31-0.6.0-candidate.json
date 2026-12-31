@@ -1,0 +1,80 @@
+{
+  "flutter-android": {
+    "attempt": "flutter-android-full-01",
+    "ccc_after_reject": "delivered",
+    "count": 18,
+    "generation": [
+      205,
+      223
+    ],
+    "host_sha256": "bfdef4945cfd2e371dd0878ebe5f789fdb9e3c2e3586e8748024e95487d30d25",
+    "phone_released": true,
+    "seconds": 218.7,
+    "session_sha256": "470469208f169d9cad3c5ca8d7212034943f54bc51862529d80c88410bc55994"
+  },
+  "flutter-ios": {
+    "attempt": "flutter-ios-full-01",
+    "ccc_after_reject": "unverified",
+    "count": 18,
+    "generation": [
+      259,
+      277
+    ],
+    "host_sha256": "e020262d20388ef5cde8f4384e62cd5c78d4428e351acb836f208db11e9e1385",
+    "phone_released": true,
+    "seconds": 175.0,
+    "session_sha256": "47ee7a91780428fefd24e2151adec5b13b3e1ecf3771d832404863a46cb6859b"
+  },
+  "rn-android": {
+    "attempt": "rn-android-full-01",
+    "ccc_after_reject": "delivered",
+    "count": 18,
+    "generation": [
+      187,
+      205
+    ],
+    "host_sha256": "33ffbab0dcaf53f8d28af52ceb6865d91087f5045082344f4de3509dccd88051",
+    "phone_released": true,
+    "seconds": 220.9,
+    "session_sha256": "4b089a9d8753e84af82d709c0a995be4e3b6ea794e5846a1a30d5a4c7c5afb3c"
+  },
+  "rn-ios": {
+    "attempt": "rn-ios-full-02",
+    "ccc_after_reject": "unverified",
+    "count": 18,
+    "generation": [
+      241,
+      259
+    ],
+    "host_sha256": "8404d54a4279e394c34d35d83c5395b57890562919a82a6739ba66fa15e01ea2",
+    "phone_released": true,
+    "seconds": 178.9,
+    "session_sha256": "c9e3ebfdfc2e2f4d4a87988ca5d6c4c731d7e311c09142675922f1ee64be5855"
+  },
+  "tauri-android": {
+    "attempt": "tauri-android-full-01",
+    "ccc_after_reject": "delivered",
+    "count": 18,
+    "generation": [
+      223,
+      241
+    ],
+    "host_sha256": "5afd80a4786859bf690be4ea8abb22f8fce9bfadf696054bf72c44753a4ef384",
+    "phone_released": true,
+    "seconds": 222.3,
+    "session_sha256": "1c08400f8c899205eb7a30c2eaba83b6c0d8e50d21bacf25c31c023bdda6f270"
+  },
+  "tauri-ios": {
+    "attempt": "tauri-ios-full-01",
+    "ccc_after_reject": "unverified",
+    "count": 18,
+    "generation": [
+      277,
+      295
+    ],
+    "host_sha256": "8a38461b59564e1c1ba9fbf475aa42fcd1b299242e9baee0a3bd2802910926d9",
+    "phone_released": true,
+    "seconds": 179.2,
+    "session_sha256": "63ec34070e741d667b1e0333f13c6758fa7bbbffae2fef7db501e33a1b15451b"
+  }
+}

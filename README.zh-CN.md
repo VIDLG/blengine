@@ -19,6 +19,8 @@ BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协
 | 在 **Flutter** 应用（Android / iOS / macOS）中接入蓝牙 | [`integrations/flutter-bleng/API.zh.md`](integrations/flutter-bleng/API.zh.md) | [`examples/flutter-bleng-quickstart/`](examples/flutter-bleng-quickstart/README.zh-CN.md) |
 | 在 **Tauri 2** 应用（macOS / iOS / Android）中接入蓝牙 | [`integrations/tauri-plugin-bleng/API.zh.md`](integrations/tauri-plugin-bleng/API.zh.md) | [`examples/tauri-quickstart/`](examples/tauri-quickstart/README.zh-CN.md) |
 | 通过 **CLI 命令行、编辑器扩展或本地浏览器** 调试蓝牙 | [`examples/desktop/README.zh-CN.md`](examples/desktop/README.zh-CN.md) | `examples/desktop/cli`（`bleng-desktop`） |
+| 在移动端与 Web 共用 **React Strict DOM** 组件 | [共享工作台界面](frontends/workbench-ui/README.zh-CN.md) | RN 示例、正式宿主与 Dashboard |
+| 接入 **DeepSeek Harness 或其他 MCP 客户端** | [CLI 内置 Rust MCP](examples/desktop/README.zh-CN.md#内置-mcp-服务) | `bleng-desktop mcp` |
 | **第一次接手维护** | [架构与设计取舍](docs/architecture/README.zh-CN.md) · [跟踪一次 GATT 读取](docs/architecture/read-path.zh-CN.md) | [修改与排障](docs/architecture/maintenance.zh-CN.md) |
 | 深入理解或修改 **四层纯 Rust 核心引擎与平台后端** | [`crates/README.zh-CN.md`](crates/README.zh-CN.md) · [`backends/README.zh-CN.md`](backends/README.zh-CN.md) | `crates/bleng` + `backends/{apple,android}` |
 | 运行 **离线自动化门禁或 18 场景真机射频（RF）套件** | [`docs/testing/README.zh-CN.md`](docs/testing/README.zh-CN.md) · [`tests/consumers/README.zh-CN.md`](tests/consumers/README.zh-CN.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |

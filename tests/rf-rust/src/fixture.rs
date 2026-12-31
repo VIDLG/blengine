@@ -7,10 +7,11 @@
 //! automatically by `nrfix` from the board's live `Hello.handles`.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -518,15 +519,17 @@ pub enum FixtureEvent {
     Finished,
 }
 
-/// Live single-protocol `nrfix gatt` child owner.
-///
-/// A dedicated background reader continuously drains child stdout into an unbounded channel so
-/// callers get bounded event deadlines (`next_event_timeout` / `wait_for_timeout`) and `Drop`
-/// never deadlocks on a full OS pipe buffer during teardown.
+const MAX_QUEUED_EVENTS: usize = 4096;
+const MAX_PENDING_EVENTS: usize = 4096;
+const MAX_LINE_BYTES: u64 = 16 * 1024;
+
+/// Live single-protocol `nrfix gatt` child owner. Overflow invalidates the entire session,
+/// but the reader must still drain the pipe while the owner waits for the child to exit.
 pub struct NrfixOwner {
     child: Child,
     stdin: Option<ChildStdin>,
-    lines_rx: mpsc::Receiver<std::io::Result<String>>,
+    lines_rx: mpsc::Receiver<io::Result<String>>,
+    overflow: Arc<OnceLock<&'static str>>,
     reader_thread: Option<JoinHandle<()>>,
     pending_events: VecDeque<FixtureEvent>,
     event_timeout: Duration,
@@ -570,28 +573,45 @@ impl NrfixOwner {
                 "missing child stdout",
             ))
         })?;
-        let (lines_tx, lines_rx) = mpsc::channel();
+        let (lines_tx, lines_rx) = mpsc::sync_channel(MAX_QUEUED_EVENTS);
+        let overflow = Arc::new(OnceLock::new());
+        let reader_overflow = Arc::clone(&overflow);
         let reader_thread = thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        let _ = lines_tx.send(Ok(line.clone()));
-                    }
-                    Err(err) => {
-                        let _ = lines_tx.send(Err(err));
+                let mut line = String::new();
+                let item = match reader
+                    .by_ref()
+                    .take(MAX_LINE_BYTES + 1)
+                    .read_line(&mut line)
+                {
+                    Ok(0) => return,
+                    Ok(n) if n as u64 > MAX_LINE_BYTES => {
+                        let _ = reader_overflow.set("fixture stdout line overflow");
                         break;
                     }
+                    Ok(_) => Ok(line),
+                    Err(err) => Err(err),
+                };
+                let failed = item.is_err();
+                if lines_tx.try_send(item).is_err() {
+                    let _ = reader_overflow.set("fixture reader queue overflow");
+                    break;
+                }
+                if failed {
+                    break;
                 }
             }
+            // An error sent through a full channel could be lost. Wake any receiver before
+            // draining the rest without allocating or waiting for a consumer (including Drop).
+            drop(lines_tx);
+            let _ = io::copy(&mut reader, &mut io::sink());
         });
         Ok(Self {
             child,
             stdin: Some(stdin),
             lines_rx,
+            overflow,
             reader_thread: Some(reader_thread),
             pending_events: VecDeque::new(),
             event_timeout,
@@ -603,7 +623,24 @@ impl NrfixOwner {
         self.event_timeout = timeout;
     }
 
+    fn check_overflow(&self) -> Result<()> {
+        if let Some(message) = self.overflow.get() {
+            return Err(FixtureError::Protocol((*message).to_owned()));
+        }
+        Ok(())
+    }
+
+    fn buffer_unmatched(&mut self, event: FixtureEvent) -> Result<()> {
+        if self.pending_events.len() >= MAX_PENDING_EVENTS {
+            let _ = self.overflow.set("fixture unmatched event queue overflow");
+            return self.check_overflow();
+        }
+        self.pending_events.push_back(event);
+        Ok(())
+    }
+
     pub fn send(&mut self, cmd: &FixtureCommand) -> Result<()> {
+        self.check_overflow()?;
         let stdin = self.stdin.as_mut().ok_or_else(|| {
             FixtureError::Io(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
@@ -617,7 +654,10 @@ impl NrfixOwner {
     }
 
     fn read_line_timeout(&mut self, timeout: Duration) -> Result<Option<String>> {
-        match self.lines_rx.recv_timeout(timeout) {
+        self.check_overflow()?;
+        let received = self.lines_rx.recv_timeout(timeout);
+        self.check_overflow()?;
+        match received {
             Ok(Ok(line)) => Ok(Some(line)),
             Ok(Err(err)) => Err(FixtureError::Io(err)),
             Err(RecvTimeoutError::Disconnected) => Ok(None),
@@ -636,6 +676,7 @@ impl NrfixOwner {
     }
 
     pub fn next_event_timeout(&mut self, timeout: Duration) -> Result<FixtureEvent> {
+        self.check_overflow()?;
         if let Some(evt) = self.pending_events.pop_front() {
             return Ok(evt);
         }
@@ -651,6 +692,7 @@ impl NrfixOwner {
         timeout: Duration,
         mut predicate: impl FnMut(&FixtureEvent) -> bool,
     ) -> Result<FixtureEvent> {
+        self.check_overflow()?;
         if let Some(pos) = self.pending_events.iter().position(&mut predicate) {
             return Ok(self
                 .pending_events
@@ -667,7 +709,7 @@ impl NrfixOwner {
             if predicate(&evt) {
                 return Ok(evt);
             }
-            self.pending_events.push_back(evt);
+            self.buffer_unmatched(evt)?;
         }
     }
 
@@ -683,12 +725,13 @@ impl NrfixOwner {
     /// for the reply to the command about to be sent.
     fn drain_unread_into_pending(&mut self) -> Result<()> {
         loop {
+            self.check_overflow()?;
             match self.lines_rx.try_recv() {
                 Ok(Ok(line)) => {
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
                         let evt: FixtureEvent = serde_json::from_str(trimmed)?;
-                        self.pending_events.push_back(evt);
+                        self.buffer_unmatched(evt)?;
                     }
                 }
                 Ok(Err(err)) => return Err(FixtureError::Io(err)),
@@ -717,7 +760,7 @@ impl NrfixOwner {
                     "fixture finished before expected reply arrived".to_owned(),
                 ));
             }
-            self.pending_events.push_back(evt);
+            self.buffer_unmatched(evt)?;
         }
     }
 
@@ -841,8 +884,11 @@ impl NrfixOwner {
             }
         }
         if let Some(handle) = self.reader_thread.take() {
-            let _ = handle.join();
+            handle
+                .join()
+                .map_err(|_| FixtureError::Protocol("fixture reader panicked".to_owned()))?;
         }
+        self.check_overflow()?;
         let status = self.child.wait().map_err(FixtureError::Io)?;
         if !status.success() {
             return Err(FixtureError::NonZeroExit(status.code().unwrap_or(-1)));

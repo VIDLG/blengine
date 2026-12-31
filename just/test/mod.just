@@ -38,6 +38,11 @@ facade-contract:
     @python -m tools.io.run_quiet --test .work/logs/facade-tauri.log -- npm --prefix tests/consumers/react-native-bleng test -- --config ../../../tools/abi/tauri-guest.jest.cjs
     @python -m tools.io.run_quiet --test --cwd integrations/flutter-bleng .work/logs/facade-flutter.log -- flutter test --no-pub --suppress-analytics test/facade_contract_test.dart test/errors_test.dart test/facade_lanes_test.dart test/central_lifecycle_test.dart test/lifecycle_channel_test.dart test/gatt_session_test.dart
 
+# Check the embedded catalog and speak real MCP stdio to the desktop binary without a radio.
+agent:
+    python -m tools.rf.desktop_catalog
+    cargo test --locked -p bleng-desktop-cli --test cli_mcp
+
 # Run all hardware-free Python tooling tests under `tools/tests/` (optional `-k` filter).
 tools filter="":
     @python -m tools.io.run_quiet --test .work/logs/tools.log -- python -m pytest tools/tests -q -n auto --dist loadfile --durations=10 {{ if filter != "" { "-k " + quote(filter) } else { "" } }}

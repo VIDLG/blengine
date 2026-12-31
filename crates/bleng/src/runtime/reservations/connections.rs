@@ -586,7 +586,7 @@ impl ConnectionReservations {
             .find(|connection| connection.owns_command(command_id))
     }
 
-    fn connection_id_for_event(event: &BleEvent) -> Option<ConnectionId> {
+    pub(super) fn connection_id_for_event(event: &BleEvent) -> Option<ConnectionId> {
         match event {
             BleEvent::ConnectionStateChanged { connection_id, .. }
             | BleEvent::RssiRead { connection_id, .. }
@@ -601,7 +601,15 @@ impl ConnectionReservations {
             | BleEvent::NotificationReceived { connection_id, .. }
             | BleEvent::GattInvalidated { connection_id, .. } => Some(*connection_id),
             BleEvent::GattDiscovered { database, .. } => Some(database.connection_id),
-            _ => None,
+            BleEvent::AdapterSnapshotChanged { .. }
+            | BleEvent::ScanStarted { .. }
+            | BleEvent::AdvertisementObserved { .. }
+            | BleEvent::ScanStopped { .. }
+            | BleEvent::DevicesListed { .. }
+            | BleEvent::PlatformPeerAdopted { .. }
+            | BleEvent::CompanionPresenceChanged { .. }
+            | BleEvent::CommandCompleted { .. }
+            | BleEvent::BackendError { .. } => None,
         }
     }
 }

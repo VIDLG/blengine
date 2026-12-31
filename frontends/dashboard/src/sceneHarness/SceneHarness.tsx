@@ -1,30 +1,24 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Ids, WORKBENCH_PAGES } from "@blengine/scene-contract";
-import type { AdapterView } from "@blengine/tauri-bleng";
+import {
+  ActionLedger,
+  CommandOutcome,
+  CommandStrip,
+  DeviceList,
+  GattDetails,
+  NotificationHistory,
+  ScanOverview,
+  ScanStatus,
+  SessionEvidence,
+  SessionHeader,
+  SessionSnapshot,
+} from "@blengine/workbench-ui";
 import {
   SceneHarnessController,
   type SceneHarnessSnapshot,
 } from "./controller";
 import type { TauriBlengClient } from "./client";
 
-function CommandButton(props: {
-  id: string;
-  title: string;
-  disabled?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="harness-btn"
-      data-testid={props.id}
-      disabled={props.disabled === true}
-      onClick={props.onClick}
-    >
-      {props.title}
-    </button>
-  );
-}
 
 function CommandInput(props: {
   id: string;
@@ -49,22 +43,39 @@ function CommandInput(props: {
   );
 }
 
-function SnapshotCard(props: { snapshot: AdapterView; prefix?: string }) {
-  const prefix = props.prefix ?? "";
+
+function RunDetails({ snap }: { snap: SceneHarnessSnapshot }) {
+  const { view } = snap;
+  const { gatt } = view;
   return (
-    <div className="harness-snapshot">
-      <span className="harness-caption">INIT — NOT LIVE</span>
-      <span data-testid={Ids.snapshot.adapterState(prefix)}>{props.snapshot.state}</span>
-      <span data-testid={Ids.snapshot.scanAuthorization(prefix)}>
-        {props.snapshot.scanAuthorization}
-      </span>
-      <span data-testid={Ids.snapshot.connectionAuthorization(prefix)}>
-        {props.snapshot.connectionAuthorization}
-      </span>
-      <span data-testid={Ids.snapshot.adapterName(prefix)}>
-        {props.snapshot.name ?? "not reported"}
-      </span>
-    </div>
+    <>
+      <ScanOverview
+        phase={{ value: view.phase, id: Ids.scan.state }}
+        resultCount={view.samples.length}
+        link={{ value: view.link, id: Ids.link.state }}
+        gatt={{ value: view.gattPhase, id: Ids.gatt.state }}
+        notifications={{ value: view.notifyPhase, id: Ids.notify.state }}
+      />
+      <ScanStatus data-testid={Ids.scan.filter}>{snap.filterSummary}</ScanStatus>
+      {view.error && <ScanStatus data-testid={Ids.scan.error} error>{view.error}</ScanStatus>}
+      <DeviceList data-testid={Ids.scan.samples} samples={view.samples} />
+      <GattDetails
+        data-testid={Ids.gatt.panel}
+        summaryId={Ids.gatt.summary}
+        topology={gatt ? {
+          services: gatt.services.length, characteristics: gatt.characteristics, omitted: gatt.omitted,
+        } : null}
+        rowsId={Ids.gatt.rows}
+        rows={gatt?.addressable.map((entry) => `${entry.key} ${snap.gattCharacteristicText(entry)}`) ?? []}
+      />
+      <NotificationHistory
+        ids={Ids.notify}
+        mode={view.notifyMode}
+        total={view.notifyTotal}
+        samples={view.notifySamples}
+        error={view.notifyError}
+      />
+    </>
   );
 }
 
@@ -94,213 +105,68 @@ export function SceneHarnessView(props: {
           BLENGINE FORMAL TAURI CONSUMER
         </div>
 
-        <nav className="harness-row">
-          {WORKBENCH_PAGES.map(([identifier, title]) => (
-            <button
-              key={identifier}
-              type="button"
-              className="harness-btn"
-              data-testid={Ids.nav.page(identifier)}
-              aria-selected={snap.page === title}
-              onClick={() => controller.setPage(title)}
-            >
-              {title}
-            </button>
-          ))}
-        </nav>
+        <SessionHeader
+          ids={Ids}
+          pages={WORKBENCH_PAGES}
+          page={snap.page}
+          state={snap.state}
+          error={snap.error}
+          runStatus={snap.runStatus}
+          scanLatest={snap.view.total > 0 ? snap.view.samples.at(-1) : undefined}
+          notifyLatest={snap.view.notifyTotal > 0 ? snap.view.notifySamples.at(-1) : undefined}
+          canStart={snap.canStartSession}
+          canClose={snap.canCloseSession}
+          onNavigate={(title) => controller.setPage(title)}
+          onStart={() => void controller.startSession()}
+          onClose={() => void controller.closeSession()}
+        />
 
-        <div className="harness-status-line">
-          <span className="harness-page-title" data-testid={Ids.workbench.page}>
-            {snap.page}
-          </span>
-          <span className="harness-state" data-testid={Ids.workbench.state}>
-            {snap.state}
-          </span>
-        </div>
-
-        {snap.error ? (
-          <div className="harness-error" data-testid={Ids.workbench.error}>
-            {snap.error}
-          </div>
-        ) : null}
-
-        {snap.state === "closedWithError" ? (
-          <div className="harness-error" data-testid={Ids.workbench.retirementWarning}>
-            Owner is closed, but cleanup failed. This is not resource-zero or a passed host gate.
-            Only an explicit Start session creates another owner; no cleanup retry is implied.
-          </div>
-        ) : null}
-
-        <div className="harness-projection" data-testid={Ids.workbench.runStatus}>
-          {snap.runStatus}
-        </div>
-
-        {snap.view.total > 0 ? (
-          <pre className="harness-projection" data-testid={Ids.workbench.scanLatest}>
-            {snap.view.samples[snap.view.samples.length - 1]}
-          </pre>
-        ) : null}
-
-        {snap.view.notifyTotal > 0 ? (
-          <div className="harness-projection" data-testid={Ids.workbench.notifyLatest}>
-            {snap.view.notifySamples[snap.view.notifySamples.length - 1]}
-          </div>
-        ) : null}
-
-        <div className="harness-row" data-testid={Ids.workbench.sessionControls}>
-          <CommandButton
-            id={Ids.workbench.startSession}
-            title="Start session"
-            disabled={!snap.canStartSession}
-            onClick={() => {
-              void controller.startSession();
-            }}
-          />
-          <CommandButton
-            id={Ids.workbench.closeSession}
-            title="Close session"
-            disabled={!snap.canCloseSession}
-            onClick={() => {
-              void controller.closeSession();
-            }}
-          />
-        </div>
+        {snap.ownerRetired && (
+          <ScanStatus live>
+            Manual Start is unavailable after shutdown. Restart the Tauri app for a new manual session.
+          </ScanStatus>
+        )}
 
         {snap.page === "Current run" && snap.snapshot ? (
-          <SnapshotCard snapshot={snap.snapshot} />
+          <SessionSnapshot ids={Ids.snapshot} snapshot={snap.snapshot} />
         ) : null}
 
         {snap.page === "Evidence" && snap.evidence?.snapshot ? (
-          <SnapshotCard snapshot={snap.evidence.snapshot} prefix="evidence-" />
+          <SessionSnapshot ids={Ids.snapshot} snapshot={snap.evidence.snapshot} prefix="evidence-" />
         ) : null}
 
         {snap.page === "Current run" ? (
           <div className="harness-console" data-testid={Ids.command.console}>
-            <div className="harness-row" data-testid={Ids.scan.primaryControls}>
-              <CommandButton
-                id={Ids.controls.startScan}
-                title="Start scan"
-                disabled={!snap.canStartScan}
-                onClick={() => {
-                  void controller.startScan();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.nextScanEvent}
-                title="Pull next"
-                disabled={!snap.canPullScan}
-                onClick={() => {
-                  void controller.pullScan();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.stopScan}
-                title={snap.stopTitle}
-                disabled={!snap.canStopScan}
-                onClick={() => {
-                  void controller.stopScan();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.devicesQuery}
-                title="Devices"
-                disabled={!snap.canQueryDevices}
-                onClick={() => {
-                  void controller.queryDevices("connected");
-                }}
-              />
-            </div>
+            <CommandStrip
+              strip="scan"
+              data-testid={Ids.scan.primaryControls}
+              controls={Ids.controls}
+              actions={{
+                startScan: [snap.canStartScan, () => void controller.startScan()],
+                nextScanEvent: [snap.canPullScan, () => void controller.pullScan()],
+                stopScan: [snap.canStopScan, () => void controller.stopScan(), snap.stopTitle],
+                devicesQuery: [snap.canQueryDevices, () => void controller.queryDevices("connected")],
+              }}
+            />
 
-            <div className="harness-row" data-testid={Ids.link.controls}>
-              <CommandButton
-                id={Ids.controls.connectPeripheral}
-                title="Connect"
-                disabled={!snap.canConnect}
-                onClick={() => {
-                  void controller.connect();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.cancelConnect}
-                title="Cancel connect"
-                disabled={!snap.canCancelConnect}
-                onClick={() => {
-                  void controller.cancelConnect();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.disconnectPeripheral}
-                title="Disconnect"
-                disabled={!snap.canDisconnect}
-                onClick={() => {
-                  void controller.disconnect();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.discoverGatt}
-                title="Discover"
-                disabled={!snap.canDiscoverGatt}
-                onClick={() => {
-                  void controller.discoverGatt();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.readRssi}
-                title="RSSI"
-                disabled={!snap.canReadRssi}
-                onClick={() => {
-                  void controller.readRssi();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.mtuQuery}
-                title="MTU"
-                disabled={!snap.canLinkFact}
-                onClick={() => {
-                  void controller.queryMtu();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.mtuRequest}
-                title="MTU req"
-                disabled={!snap.canLinkFact}
-                onClick={() => {
-                  void controller.requestMtu();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.phyQuery}
-                title="PHY"
-                disabled={!snap.canLinkFact}
-                onClick={() => {
-                  void controller.queryPhy();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.phyRequest}
-                title="PHY 2M"
-                disabled={!snap.canLinkFact}
-                onClick={() => {
-                  void controller.requestPhy();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.priorityHigh}
-                title="Priority"
-                disabled={!snap.canLinkFact}
-                onClick={() => {
-                  void controller.requestHighPriority();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.refreshGatt}
-                title="Refresh"
-                disabled={!snap.canLinkFact}
-                onClick={() => {
-                  void controller.refreshGattCache();
-                }}
-              />
-            </div>
+            <CommandStrip
+              strip="link"
+              data-testid={Ids.link.controls}
+              controls={Ids.controls}
+              actions={{
+                connectPeripheral: [snap.canConnect, () => void controller.connect()],
+                cancelConnect: [snap.canCancelConnect, () => void controller.cancelConnect()],
+                disconnectPeripheral: [snap.canDisconnect, () => void controller.disconnect()],
+                discoverGatt: [snap.canDiscoverGatt, () => void controller.discoverGatt()],
+                readRssi: [snap.canReadRssi, () => void controller.readRssi()],
+                mtuQuery: [snap.canLinkFact, () => void controller.queryMtu()],
+                mtuRequest: [snap.canLinkFact, () => void controller.requestMtu()],
+                phyQuery: [snap.canLinkFact, () => void controller.queryPhy()],
+                phyRequest: [snap.canLinkFact, () => void controller.requestPhy()],
+                priorityHigh: [snap.canLinkFact, () => void controller.requestHighPriority()],
+                refreshGatt: [snap.canLinkFact, () => void controller.refreshGattCache()],
+              }}
+            />
 
             <CommandInput
               id={Ids.controls.gattTarget}
@@ -309,70 +175,27 @@ export function SceneHarnessView(props: {
               onChange={controller.setGattTarget}
             />
 
-            <div className="harness-row" data-testid={Ids.gatt.actionStrip}>
-              <CommandButton
-                id={Ids.controls.gattRead}
-                title="Read"
-                disabled={!snap.canReadGatt}
-                onClick={() => {
-                  void controller.readGatt();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.gattWrite}
-                title="Write"
-                disabled={!snap.canWriteGatt}
-                onClick={() => {
-                  void controller.writeGatt();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.gattWriteNoResponse}
-                title="Write NR"
-                disabled={!snap.canWriteNoResponse}
-                onClick={() => {
-                  void controller.writeGattNoResponse();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.gattSubscribe}
-                title="Subscribe"
-                disabled={!snap.canEnableNotifications}
-                onClick={() => {
-                  void controller.enableNotifications();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.cancelGattRead}
-                title="Cancel read"
-                disabled={!snap.canCancelGattRead}
-                onClick={() => {
-                  void controller.cancelRead();
-                }}
-              />
-            </div>
+            <CommandStrip
+              strip="gatt"
+              data-testid={Ids.gatt.actionStrip}
+              controls={Ids.controls}
+              actions={{
+                gattRead: [snap.canReadGatt, () => void controller.readGatt()],
+                gattWrite: [snap.canWriteGatt, () => void controller.writeGatt()],
+                gattWriteNoResponse: [snap.canWriteNoResponse, () => void controller.writeGattNoResponse()],
+                gattSubscribe: [snap.canEnableNotifications, () => void controller.enableNotifications()],
+                cancelGattRead: [snap.canCancelGattRead, () => void controller.cancelRead()],
+              }}
+            />
 
-            <div className="harness-outcome" data-testid={Ids.command.outcome}>
-              <div data-testid={Ids.rssi.value}>
-                {snap.view.rssi === undefined ? "RSSI not read" : `${snap.view.rssi} dBm`}
-              </div>
-              {snap.view.rssiError ? (
-                <div className="harness-error" data-testid={Ids.rssi.error}>
-                  {snap.view.rssiError}
-                </div>
-              ) : null}
-              {snap.view.gattError ? (
-                <div className="harness-error" data-testid={Ids.gatt.error}>
-                  {snap.view.gattError}
-                </div>
-              ) : null}
-              {snap.view.gattResult ? (
-                <div data-testid={Ids.gatt.result}>{snap.view.gattResult}</div>
-              ) : null}
-              {snap.view.gattCancel ? (
-                <div data-testid={Ids.gatt.cancel}>{snap.view.gattCancel}</div>
-              ) : null}
-            </div>
+            <CommandOutcome
+              ids={Ids}
+              rssi={snap.view.rssi === undefined ? "RSSI not read" : `${snap.view.rssi} dBm`}
+              rssiError={snap.view.rssiError}
+              gattError={snap.view.gattError}
+              gattResult={snap.view.gattResult}
+              gattCancel={snap.view.gattCancel}
+            />
 
             <CommandInput
               id={Ids.controls.gattWriteValue}
@@ -387,40 +210,17 @@ export function SceneHarnessView(props: {
               onChange={controller.setDescriptorTarget}
             />
 
-            <div className="harness-row" data-testid={Ids.notify.actionStrip}>
-              <CommandButton
-                id={Ids.controls.pullNotification}
-                title="Pull value"
-                disabled={!snap.canPullNotification}
-                onClick={() => {
-                  void controller.pullNotification();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.disableNotifications}
-                title="Disable"
-                disabled={!snap.canDisableNotifications}
-                onClick={() => {
-                  void controller.disableNotifications();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.descriptorRead}
-                title="Read CCCD"
-                disabled={!snap.canReadDescriptor}
-                onClick={() => {
-                  void controller.readDescriptor();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.descriptorWrite}
-                title="Write CCCD"
-                disabled={!snap.canWriteDescriptor}
-                onClick={() => {
-                  void controller.writeDescriptor();
-                }}
-              />
-            </div>
+            <CommandStrip
+              strip="notify"
+              data-testid={Ids.notify.actionStrip}
+              controls={Ids.controls}
+              actions={{
+                pullNotification: [snap.canPullNotification, () => void controller.pullNotification()],
+                disableNotifications: [snap.canDisableNotifications, () => void controller.disableNotifications()],
+                descriptorRead: [snap.canReadDescriptor, () => void controller.readDescriptor(), "Read CCCD"],
+                descriptorWrite: [snap.canWriteDescriptor, () => void controller.writeDescriptor(), "Write CCCD"],
+              }}
+            />
 
             <CommandInput
               id={Ids.controls.scanObservationTimeout}
@@ -439,99 +239,36 @@ export function SceneHarnessView(props: {
 
         {snap.page === "Probe" ? (
           <div className="harness-console" data-testid={Ids.probe.console}>
-            <div className="harness-row" data-testid={Ids.probe.autoStrip}>
-              <CommandButton
-                id={Ids.controls.autoConnect}
-                title="Auto-connect"
-                disabled={!snap.canAutoConnect}
-                onClick={() => {
-                  void controller.autoConnect();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.createBond}
-                title="Create bond"
-                disabled={!snap.canCreateBond}
-                onClick={() => {
-                  void controller.createBond();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.removeBond}
-                title="Remove bond"
-                disabled={!snap.canRemoveBond}
-                onClick={() => {
-                  void controller.removeBond();
-                }}
-              />
-            </div>
-            <div className="harness-row" data-testid={Ids.probe.inventoryStrip}>
-              <CommandButton
-                id={Ids.controls.devicesBonded}
-                title="Bonded inventory"
-                disabled={!snap.canQueryInventory}
-                onClick={() => {
-                  void controller.queryDevices("bonded");
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.devicesCompanion}
-                title="Companion inventory"
-                disabled={!snap.canQueryInventory}
-                onClick={() => {
-                  void controller.queryDevices("companion");
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.adoptPeripheral}
-                title="Adopt"
-                disabled={!snap.canAdopt}
-                onClick={() => {
-                  void controller.adoptPeripheral();
-                }}
-              />
-              <CommandButton
-                id={Ids.controls.adoptPlatform}
-                title="Adopt platform"
-                disabled={!snap.canAdoptPlatform}
-                onClick={() => {
-                  void controller.adoptPlatform();
-                }}
-              />
-            </div>
+            <CommandStrip
+              strip="pairing"
+              data-testid={Ids.probe.autoStrip}
+              controls={Ids.controls}
+              actions={{
+                autoConnect: [snap.canAutoConnect, () => void controller.autoConnect()],
+                createBond: [snap.canCreateBond, () => void controller.createBond()],
+                removeBond: [snap.canRemoveBond, () => void controller.removeBond()],
+              }}
+            />
+            <CommandStrip
+              strip="inventory"
+              data-testid={Ids.probe.inventoryStrip}
+              controls={Ids.controls}
+              actions={{
+                devicesBonded: [snap.canQueryInventory, () => void controller.queryDevices("bonded")],
+                devicesCompanion: [snap.canQueryInventory, () => void controller.queryDevices("companion")],
+                adoptPeripheral: [snap.canAdopt, () => void controller.adoptPeripheral()],
+                adoptPlatform: [snap.canAdoptPlatform, () => void controller.adoptPlatform()],
+              }}
+            />
           </div>
         ) : null}
 
-        <pre className="harness-ledger" data-testid={Ids.workbench.actionLedger}>
-          {snap.actionLedger}
-        </pre>
+        <ActionLedger id={Ids.workbench.actionLedger} text={snap.actionLedger} />
       </div>
 
       <div className="harness-content" data-testid={Ids.workbench.content}>
-        {snap.page === "Evidence" ? (
-          snap.evidence ? (
-            <>
-              <div data-testid={Ids.workbench.evidenceRun}>Run {snap.evidence.run}</div>
-              {snap.evidence.omitted > 0 ? (
-                <div data-testid={Ids.workbench.evidenceOmitted}>
-                  {snap.evidence.omitted} earlier observations omitted from this bounded summary.
-                </div>
-              ) : null}
-              <pre data-testid={Ids.workbench.lifecycleEvidence}>
-                {snap.evidence.entries
-                  .map(
-                    (entry) =>
-                      `${entry.sequence}. ${entry.action}: ${entry.result}${
-                        entry.error === undefined ? "" : ` — ${entry.error}`
-                      }`,
-                  )
-                  .join("\n")}
-              </pre>
-            </>
-          ) : (
-            <div data-testid={Ids.workbench.lifecycleEvidence}>No run has been requested.</div>
-          )
-        ) : null}
+        {snap.page === "Current run" && <RunDetails snap={snap} />}
+        {snap.page === "Evidence" && <SessionEvidence ids={Ids.workbench} evidence={snap.evidence} />}
       </div>
     </div>
   );

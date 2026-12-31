@@ -184,6 +184,70 @@ fn concurrent_producers_never_strand_a_batch() {
     gate.dispose().unwrap();
 }
 
+#[derive(Default)]
+struct RecordingSink(Mutex<Vec<u64>>);
+
+impl bleng_core::BleEventSink for RecordingSink {
+    fn on_event(&self, event: BleEvent) -> Result<(), bleng_core::EventSinkError> {
+        if let BleEvent::CommandCompleted { command_id, .. } = event {
+            self.0.lock().unwrap().push(command_id.value);
+        }
+        Ok(())
+    }
+}
+
+fn recording_backend() -> (
+    Arc<Shared<ReentrantState>>,
+    Arc<RecordingSink>,
+    Arc<bleng_core::BackendGate>,
+) {
+    let shared = Arc::new(Shared::new(ReentrantState {
+        ingress: None,
+        seq: 0,
+    }));
+    let sink = Arc::new(RecordingSink::default());
+    let gate = bleng_core::BackendGate::new(
+        Arc::new(NoopBackend {
+            shared: Arc::clone(&shared),
+        }),
+        sink.clone(),
+    )
+    .unwrap();
+    (shared, sink, gate)
+}
+
+#[test]
+fn empty_deferred_action_cannot_steal_the_drainer_role() {
+    let (shared, sink, _gate) = recording_backend();
+    let (_, first) = shared.act_deferred(|_, events| events.push(completed(7)));
+    drop(shared.act_deferred(|_, _| ()).1);
+    shared.act(|_, events| events.push(completed(8)));
+    assert!(sink.0.lock().unwrap().is_empty());
+    first.flush();
+    assert_eq!(*sink.0.lock().unwrap(), [7, 8]);
+}
+
+#[test]
+fn deferred_batches_need_their_own_release_in_either_order() {
+    for reverse in [false, true] {
+        let (shared, sink, _gate) = recording_backend();
+        let (_, first) = shared.act_deferred(|_, events| events.push(completed(9)));
+        let (_, later) = shared.act_deferred(|_, events| events.push(completed(10)));
+        shared.act(|_, events| events.push(completed(11)));
+        assert!(sink.0.lock().unwrap().is_empty());
+        if reverse {
+            later.flush();
+            assert!(sink.0.lock().unwrap().is_empty());
+            first.flush();
+        } else {
+            first.flush();
+            assert_eq!(*sink.0.lock().unwrap(), [9]);
+            later.flush();
+        }
+        assert_eq!(*sink.0.lock().unwrap(), [9, 10, 11]);
+    }
+}
+
 struct ReentrantState {
     ingress: Option<Arc<BackendEventIngressHandle>>,
     seq: u64,

@@ -1541,7 +1541,61 @@ async fn hardware_apple_disconnect_during_inflight_gatt_and_abort_fault() {
         ro_meta.initial_value().unwrap()
     );
 
-    // 2. Arm `disconnect_on_capture: true` on `read-write`: board tears down the BLE link
+    // An armed rule has no PDU. Aborting a captured request must also unblock
+    // the ATT bearer: prove the error and a fresh read on the very same link.
+    live.owner
+        .arm_fault_and_ack(
+            live.board_conn,
+            2,
+            "read",
+            &ro_meta.role,
+            "hold",
+            0,
+            15_000,
+            false,
+        )
+        .expect("arm read for captured abort");
+    let captured = live
+        .central
+        .engine()
+        .begin_read_characteristic(live.conn_id, live.db.gatt_session_id, ro.id)
+        .expect("submit read for captured abort");
+    let held = live
+        .owner
+        .wait_for(|event| matches!(event, FixtureEvent::FaultHeld { seq: 2, .. }))
+        .expect("board captured the read");
+    assert!(
+        matches!(held, FixtureEvent::FaultHeld { conn_id, operation, value_len: 0, handle, .. }
+        if conn_id == live.board_conn && operation == "read" && handle > 0)
+    );
+    live.owner
+        .send_and_ack(
+            &FixtureCommand::AbortFault {
+                conn_id: live.board_conn,
+                seq: 2,
+            },
+            "abort-fault",
+        )
+        .expect("abort captured read");
+    let abort = captured
+        .wait(5_000)
+        .await
+        .expect_err("aborted read must not commit");
+    assert!(
+        matches!(&abort, bleng::BlengError::Operation { error }
+        if error.platform_details.as_ref().and_then(|detail| detail.att_code) == Some(0x0e)),
+        "expected ATT Unlikely Error on captured abort: {abort:?}"
+    );
+    assert_eq!(
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, ro.id)
+            .await
+            .expect("read after captured abort"),
+        ro_meta.initial_value().unwrap()
+    );
+
+    // Reuse the retired sequence only after the original bearer has recovered.
+    // Arm `disconnect_on_capture: true` on `read-write`: board tears down the BLE link
     //    the instant our ATT Read Request arrives, retiring the in-flight read fail-closed.
     live.owner
         .arm_fault_and_ack(
@@ -1755,6 +1809,94 @@ async fn hardware_apple_large_mtu_phy_2m_and_write_without_response_flow() {
             .await
             .expect("read back write-without-response sentinel"),
         wnr_sentinel
+    );
+
+    // Capture the longer delay first. Replacing a single pending PDU would
+    // commit it too soon. A board-clock fence avoids timing the host scheduler.
+    for (seq, role, delay_ms) in [(1, &rw_meta.role, 1200), (2, &wo_meta.role, 200)] {
+        live.owner
+            .send_and_ack(
+                &FixtureCommand::ArmFault {
+                    conn_id: live.board_conn,
+                    seq,
+                    operation: "write".into(),
+                    role: Some(role.clone()),
+                    handle: None,
+                    decision: "commit".into(),
+                    att_error_code: 0,
+                    delay_ms,
+                    disconnect_on_capture: false,
+                    hold_ms: 0,
+                },
+                "arm-fault",
+            )
+            .expect("arm independent delayed write");
+    }
+    live.owner.send(&FixtureCommand::Ping { nonce: 1 }).unwrap();
+    let FixtureEvent::Pong {
+        timestamp_us: start,
+        ..
+    } = live
+        .owner
+        .wait_for(|event| matches!(event, FixtureEvent::Pong { nonce: 1, .. }))
+        .expect("board-clock fence")
+    else {
+        unreachable!()
+    };
+    let delayed = rw_meta.distinct_write_payload().unwrap();
+    assert_ne!(delayed, wnr_sentinel);
+    for (id, payload) in [
+        (rw.id, delayed.clone()),
+        (wo.id, wo_meta.distinct_write_payload().unwrap()),
+    ] {
+        live.central
+            .write(
+                live.conn_id,
+                live.db.gatt_session_id,
+                id,
+                payload,
+                WriteType::WithoutResponse,
+            )
+            .await
+            .expect("submit delayed write command");
+    }
+    let mut generation = None;
+    for (expected_seq, earliest_us) in [(2, 200_000), (1, 1_200_000)] {
+        // Observe completion order, not two filtered waits that can hide reordering.
+        let FixtureEvent::FaultCompleted {
+            timestamp_us,
+            conn_id,
+            generation: current,
+            seq,
+            decision,
+            outcome,
+            att_code,
+        } = live
+            .owner
+            .wait_for_timeout(Duration::from_secs(5), |event| {
+                matches!(event, FixtureEvent::FaultCompleted { .. })
+            })
+            .expect("delayed write completion")
+        else {
+            unreachable!()
+        };
+        assert_eq!(conn_id, live.board_conn);
+        assert_eq!(*generation.get_or_insert(current), current);
+        assert_eq!(
+            (seq, decision.as_str(), outcome, att_code),
+            (expected_seq, "commit", 1, 0)
+        );
+        assert!(
+            timestamp_us >= start + earliest_us,
+            "write {seq} committed early"
+        );
+    }
+    assert_eq!(
+        live.central
+            .read(live.conn_id, live.db.gatt_session_id, rw.id)
+            .await
+            .expect("delayed write readback"),
+        delayed
     );
 
     // Confirm link remains completely healthy after high-speed burst.

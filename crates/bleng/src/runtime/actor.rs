@@ -47,6 +47,7 @@ pub(super) use test_support::{
 pub(crate) struct ActorHandle {
     pub(super) inbox_tx: mpsc::UnboundedSender<InboxItem>,
     pub(super) cmd_permits: Arc<Semaphore>,
+    pub(super) cancel_permits: Arc<Semaphore>,
     pub(super) ingress_permits: super::IngressPermits,
     pub(super) shutdown_token: CancellationToken,
 }
@@ -75,12 +76,19 @@ impl ActorHandle {
         &self,
         command_id: CommandId,
     ) -> Result<CancellationStart, WaiterError> {
+        // Only producers wait, in FIFO order. A dropped caller cannot free a queued
+        // message's slot, and a pending native receipt never holds one.
+        let permit = Arc::clone(&self.cancel_permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| WaiterError::TransportFault)?;
         let (reply_tx, reply_rx) = oneshot::channel();
         if self
             .inbox_tx
             .send(InboxItem::RequestCancellation {
                 command_id,
                 reply: reply_tx,
+                permit,
             })
             .is_err()
         {
@@ -222,7 +230,12 @@ impl BlengActor {
                 // left the queue, in which case only the notice still holds the permit.
                 self.parked.retain(|(_, held)| !Arc::ptr_eq(held, &permit));
             }
-            InboxItem::RequestCancellation { command_id, reply } => {
+            InboxItem::RequestCancellation {
+                command_id,
+                reply,
+                permit,
+            } => {
+                drop(permit);
                 let _ = reply.send(self.request_operation_cancellation(command_id));
             }
             InboxItem::Ingress(event, permit) => {
@@ -940,7 +953,8 @@ impl BlengActor {
     /// Control events remain available to the actor after observation delivery.
     fn publish_event(&self, event: BleEvent) -> Result<Option<BleEvent>, WaiterError> {
         self.require_open()?;
-        Ok(self.observations.publish(event))
+        let scan_start = self.reservations.scan_start_for_event(&event);
+        Ok(self.observations.publish_routed(event, scan_start))
     }
 
     fn settle_waiter_if_ready(&mut self, command_id: CommandId) {

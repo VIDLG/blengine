@@ -6,6 +6,7 @@
 
 | 子目录 | 角色与消费方 |
 | --- | --- |
+| [`workbench-ui/`](workbench-ui/README.zh-CN.md) | RN 示例、RN 正式宿主与 Dashboard 共用的 React Strict DOM 控件和视图。权限、资源所有权与传输仍归各宿主。 |
 | [`dashboard/`](dashboard/README.zh-CN.md) | 基于 React 19 + TypeScript + Astryx/StyleX 构建的 BLE 工作台前端。编译产物 `dashboard/dist/` 同时被桌面守护进程（[`examples/desktop/cli`](../examples/desktop/README.zh-CN.md)）和 Tauri 自动化工作台（[`tests/consumers/tauri-bleng`](../tests/consumers/tauri-bleng/README.zh-CN.md)）嵌入复用。 |
 | [`scene-contract/`](scene-contract/README.zh-CN.md) | 跨框架统一的自动化测试机器表面契约：定义标准控件测试 ID（`ids.ts`）、单节点状态投影编码（`runStatus.ts`）、动作账本格式（`actionLedger.ts`）、UUID/Hex 解析（`scanFilter.ts`）与 GATT 特征匹配投影（`gattProjection.ts`）。React Native 与 Tauri 直接导入该模块，Flutter 工作台通过 `test_workbench_ids.py` 与其保持逐项机械对齐。 |
 
@@ -23,12 +24,16 @@ flowchart TD
     subgraph Shared["frontends/ 共享前端层"]
         DASH["frontends/dashboard"]
         SC["frontends/scene-contract"]
+        UI["frontends/workbench-ui"]
     end
 
     CLI -->|"嵌入 dist/ (WebSocket)"| DASH
     TW -->|"嵌入 dist/ (Tauri IPC)"| DASH
     TW --> SC
     RNW --> SC
+    RNW --> UI
+    DASH --> UI
+    QS["RN 快速开始示例"] --> UI
     FLW -.->|"test_workbench_ids.py 机械对齐"| SC
     DASH -->|"类型依赖"| Wire["bleng-wire 与 tauri-bleng"]
 ```

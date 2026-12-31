@@ -165,14 +165,27 @@ pixi run just rf::sequence flutter ios \
 运行 `pixi run python -m tools.rf.evidence <scene_or_session_dir>`（或 `just rf::verify <dir>`）即可对**单个封存场景**（`bundle.json`）或**整批序列**（`session.json` + 全部子场景 `bundle.json`）执行失败即闭环（fail-closed）离线复验，校验内容包括：
 
 - 通过 `tools.fixture_runtime.rf_runtime()` 校验当前固定的纯 Rust PyO3 `nrfix` wheel；
-- 核对前后置 `nrfix inspect` 空闲状态以及 `image_sha256`、`profile_sha256` 一致性；
-- 核对每个子场景由 SHA-256 钉死的 `driver/record.json`、`fixture.json`、互异 `run_id`、标准观测轨迹与干净关闭证明；
-- 对故障注入场景（`cancellation`、`write-reject`、`ccc-enable-reject`、`ccc-disable-reject`），核对 `peer_hold.terminal`（`event == "fault-completed"`、数字 `outcome` `1=commit`/`2=reject` 及拒绝时的 `att_code == 14`）。
+- 逐场景核对由 SHA-256 固定的 `driver/record.json`、应用回执与 `fixture.json`，以及运行身份、标准观测轨迹和关闭时的空闲证明；
+- 整批复验还要核对子场景 `run_id` 互异、执行顺序符合选择、手机已释放，以及前置检测、各场景关闭检测与后置检测的 `image_sha256` 和 `profile_sha256` 一致；
+- 故障场景还要核对下述单连接及操作证据。单个场景包不能证明整批的前后置检测或手机释放。
 
 ### 故障证据
 
-复验 `cancellation`、`write-reject`、`ccc-enable-reject` 和 `ccc-disable-reject` 时，[离线证据核验器](../../tools/rf/evidence.py)会结合 `driver/record.json` 中的 `peer_hold`、`completed_handoffs` 与 `fixture.json` 中的单轨 `nrfix gatt` 终态记录，核对原始故障规则、挂起事件、处理决定及终态 `outcome` / `att_code`。
-有序交接记录、分阶段回执和应用的 `action-ledger` 必须指向同一次操作。`cancellation` 中，外设完成挂起的第一笔读取（`outcome=1`），应用取消排队的第二笔读取。`write-reject` 中，首次挂起的写等待必须收到 ATT 拒绝（`outcome=2`、`att_code=14`），重试必须成功。超时或残缺记录无法证明外设拒绝了操作。
+四类故障场景都要按摘要匹配冻结 Profile，重建预期计划，核对完整 App 执行步骤，从原始回执重新切出阶段并复用在线逻辑推导观察结果，最后与封存内容比较。只核对哈希和拓扑快照，不能证明实际发生了拒绝、恢复或收值。
+
+**每个故障场景只允许一次连接。** 仅 `cancellation`、`write-reject`、`ccc-enable-reject` 和 `ccc-disable-reject` 使用 `nrfix gatt --persistent false`。按 `nrfix` 默认的持续会话行为，DK 断链后会恢复广播，新连接可在同一 `generation` 内复用 `conn_id`。这两个字段只能标识租约中的连接槽，不能唯一标识一次连接。关闭持续广播后，DK 断链即回到空闲态；即使两个编号完全相同，[控制器](../../tests/peripherals/nrf52840/nrfix_controller.py)也拒绝第二个 `peer-connected`。其他场景（包括 `recovery` 和 `recovery-ten`）保留自动恢复广播的行为。`fixture.json` 中的 `persistent: false` 是 JSON 布尔值，记录宿主启动选项，不是外设回传的字段。
+
+[运行时检查](../../tools/rf/peer_hold.py)与[离线核验器](../../tools/rf/evidence.py)对 `driver/record.json` 中的 `peer_hold` 使用同一套规则：
+
+- 脱敏的 `connected`、`held` 和 `terminal` 必须对应同一 `conn_id` 和租约 `generation`，`timestamp_us` 不得倒退。挂起事件、完成事件与宿主的 hold 动作必须使用同一 `seq`。`arm-fault` 与 `resolve-fault` 各自需要 ACK；ACK 只标识命令，不能证明射频结果，解决命令的 ACK 和终态允许任一先到。
+- 核对 `fault-held.operation` 的实际操作，按本轮检测的 `handles` 将角色映射到目标句柄。CCC 写入的目标是 CCCD，不是特征值。核对 `value_len`：读取为零，写入为声明的载荷长度，CCC 为两字节。`requested_hex` 仅表示请求意图（`value_capture: "length-only"`），`nrfix-gatt-v1` 事件不回传挂起请求的实际字节。
+- `fault-completed` 的 `decision`、数字 `outcome` 和 `att_code` 必须一致。`cancellation` 中，外设提交第一笔读取（`commit`、`1`、`0`），应用取消排队的第二笔读取。三个拒绝场景要求 `reject`、`2`、`14`。超时不能证明外设拒绝了操作。
+
+[场景观测模块](../../tools/rf/observations/)单独核对应用的分阶段回执和 `action-ledger`。在 `write-reject` 中，首次挂起的写等待必须以外设给出的 ATT 状态失败，原值保持不变；重试必须成功，且读回值与写入内容一致。
+
+离线复验核对 `session_id`，将 `completed_handoffs` 与 `fixture.json` 中有序的 `host_actions` 逐项核对，将冻结的 `fault_target` 与应用拓扑及写入场景的输入对照，并检查 `advertising_event` 与 `closing_inspection` 的 `generation` 和 `database_epoch` 一致。包含故障场景的批次还要求前置检测、故障场景关闭检测与后置检测的句柄表一致。每个场景开启一个 DK 租约，代次递增一次（回绕跳过零）；`inspect` 不推进代次。
+
+失败记录和历史候选证据原样保留。缺少必要证据的旧包不能通过当前核验，不得补写字段或复用输出目录。
 
 ## 6. 独立移动端 RF 探针
 

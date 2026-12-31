@@ -111,6 +111,66 @@ fn closed_sender_before_typed_wait_returns_transport_fault() {
     });
 }
 
+#[tokio::test]
+async fn cancellation_inbox_is_bounded_independently_and_progresses_before_native_receipts() {
+    use std::task::{Context, Waker};
+
+    let (inbox_tx, mut inbox_rx) = tokio::sync::mpsc::unbounded_channel();
+    let actor = ActorHandle {
+        inbox_tx,
+        ..ActorHandle::test_dummy()
+    };
+    // A full Begin queue must not starve cancellation. The test handle has one slot per pool.
+    let _begin = actor.cmd_permits.try_acquire().unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut first = Box::pin(actor.request_cancellation(1.into()));
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    drop(first);
+    // The enqueued message, not its caller, must still hold the only control permit.
+    let mut duplicate = Box::pin(actor.request_cancellation(1.into()));
+    let mut other = Box::pin(actor.request_cancellation(2.into()));
+    assert!(duplicate.as_mut().poll(&mut cx).is_pending());
+    assert!(other.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(inbox_rx.len(), 1);
+    drop(inbox_rx.try_recv().unwrap());
+
+    // Poll in reverse order: a newer request must not steal the released slot.
+    assert!(other.as_mut().poll(&mut cx).is_pending());
+    assert!(duplicate.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(inbox_rx.len(), 1);
+    let (native, receipt) = watch::channel(None);
+    match inbox_rx.try_recv().unwrap() {
+        InboxItem::RequestCancellation {
+            command_id, reply, ..
+        } => {
+            assert_eq!(command_id, 1.into());
+            assert!(reply.send(Ok(CancellationStart::Pending(receipt))).is_ok());
+        }
+        _ => panic!("expected duplicate cancellation"),
+    }
+    // No native receipt and no caller polling the reply yet. The actor can still take #2.
+    assert!(other.as_mut().poll(&mut cx).is_pending());
+    match inbox_rx.try_recv().unwrap() {
+        InboxItem::RequestCancellation {
+            command_id, reply, ..
+        } => {
+            assert_eq!(command_id, 2.into());
+            assert!(
+                reply
+                    .send(Ok(CancellationStart::Answered(CancelOutcome::NotInFlight)))
+                    .is_ok()
+            );
+        }
+        _ => panic!("expected independent cancellation"),
+    }
+    assert!(matches!(
+        other.await,
+        Ok(CancellationStart::Answered(CancelOutcome::NotInFlight))
+    ));
+    assert!(matches!(duplicate.await, Ok(CancellationStart::Pending(_))));
+    drop(native);
+}
+
 #[test]
 fn actor_ask_failure_distinguishes_close_from_unexpected_loss() {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -122,9 +182,7 @@ fn actor_ask_failure_distinguishes_close_from_unexpected_loss() {
             let (inbox_tx, inbox_rx) = tokio::sync::mpsc::unbounded_channel();
             let actor = ActorHandle {
                 inbox_tx,
-                cmd_permits: Arc::new(tokio::sync::Semaphore::new(1)),
-                ingress_permits: crate::runtime::IngressPermits::new(1, 1),
-                shutdown_token: tokio_util::sync::CancellationToken::new(),
+                ..ActorHandle::test_dummy()
             };
             let lifecycle = Arc::new(RuntimeLifecycle::new());
             let control = OperationControl {

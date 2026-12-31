@@ -65,13 +65,15 @@ def react_native_types() -> Path:
 
 
 # Relative to the generated project's own directory: without `baseUrl` (deprecated in TypeScript 6)
-# a `paths` entry resolves from the config that declares it. Only the three resolutions a consumer
-# supplies are mapped; everything else resolves the ordinary way.
+# a `paths` entry resolves from the config that declares it. The shared TSX also needs the
+# host's native RSD export because this paths map replaces the example's rather than merging it.
 def resolutions() -> dict[str, Path]:
     return {
         "@blengine/react-native-bleng": PACKAGE_SOURCE,
         "react": HOST_NODE_MODULES / "@types/react/index.d.ts",
         "react-native": react_native_types(),
+        "react-strict-dom": HOST_NODE_MODULES
+        / "react-strict-dom/dist/native/index.d.ts",
     }
 
 

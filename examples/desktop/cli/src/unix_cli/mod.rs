@@ -11,7 +11,7 @@ use bleng_server::serve;
 
 use crate::agent;
 use crate::client::{self, Session};
-use crate::{CliError, OPERATION_TIMEOUT_MS, default_socket_path};
+use crate::{CliError, OPERATION_TIMEOUT_MS, default_socket_path, diagnostic_json};
 
 mod args;
 mod gatt;
@@ -55,10 +55,26 @@ pub(crate) async fn run(command: UnixCommand) -> Result<(), CliError> {
     }
 }
 
-pub(crate) async fn cmd_status(socket: PathBuf) -> Result<(), CliError> {
-    let report = client::status(&socket)
-        .await
-        .map_err(|error| CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")))?;
+pub(crate) async fn cmd_status(socket: PathBuf, json: bool) -> Result<(), CliError> {
+    let report = client::status(&socket).await.map_err(|error| match error {
+        // Protocol errors can quote an entire frame; daemon errors carry arbitrary text.
+        client::ClientError::Protocol(_) | client::ClientError::Daemon(_) if json => {
+            CliError::Serve("daemon status handshake failed".to_owned())
+        }
+        _ => CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")),
+    })?;
+    if json {
+        // Hello identifies the platform, not the daemon's backend choice.
+        let mut summary = diagnostic_json(
+            None,
+            report.platform,
+            report.contract_version,
+            &report.adapter,
+        );
+        summary["scanActive"] = report.scan_session.is_some().into();
+        println!("{summary}");
+        return Ok(());
+    }
     println!("client id: {}", report.client_id);
     println!("platform: {}", report.platform);
     println!("adapter: {}", report.adapter.state);

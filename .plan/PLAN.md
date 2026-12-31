@@ -531,6 +531,8 @@ pub trait BleEventSink: Send + Sync {
 
 Tauri v2 用 `init(BackendChoice)` 在 Rust 内装配 `Bleng`，不经 daemon、wire、UniFFI 或 Node/napi。macOS/iOS 共用 Apple backend；Android 由插件的 `android/` 子工程注册平台入口并在打开前交付 Context。插件提供 typed command、pull/batch、显式 detach 和权限声明。扫描以 `reason: "failed"` 结束时，[终态事件](../integrations/tauri-plugin-bleng/src/views.rs)携带结构化 `failure`，原 `error` 字符串保留为 `failure.message` 的诊断别名。资源按窗口/session 隔离，`shutdown` 需额外管理权限。关闭实例不可复用。Tauri Rust 宿主可在 `shutdown` 完成后调用 `reopen`，通过同一 `ResourceScope` 创建新 owner。该 scope 只延续扫描、连接、GATT 会话和订阅的 ID 序列，外设句柄仍限原 backend。`examples/tauri-quickstart` 只带自己的最小 UI；`tests/consumers/tauri-bleng` 是自动化工作台。平台分别取证。
 
+**共享界面与 Agent 边界（2026-12-31）：** `frontends/workbench-ui` 以 React Strict DOM 共享 RN、浏览器和 Tauri 的展示组件，纯状态投影归 `frontends/scene-contract`。运行时仍由各宿主持有。Web 使用既有同源 daemon，并不因共享组件而具备浏览器直连 BLE 的能力。`bleng-desktop mcp` 在同一 CLI 内以 Rust 提供 MCP stdio，供 DeepSeek Harness 等客户端使用，不另发服务端或 Python 包，也不改变 `serve --stdio` 的线协议。默认只提供编译时投影的目录和显式 fake 诊断，无 Python、Pixi 或源码树依赖。可由启动参数授权读取指定 daemon 状态。只有显式指定可信开发仓库并批准证据目录或离线任务时才委托原有 RF 验证器或 Just 配方；不新增 RF runner。模型不能决定清理或 RF 验收结论，设备操作仍由原有受管流程负责。
+
 #### 5.7.1 本地 daemon / server 模式（浏览器 / 编辑器插件客户端）
 
 **协议与取消：** 每个操作按所属客户端和请求身份登记，取消走独立控制路径，不得因等待前一请求而阻塞，也不得误中已离开作用域或复用编号的操作。掉线、超时与显式取消分别结算；详见 [桌面请求取消](../docs/research/cross-cutting/desktop-request-cancellation.md)。WebSocket 用 `bleng-token.` 子协议传递认证信息。

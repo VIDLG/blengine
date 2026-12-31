@@ -41,6 +41,7 @@ JSON_MANIFESTS = (
 )
 
 NPM_LOCKFILES = (
+    "examples/react-native-bleng-quickstart/package-lock.json",
     "integrations/react-native-bleng/package-lock.json",
     "tests/consumers/react-native-bleng/package-lock.json",
 )

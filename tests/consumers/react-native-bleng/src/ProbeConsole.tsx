@@ -1,6 +1,7 @@
 import React from 'react'
 import { Ids } from './ids'
-import { StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, View } from 'react-native'
+import { CommandStrip, WorkbenchNote } from '@blengine/workbench-ui'
 import { CommandButton } from './CommandConsole'
 import type { useManualScan } from './useManualScan'
 
@@ -18,42 +19,30 @@ type Controller = ReturnType<typeof useManualScan>
 export function ProbeConsole({ scan }: { scan: Controller }): React.JSX.Element {
   return (
     <View testID={Ids.probe.console} accessible={false} style={styles.console}>
-      <View testID={Ids.probe.autoStrip} style={styles.row}>
-        <CommandButton identifier={Ids.controls.autoConnect} title="Auto-connect"
-          onPress={() => { void scan.autoConnect() }} disabled={!scan.canAutoConnect} />
-        <CommandButton identifier={Ids.controls.createBond} title="Create bond"
-          onPress={() => { void scan.createBond() }} disabled={!scan.canCreateBond} />
-        <CommandButton identifier={Ids.controls.removeBond} title="Remove bond"
-          onPress={() => { void scan.removeBond() }} disabled={!scan.canRemoveBond} />
-      </View>
-      <View testID={Ids.probe.inventoryStrip} style={styles.row}>
-        <CommandButton identifier={Ids.controls.devicesBonded} title="Bonded inventory"
-          onPress={() => { void scan.queryDevices('bonded') }} disabled={!scan.canQueryInventory} />
-        <CommandButton identifier={Ids.controls.devicesCompanion} title="Companion inventory"
-          onPress={() => { void scan.queryDevices('companion') }} disabled={!scan.canQueryInventory} />
-        {/* Adopt re-addresses one key the last inventory reported. It lives on this page with
-            the other capability probes because it is not an observation step, and because the
-            Current run console's height is fixed budget that seventeen scenes depend on. */}
-        <CommandButton identifier={Ids.controls.adoptPeripheral} title="Adopt"
-          onPress={scan.adoptPeripheral} disabled={!scan.canAdopt} />
-        {/* The no-scan path: adopt re-addresses the linked peer by its platform identity, which
-            is a backend operation (it has a wait). It answers `not_found` when the platform does
-            not know the identity, so the scene can assert the platform's own answer. */}
-        <CommandButton identifier={Ids.controls.adoptPlatform} title="Adopt platform"
-          onPress={() => { void scan.adoptPlatform() }} disabled={!scan.canAdoptPlatform} />
-      </View>
-      <Text style={styles.note}>
+      <CommandStrip strip="pairing" data-testid={Ids.probe.autoStrip} controls={Ids.controls}
+        Button={CommandButton} actions={{
+          autoConnect: [scan.canAutoConnect, () => void scan.autoConnect()],
+          createBond: [scan.canCreateBond, () => void scan.createBond()],
+          removeBond: [scan.canRemoveBond, () => void scan.removeBond()],
+        }} />
+      <CommandStrip strip="inventory" data-testid={Ids.probe.inventoryStrip} controls={Ids.controls}
+        Button={CommandButton} actions={{
+          devicesBonded: [scan.canQueryInventory, () => void scan.queryDevices('bonded')],
+          devicesCompanion: [scan.canQueryInventory, () => void scan.queryDevices('companion')],
+          adoptPeripheral: [scan.canAdopt, scan.adoptPeripheral],
+          adoptPlatform: [scan.canAdoptPlatform, () => void scan.adoptPlatform()],
+        }} />
+      <WorkbenchNote size="compact">
         Auto-connect is a standing request: the scene asks while the peer is absent, then proves
         the link appears only after the peer returns. Unsupported is a platform answer. Adopt turns
         one key from the last inventory you listed into a peripheral capability; it connects nothing.
         Adopt platform re-addresses the same peer by the platform's own identity, without scanning.
-      </Text>
+      </WorkbenchNote>
     </View>
   )
 }
 
 const styles = StyleSheet.create({
   console: { gap: 3 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
-  note: { color: '#50545a', fontSize: 10, lineHeight: 13 },
+
 })

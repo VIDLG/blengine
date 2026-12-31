@@ -1,14 +1,13 @@
-//! End-to-end check of the CLI as a *front end*.
-//!
-//! These spawn the real `bleng-desktop` binary: `bleng-desktop status` talks to a `bleng-desktop serve`
-//! daemon over its Unix socket, so argument parsing, the client codec and the
-//! daemon handshake are all exercised together, across a process boundary.
+//! Process-boundary diagnostics: `doctor` opens the fake locally and `status` talks
+//! to a running fake daemon over its Unix socket.
 
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
 
 /// Cargo builds the binary and points this at it for integration tests.
 const BLENG_DESKTOP: &str = env!("CARGO_BIN_EXE_bleng-desktop");
@@ -27,6 +26,55 @@ fn wait_for_socket(path: &Path) -> bool {
         std::thread::sleep(Duration::from_millis(25));
     }
     false
+}
+
+fn diagnostic(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "diagnostic failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).expect("exactly one JSON document on stdout")
+}
+
+fn fake_adapter() -> Value {
+    json!({
+        "state": "poweredOn",
+        "scanAuthorization": "authorized",
+        "connectionAuthorization": "authorized",
+    })
+}
+
+#[test]
+fn doctor_reports_the_fake_adapter_and_checked_cleanup() {
+    let mut doctor = Command::new(BLENG_DESKTOP);
+    doctor.args(["doctor", "--backend", "fake"]);
+    let human = doctor.output().expect("run bleng-desktop doctor");
+    assert!(human.status.success());
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    for expected in [
+        "backend: fake",
+        "adapter state: PoweredOn",
+        "adapter name:",
+        "cleanup:",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing `{expected}` in:\n{stdout}"
+        );
+    }
+
+    let output = doctor.arg("--json").output().expect("run doctor --json");
+    assert_eq!(
+        diagnostic(&output),
+        json!({
+            "backend": "fake",
+            "platform": "test",
+            "contractVersion": bleng_core::BLENG_CONTRACT_VERSION,
+            "adapter": fake_adapter(),
+            "cleanup": {"callbacks": 0, "connections": 0, "pending_io": 0, "peripherals": 0},
+        })
+    );
 }
 
 #[test]
@@ -55,11 +103,10 @@ fn status_reports_a_running_daemon() {
         panic!("the daemon never bound {}", socket.display());
     }
 
-    let output = Command::new(BLENG_DESKTOP)
-        .args(["status", "--socket"])
-        .arg(&socket)
-        .output()
-        .expect("run bleng-desktop status");
+    let mut status = Command::new(BLENG_DESKTOP);
+    status.args(["status", "--socket"]).arg(&socket);
+    let output = status.output().expect("run bleng-desktop status");
+    let json = status.arg("--json").output().expect("run status --json");
 
     let _ = daemon.kill();
     let _ = daemon.wait();
@@ -82,6 +129,66 @@ fn status_reports_a_running_daemon() {
             "missing `{expected}` in:\n{stdout}"
         );
     }
+    assert_eq!(
+        diagnostic(&json),
+        json!({
+            "backend": null,
+            "platform": "test",
+            "contractVersion": bleng_core::BLENG_CONTRACT_VERSION,
+            "adapter": fake_adapter(),
+            "scanActive": false,
+        })
+    );
+}
+
+#[test]
+fn status_json_requires_a_running_daemon() {
+    let output = Command::new(BLENG_DESKTOP)
+        .args(["status", "--json", "--socket"])
+        .arg(socket_path("missing"))
+        .output()
+        .expect("run status without a daemon");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
+#[tokio::test]
+async fn status_json_does_not_echo_an_unexpected_frame_on_stderr() {
+    use bleng_server::frame::ServerCodec;
+    use bleng_wire::{ClientRequest, ServerFrame};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::UnixListener;
+    use tokio_util::codec::Framed;
+
+    let socket = socket_path("unexpected");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut status = Command::new(BLENG_DESKTOP);
+    status.args(["status", "--json", "--socket"]).arg(&socket);
+    let client = tokio::task::spawn_blocking(move || status.output().unwrap());
+    let session = "123456789";
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut frames = Framed::new(stream, ServerCodec::new());
+        assert!(matches!(
+            frames.next().await,
+            Some(Ok(ClientRequest::Hello { .. }))
+        ));
+        frames
+            .send(ServerFrame::ScanStarted {
+                session: session.into(),
+            })
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("status handshake");
+    let output = client.await.unwrap();
+    let _ = std::fs::remove_file(&socket);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.is_empty() && !stderr.contains(session), "{stderr}");
 }
 
 #[test]
@@ -107,7 +214,7 @@ fn help_lists_every_command() {
         .expect("run bleng-desktop --help");
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    for expected in ["serve", "status", "scan", "doctor"] {
+    for expected in ["serve", "status", "scan", "doctor", "mcp"] {
         assert!(stdout.contains(expected), "help is missing `{expected}`");
     }
 }

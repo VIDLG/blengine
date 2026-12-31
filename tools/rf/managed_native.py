@@ -14,8 +14,6 @@ device and a single-protocol Rust/Embassy `nrfix` DK-A:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import math
 import sys
 import time
@@ -23,6 +21,7 @@ import traceback
 import uuid
 from builtins import BaseExceptionGroup
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +33,9 @@ from tests.peripherals.nrf52840.nrfix_controller import (
     require_clean_close,
 )
 from tools.io import host_command
+from tools.io.capture import publish_new_json
 from tools.io.digest import sha256_file
-from tools.io.evidence_io import check_deadline, require
+from tools.io.evidence_io import check_deadline, require, strict_json
 from tools.local_config import LOCAL_CONFIG_PATH, PROJECT_ROOT
 from tools.platform.ios.device import canonical_physical_udid
 from tools.rf import android_session, evidence, ios_runner, targets
@@ -48,6 +48,11 @@ from tools.rf.inproc_driver import (
     Surface,
 )
 from tools.rf.native_codec import PROFILES_DIR, hex_digest
+from tools.rf.peer_hold import (
+    fault_handle,
+    require_fault_close,
+    require_scene_generation,
+)
 
 DEFAULT_SCENE_TIMEOUT_SECONDS = 600.0
 DEFAULT_PREPARATION_SECONDS = 60.0
@@ -83,7 +88,7 @@ def inspect_dk(spec: GattOwnerSpec, *, timeout: float = 30.0) -> dict[str, Any]:
         merge_stderr=False,
     )
     try:
-        doc = json.loads(result.stdout)
+        doc = strict_json(result.stdout.encode("utf-8"))
     except ValueError as error:
         raise RuntimeError(f"nrfix inspect returned invalid JSON: {error}") from error
     require_clean_close(doc, "nrfix inspect")
@@ -235,6 +240,7 @@ def _run_one_scene(
     session: ios_runner.IosSceneSession | android_session.AndroidSceneSession,
     spec: GattOwnerSpec,
     profile_path: Path,
+    preflight: dict[str, Any],
     scene: evidence.SceneEvidence,
     scene_dir: Path,
     device_sha256: str,
@@ -244,10 +250,27 @@ def _run_one_scene(
     check_deadline(deadline)
     scene_dir.mkdir(parents=True, mode=0o700, exist_ok=False)
     profile = load_profile_view(profile_path)
-    profile_sha256 = hashlib.sha256(profile_path.read_bytes()).hexdigest()
+    profile_sha256 = sha256_file(profile_path)
     subscription, gatt, service_data, local_name = targets.derive_profile_targets(
         profile, scene
     )
+    fault_target = None
+    if scene.kind in evidence.FAULT_KINDS:
+        # A DK reconnect reuses conn_id within the same generation. A fault must
+        # run on one link, without changing later recovery scenes in this batch.
+        spec = replace(spec, persistent=False)
+        scene_index = args.order.index(scene.name)
+        require(
+            profile_sha256 == preflight["profile_sha256"],
+            "fault profile changed after preflight",
+        )
+        operation, role, _ = evidence.FAULT_SPECS[scene.kind]
+        fault_handle(preflight.get("handles"), operation, role)
+        fault_target = subscription if operation == "ccc" else gatt
+        assert fault_target is not None
+        fault_target = {
+            k: v for k, v in fault_target.items() if k in ("uuid", "mode", "write")
+        }
     manufacturer_data = targets.advertising_manufacturer_data(profile)
     run_id = str(uuid.uuid4())
     driver_dir = scene_dir / "driver"
@@ -312,10 +335,16 @@ def _run_one_scene(
             scan_authority()
 
     with NrfixGattController(spec) as controller:
+        if fault_target is not None:
+            controller.handles = dict(preflight["handles"])
         check_deadline(deadline)
         adv_event = controller.wait_advertising(
             timeout=min(30.0, max(1.0, deadline - time.monotonic()))
         )
+        if fault_target is not None:
+            require_scene_generation(
+                preflight, scene_index, adv_event.get("generation")
+            )
         driver.require_handoff(
             platform=args.platform,
             candidate=session.candidate,
@@ -343,11 +372,8 @@ def _run_one_scene(
             },
         )
         require_scene_checkpoint()
-        closing = require_clean_close(
-            controller.finish(
-                timeout=min(75.0, max(10.0, deadline - time.monotonic()))
-            ),
-            f"{scene.name} nrfix gatt",
+        closing = controller.finish(
+            timeout=min(75.0, max(10.0, deadline - time.monotonic()))
         )
         fixture_doc = {
             "protocol": "nrfix-gatt-v1",
@@ -357,6 +383,25 @@ def _run_one_scene(
             "host_actions": list(driver._host_actions),
             "closing_inspection": closing,
         }
+        if fault_target is not None:
+            fixture_doc["fault_target"] = fault_target
+            fixture_doc["session_id"] = session.session_id
+            fixture_doc["persistent"] = spec.persistent
+        try:
+            require_clean_close(closing, f"{scene.name} nrfix gatt")
+            if fault_target is not None:
+                require_fault_close(adv_event, closing)
+                evidence.require_fault_inspection(
+                    preflight, closing, scene_index, scene.name
+                )
+        except RuntimeError as error:
+            if fault_target is not None:
+                # Keep the actual close alongside the App record, without sealing a pass.
+                try:
+                    publish_new_json(scene_dir / "fixture.json", fixture_doc)
+                except (OSError, TypeError, ValueError) as publication:
+                    error.add_note(f"fixture witness publication failed: {publication}")
+            raise
 
     bundle = evidence.publish_scene_bundle(
         scene_dir,
@@ -458,6 +503,7 @@ def run_managed(args: argparse.Namespace) -> dict[str, Any]:
                 session=session,
                 spec=spec,
                 profile_path=profile_path,
+                preflight=preflight,
                 scene=scene,
                 scene_dir=args.output / scene_name,
                 device_sha256=device_sha256,
@@ -503,6 +549,10 @@ def run_managed(args: argparse.Namespace) -> dict[str, Any]:
             raise cleanup_error
 
     postflight = inspect_dk(spec)
+    if any(evidence.SCENES[name].kind in evidence.FAULT_KINDS for name in args.order):
+        evidence.require_fault_inspection(
+            preflight, postflight, len(args.order) - 1, "postflight"
+        )
     document = evidence.publish_session_bundle(
         args.output,
         session_id=session.session_id,

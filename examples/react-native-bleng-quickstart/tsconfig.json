@@ -1,6 +1,12 @@
 {
   "compilerOptions": {
-    "jsx": "react-jsx",
+    "jsx": "react-native",
+    "customConditions": ["react-native"],
+    "paths": {
+      "react": ["./node_modules/@types/react/index.d.ts"],
+      "react-native": ["./node_modules/react-native/types_generated/index.d.ts"],
+      "react-strict-dom": ["./node_modules/react-strict-dom/dist/native/index.d.ts"]
+    },
     "strict": true,
     "noEmit": true,
     "moduleResolution": "bundler",
@@ -8,5 +14,5 @@
     "module": "ESNext",
     "skipLibCheck": true
   },
-  "include": ["src"]
+  "include": ["src", "../../frontends/workbench-ui/src"]
 }

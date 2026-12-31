@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
+import { isBlengError } from '@blengine/react-native-bleng'
 
 export interface HarnessNode {
   text?: () => string
@@ -10,35 +11,55 @@ export interface HarnessNode {
 const nodes = new Map<string, HarnessNode>()
 let resetHandler: (() => void) | undefined
 let currentEpoch = 0
-let epochWaiters: Array<{ target: number; resolve: () => void }> = []
+let pendingEpoch: number | undefined
+let mountedClose: (() => Promise<void> | undefined) | undefined
 const pendingCentralCloses = new Set<Promise<void>>()
+const listeners = new Set<() => void>()
+// No successor epoch can prove that a previous owner was retired cleanly.
+let resetFailure: string | undefined
 
-export function trackPendingCentralClose(closing: Promise<void>): void {
-  const settled = closing.catch(() => {})
-  pendingCentralCloses.add(settled)
-  void settled.finally(() => {
-    pendingCentralCloses.delete(settled)
-  })
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
 }
 
-async function awaitPendingCentralCloses(timeoutMs: number): Promise<boolean> {
-  if (pendingCentralCloses.size === 0) return true
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let timedOut = false
-  try {
-    await Promise.race([
-      Promise.allSettled(Array.from(pendingCentralCloses)),
-      new Promise<void>(resolve => {
-        timer = setTimeout(() => {
-          timedOut = true
-          resolve()
-        }, timeoutMs)
-      }),
-    ])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
+function changed(): void {
+  for (const listener of listeners) listener()
+}
+
+export function harnessResetFailure(): string | undefined {
+  return resetFailure
+}
+
+export function failHarnessRetirement(detail: string): void {
+  resetFailure ??= detail
+  changed()
+}
+
+export function harnessOwnerAvailable(): boolean {
+  return resetFailure === undefined && pendingEpoch === undefined && pendingCentralCloses.size === 0
+}
+
+export function useHarnessOwnerAvailable(): boolean {
+  return useSyncExternalStore(subscribe, harnessOwnerAvailable)
+}
+
+export function closeErrorText(cause: unknown): string {
+  return isBlengError(cause)
+    ? `${cause.code}: ${cause.message}`
+    : cause instanceof Error ? cause.message : String(cause)
+}
+
+export function trackPendingCentralClose(closing: Promise<void>): void {
+  if (pendingCentralCloses.has(closing)) return
+  pendingCentralCloses.add(closing)
+  const finish = (failure?: string): void => {
+    if (!pendingCentralCloses.delete(closing)) return
+    if (failure !== undefined) failHarnessRetirement(`central close failed: ${failure}`)
+    else changed()
   }
-  return !timedOut
+  void closing.then(() => finish(), cause => finish(closeErrorText(cause)))
+  changed()
 }
 
 export function registerHarnessNode(id: string, node: HarnessNode): void {
@@ -53,48 +74,67 @@ export function getHarnessNode(id: string): HarnessNode | undefined {
   return nodes.get(id)
 }
 
+/** Test isolation only. A scene reset, remount or watcher restart must never clear a failed drain. */
 export function clearHarnessRegistry(): void {
   nodes.clear()
+  pendingCentralCloses.clear()
+  pendingEpoch = undefined
+  mountedClose = undefined
+  currentEpoch = 0
+  resetFailure = undefined
 }
 
 export function setHarnessResetHandler(handler: (() => void) | undefined): void {
   resetHandler = handler
 }
 
-export function notifyHarnessEpochMounted(epoch: number): void {
+export function notifyHarnessEpochMounted(
+  epoch: number, readClose?: () => Promise<void> | undefined,
+): () => void {
   currentEpoch = epoch
-  const remaining: typeof epochWaiters = []
-  for (const waiter of epochWaiters) {
-    if (epoch >= waiter.target) {
-      waiter.resolve()
-    } else {
-      remaining.push(waiter)
-    }
+  mountedClose = readClose
+  if (pendingEpoch !== undefined && epoch >= pendingEpoch) pendingEpoch = undefined
+  changed()
+  return () => {
+    if (mountedClose === readClose) mountedClose = undefined
   }
-  epochWaiters = remaining
+}
+
+// One deadline covers both the React commit and every close registered during that commit.
+export function awaitHarnessRetirement(timeoutMs = 5_000): Promise<boolean> {
+  if (resetFailure !== undefined) return Promise.resolve(false)
+  // A plan can join a mounted workbench without resetting it. Observe the actual receipt,
+  // including a manual close that settled before this plan or tap reached the barrier.
+  const closing = mountedClose?.()
+  if (closing) trackPendingCentralClose(closing)
+  if (harnessOwnerAvailable()) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const unsubscribe = subscribe(() => {
+      if (resetFailure === undefined && !harnessOwnerAvailable()) return
+      unsubscribe()
+      clearTimeout(timer)
+      resolve(harnessOwnerAvailable())
+    })
+    const timer = setTimeout(() => {
+      failHarnessRetirement(pendingCentralCloses.size > 0 ? 'central close timed out' : 'remount timed out')
+    }, timeoutMs)
+  })
 }
 
 export async function resetHarnessSurface(timeoutMs = 5_000): Promise<boolean> {
-  if (!resetHandler) return awaitPendingCentralCloses(timeoutMs)
-  const targetEpoch = currentEpoch + 1
-  const committed = new Promise<boolean>(resolve => {
-    const waiter = {
-      target: targetEpoch,
-      resolve: () => {
-        clearTimeout(timer)
-        resolve(true)
-      },
+  if (resetFailure !== undefined) return false
+  // Publish the fence before requesting React work. A second caller (including a plan
+  // skipping its own reset) must not enter between the request and unmount cleanup.
+  if (resetHandler && pendingEpoch === undefined) {
+    pendingEpoch = currentEpoch + 1
+    changed()
+    try {
+      resetHandler()
+    } catch (cause) {
+      failHarnessRetirement(`remount failed: ${closeErrorText(cause)}`)
     }
-    const timer = setTimeout(() => {
-      epochWaiters = epochWaiters.filter(entry => entry !== waiter)
-      resolve(false)
-    }, timeoutMs)
-    epochWaiters.push(waiter)
-  })
-  resetHandler()
-  const remounted = await committed
-  const closesDrained = await awaitPendingCentralCloses(timeoutMs)
-  return remounted && closesDrained
+  }
+  return awaitHarnessRetirement(timeoutMs)
 }
 
 /**

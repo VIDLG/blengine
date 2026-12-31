@@ -26,7 +26,7 @@ from pathlib import Path
 import tomllib
 
 from tools.packaging import android_aar
-from tools.packaging.bump_version import check_version_sync
+from tools.packaging.bump_version import NPM_LOCKFILES, check_version_sync
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
@@ -36,10 +36,7 @@ NPM_MANIFESTS = (
     "integrations/react-native-bleng/package.json",
     "integrations/tauri-plugin-bleng/guest-js/package.json",
 )
-NPM_LOCKFILES = (
-    "integrations/react-native-bleng/package-lock.json",
-    "tests/consumers/react-native-bleng/package-lock.json",
-)
+
 GRADLE_PUBLICATIONS = ("crates/bleng-ffi/android/bindings/build.gradle.kts",)
 PUBSPEC_MANIFESTS = ("integrations/flutter-bleng/pubspec.yaml",)
 # The standalone workspaces (the Tauri plugin and the two apps) are not members of the root

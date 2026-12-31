@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type {
   BlengAdapterSnapshot, BlengCancelOutcome, BlengCharacteristicProperties, BlengConnection,
@@ -77,7 +77,7 @@ beforeEach(() => {
 })
 
 async function press(id: string) {
-  await act(async () => { fireEvent.press(screen.getByTestId(id)) })
+  await userEvent.press(screen.getByTestId(id))
 }
 
 const fact = (key: string): string | null => {
@@ -194,7 +194,7 @@ it('keeps an accepted submission visible when its wait never settles', async () 
   await linked({
     beginQueryMtu: () => ({ wait, cancel: jest.fn() }),
   })
-  await act(async () => { fireEvent.press(screen.getByTestId('mtu-query')) })
+  await press('mtu-query')
   expect(fact('mtu')).toBe('pending')
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/mtu-query: succeeded/)

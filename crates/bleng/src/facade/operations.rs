@@ -42,12 +42,12 @@ impl<K> CancelHandle<K> {
 
     /// Requests cancellation without consuming the result; no remote rollback.
     pub async fn cancel(&self) -> Result<CancelOutcome, BlengError> {
-        let control = self.control.clone();
-        let command_id = self.command_id;
+        // Cancellation uses only runtime-independent channels. Keep backpressure on
+        // the caller rather than spawning a private task per waiting producer.
         let outcome = cancel_outcome(
-            self.owner
-                .run_task(async move { control.cancel(command_id).await })
-                .await?
+            self.control
+                .cancel(self.command_id)
+                .await
                 .map_err(BlengError::from),
         )?;
         match outcome {

@@ -203,7 +203,7 @@ impl DeliveryState {
 
 /// One owner/command-bound, single-pending-pull scan observation endpoint.
 pub struct ScanDelivery {
-    start_command_id: CommandId,
+    pub(super) start_command_id: CommandId,
     state: Mutex<DeliveryState>,
     changed: Notify,
     start_failed_notify: Notify,

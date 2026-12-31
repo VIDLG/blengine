@@ -1,8 +1,7 @@
 //! First-party `bleng-desktop` CLI/server.
 //!
-//! One binary, two shapes: a one-shot CLI (`scan`, `doctor`, `status`) and a
-//! `serve` daemon (Unix socket, stdio, and/or loopback HTTP + WebSocket) that
-//! reuses the same `Bleng` engine.
+//! One binary: one-shot commands, the `serve` daemon and the `mcp` stdio adapter.
+//! MCP and the daemon use different protocols; both reuse the same engine API.
 //!
 //! The app-facing surface is `bleng::Bleng`; this binary never touches
 //! `BackendGate` or the UniFFI layer directly. `status` is a pure front end: it talks to
@@ -16,7 +15,8 @@ use std::time::Duration;
 use bleng::lanes::{LaneSubmissionError, ScanEvent};
 use bleng::{BackendChoice, Bleng, BlengError, ProviderError};
 use bleng_core::{
-    AdvertisementObservation, BackendCapabilities, BackendError, BluetoothUuid, ScanOptions,
+    AdapterSnapshot, AdvertisementObservation, BackendCapabilities, BackendError, BluetoothUuid,
+    Platform, ScanOptions,
 };
 use bleng_server::serve::{self, OwnerSource};
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -25,6 +25,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 mod agent;
 #[cfg(unix)]
 mod client;
+mod mcp;
 mod signal;
 #[cfg(unix)]
 mod unix_cli;
@@ -42,13 +43,15 @@ const DEFAULT_GRACE_MS: u64 = 15_000;
 #[derive(Parser)]
 #[command(
     name = "bleng-desktop",
-    about = "Desktop BLE CLI/server sample (macOS-first)",
+    about = "BLEngine desktop CLI, daemon and MCP server (macOS-first)",
     long_about = "`scan` and `doctor` open their own BLE engine. The `serve` daemon shares one \
                   engine with local clients such as `discover` and `gatt`.
 
 Carriers: a Unix domain socket (default), stdin/stdout for editor plugins, and a \
 loopback dashboard + WebSocket for browsers. Every carrier speaks the same typed \
 protocol, so a client can move between them and reattach.
+
+`mcp` speaks MCP over stdio instead of the daemon protocol.
 
 `fake` is a development backend: it never touches a radio and is not RF evidence.",
     disable_help_subcommand = true
@@ -68,6 +71,8 @@ enum Command {
     Status(StatusArgs),
     /// Share one BLE engine with local clients
     Serve(ServeArgs),
+    /// Serve local diagnostics over Model Context Protocol stdio (no radio by default)
+    Mcp(mcp::McpArgs),
     #[cfg(unix)]
     #[command(flatten)]
     Unix(unix_cli::UnixCommand),
@@ -115,6 +120,9 @@ impl ScanArgs {
 struct DoctorArgs {
     #[arg(long, value_parser = BackendChoice::parse, default_value = "apple")]
     backend: BackendChoice,
+    /// Emit one JSON diagnostic with checked cleanup counts
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -122,6 +130,9 @@ struct StatusArgs {
     /// Unix domain socket of the running daemon
     #[arg(long)]
     socket: Option<PathBuf>,
+    /// Emit one JSON diagnostic without names or identifiers
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -225,6 +236,7 @@ async fn run(command: Command) -> Result<(), CliError> {
         Command::Doctor(args) => cmd_doctor(args).await,
         Command::Status(args) => cmd_status(args).await,
         Command::Serve(args) => cmd_serve(args).await,
+        Command::Mcp(args) => mcp::run(args).await,
         #[cfg(unix)]
         Command::Unix(command) => unix_cli::run(command).await,
         Command::Help => {
@@ -257,7 +269,18 @@ async fn cmd_scan(args: ScanArgs) -> Result<(), CliError> {
     let _ = checked_deadline(args.timeout, "--timeout")?;
     let (bleng, capabilities) = assemble_bleng(args.backend).await?;
     print_engine_banner(&bleng, &capabilities, args.json);
-    let result = scan_once(&bleng, &args, options).await;
+    let result = scan_once(
+        &bleng,
+        args.timeout,
+        options,
+        |session| {
+            if !args.json {
+                println!("scan started (session {session})");
+            }
+        },
+        |advertisement| print_advertisement(advertisement, args.json),
+    )
+    .await;
     match (result, bleng.shutdown_checked().await) {
         (result, Ok(resources)) => {
             if !args.json {
@@ -278,13 +301,17 @@ pub(crate) fn checked_deadline(secs: u64, flag: &str) -> Result<tokio::time::Ins
         .ok_or_else(|| CliError::Usage(format!("{flag} duration {secs}s is out of range")))
 }
 
-async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Result<(), CliError> {
-    let deadline = checked_deadline(args.timeout, "--timeout")?;
+async fn scan_once(
+    bleng: &Bleng,
+    seconds: u64,
+    options: ScanOptions,
+    started: impl FnOnce(u64),
+    mut observe: impl FnMut(&AdvertisementObservation),
+) -> Result<(), CliError> {
+    let deadline = checked_deadline(seconds, "--timeout")?;
     let scan = bleng.begin_scan_lane(options)?;
     let session = scan.operation.wait(OPERATION_TIMEOUT_MS).await?;
-    if !args.json {
-        println!("scan started (session {})", session.value);
-    }
+    started(session.value);
 
     let mut stopped = false;
     let mut passive_stop_error: Option<String> = None;
@@ -297,7 +324,7 @@ async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Resu
         let remaining = deadline - now;
         match tokio::time::timeout(remaining, scan.delivery.next_event()).await {
             Ok(Ok(ScanEvent::Advertisement { advertisement })) => {
-                print_advertisement(&advertisement, args.json);
+                observe(&advertisement);
             }
             Ok(Ok(ScanEvent::Started { .. })) => {}
             Ok(Ok(ScanEvent::Stopped { result, .. })) => {
@@ -338,24 +365,54 @@ async fn scan_once(bleng: &Bleng, args: &ScanArgs, options: ScanOptions) -> Resu
     Ok(())
 }
 
+/// Allowlist diagnostic fields: the full adapter snapshot includes a local name.
+fn diagnostic_json(
+    backend: Option<BackendChoice>,
+    platform: Platform,
+    contract_version: u32,
+    adapter: &AdapterSnapshot,
+) -> serde_json::Value {
+    serde_json::json!({
+        "backend": backend.map(BackendChoice::label),
+        "platform": platform,
+        "contractVersion": contract_version,
+        "adapter": {
+            "state": adapter.state,
+            "scanAuthorization": adapter.scan_authorization,
+            "connectionAuthorization": adapter.connection_authorization,
+        },
+    })
+}
+
 async fn cmd_doctor(args: DoctorArgs) -> Result<(), CliError> {
     let (bleng, capabilities) = assemble_bleng(args.backend).await?;
-
-    println!("backend: {}", args.backend.label());
-    println!("platform: {:?}", capabilities.platform);
-    println!("contract version: {}", capabilities.contract_version);
-
     let snapshot = bleng.adapter_snapshot();
-    println!("adapter state: {:?}", snapshot.state);
-    println!("scan authorization: {:?}", snapshot.scan_authorization);
-    println!(
-        "connection authorization: {:?}",
-        snapshot.connection_authorization
-    );
-    println!("adapter name: {:?}", snapshot.name);
+    if !args.json {
+        println!("backend: {}", args.backend.label());
+        println!("platform: {:?}", capabilities.platform);
+        println!("contract version: {}", capabilities.contract_version);
+        println!("adapter state: {:?}", snapshot.state);
+        println!("scan authorization: {:?}", snapshot.scan_authorization);
+        println!(
+            "connection authorization: {:?}",
+            snapshot.connection_authorization
+        );
+        println!("adapter name: {:?}", snapshot.name);
+    }
 
     let resources = bleng.shutdown_checked().await?;
-    println!("cleanup: {resources:?}");
+    if args.json {
+        let mut report = diagnostic_json(
+            Some(args.backend),
+            capabilities.platform,
+            capabilities.contract_version,
+            &snapshot,
+        );
+        report["cleanup"] = serde_json::json!(resources);
+        println!("{report}");
+    } else {
+        println!("cleanup: {resources:?}");
+    }
     Ok(())
 }
 
@@ -363,11 +420,11 @@ async fn cmd_status(args: StatusArgs) -> Result<(), CliError> {
     let socket = args.socket.unwrap_or_else(default_socket_path);
     #[cfg(unix)]
     {
-        unix_cli::cmd_status(socket).await
+        unix_cli::cmd_status(socket, args.json).await
     }
     #[cfg(not(unix))]
     {
-        let _ = socket;
+        let _ = (socket, args.json);
         Err(CliError::Serve(
             "`status` requires a Unix domain socket (Unix only)".to_owned(),
         ))

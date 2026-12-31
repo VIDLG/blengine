@@ -56,6 +56,8 @@ UIS: tuple[Ui, ...] = (
             "frontends/dashboard/tsconfig.json",
             "frontends/dashboard/vite.config.ts",
             "frontends/scene-contract",
+            "frontends/workbench-ui/package.json",
+            "frontends/workbench-ui/src",
             "integrations/tauri-plugin-bleng/guest-js",
         ),
     ),

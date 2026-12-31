@@ -243,10 +243,12 @@ fn sink_callback_runs_outside_the_ingress_state_lock() {
 fn close_waits_for_in_flight_delivery() {
     let entered = Arc::new(Barrier::new(2));
     let release = Arc::new(Barrier::new(2));
-    let state = active_state(Arc::new(BlockingSink {
+    let sink = Arc::new(BlockingSink {
         entered: Arc::clone(&entered),
         release: Arc::clone(&release),
-    }));
+    });
+    let retired = Arc::downgrade(&sink);
+    let state = active_state(sink);
     let handle = Arc::new(BackendEventIngressHandle::new(Arc::downgrade(&state)));
 
     let push_handle = Arc::clone(&handle);
@@ -257,6 +259,10 @@ fn close_waits_for_in_flight_delivery() {
     let (closed_tx, closed_rx) = mpsc::channel();
     let close = thread::spawn(move || {
         close_state.close();
+        assert!(
+            retired.upgrade().is_none(),
+            "push still holds the retired sink"
+        );
         closed_tx.send(()).unwrap();
     });
     assert!(closed_rx.recv_timeout(Duration::from_millis(20)).is_err());

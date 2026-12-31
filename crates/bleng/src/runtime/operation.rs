@@ -50,6 +50,21 @@ use super::{
 };
 use crate::waiter::{WaiterError, WaiterOutcome, WaiterSuccess};
 
+/// A restored result is still unclaimed: apply the same owner and deadline precedence
+/// as when polling the original ticket. Only normal close preserves a settlement.
+fn check_wait(
+    phase: RuntimePhase,
+    expired: bool,
+    retained: impl FnOnce() -> bool,
+) -> Result<(), WaiterError> {
+    match phase {
+        RuntimePhase::Faulted => Err(WaiterError::TransportFault),
+        RuntimePhase::Closed if !retained() => Err(WaiterError::Closed),
+        _ if expired => Err(WaiterError::Timeout),
+        _ => Ok(()),
+    }
+}
+
 /// Caller-side handle for one actor-owned operation.
 ///
 /// Dropping the oneshot receiver retires caller delivery, but does not claim
@@ -95,25 +110,14 @@ impl WaiterTicket {
 
             // Check the gate after polling. Only typed settlements survive normal
             // close, which can race ahead of the send for a confirmed completion.
-            match self.lifecycle.phase() {
-                RuntimePhase::Open => {}
-                RuntimePhase::Faulted => return Poll::Ready(Err(WaiterError::TransportFault)),
-                RuntimePhase::Closed => {
-                    let retained = match (&self.submission, &delivery) {
-                        (None, _) => false,
-                        (Some(_), Poll::Ready(result)) => result.is_ok(),
-                        (Some(state), Poll::Pending) => state.is_completed(),
-                    };
-                    if !retained {
-                        return Poll::Ready(Err(WaiterError::Closed));
-                    }
+            check_wait(self.lifecycle.phase(), expired, || {
+                match (&self.submission, &delivery) {
+                    (None, _) => false,
+                    (Some(_), Poll::Ready(result)) => result.is_ok(),
+                    (Some(state), Poll::Pending) => state.is_completed(),
                 }
-            }
-            if expired {
-                Poll::Ready(Err(WaiterError::Timeout))
-            } else {
-                delivery.map(|result| result.unwrap_or(Err(WaiterError::TransportFault)))
-            }
+            })?;
+            delivery.map(|result| result.unwrap_or(Err(WaiterError::TransportFault)))
         });
         loop {
             tokio::select! {
@@ -237,6 +241,7 @@ impl<T: Send + 'static> OperationTicket<T> {
             result_slot: ResultSlot {
                 submission_state,
                 operation: Arc::new(StdMutex::new(SlotInner {
+                    lifecycle: Arc::clone(&self.waiter.lifecycle),
                     state: SlotState::Pending(self),
                     next_claim_id: 0,
                 })),
@@ -258,6 +263,7 @@ impl<T: Send + 'static> OperationTicket<T> {
 }
 
 struct SlotInner<T> {
+    lifecycle: Arc<RuntimeLifecycle>,
     state: SlotState<T>,
     next_claim_id: u64,
 }
@@ -469,8 +475,16 @@ impl<T: Send + 'static> ResultSlot<T> {
                     (next_id, ticket)
                 }
                 SlotState::Ready(ready) => {
+                    let status =
+                        check_wait(slot.lifecycle.phase(), Instant::now() >= deadline, || {
+                            !matches!(ready, Err(WaiterError::Closed))
+                        });
+                    if matches!(status, Err(WaiterError::Timeout)) {
+                        slot.state = SlotState::Ready(ready);
+                        return Ok(ClaimedWait::Ready(Err(WaiterError::Timeout)));
+                    }
                     slot.state = SlotState::Consumed;
-                    return Ok(ClaimedWait::Ready(ready));
+                    return Ok(ClaimedWait::Ready(status.and(ready)));
                 }
                 SlotState::Aborting(id, tx) => {
                     let rx = tx.subscribe();

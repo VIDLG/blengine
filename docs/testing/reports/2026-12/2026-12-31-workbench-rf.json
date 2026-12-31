@@ -1,0 +1,68 @@
+{
+  "flutter-android": {
+    "attempt": "flutter-android-full-01",
+    "count": 18,
+    "generation": [
+      73,
+      91
+    ],
+    "host_sha256": "923a8bdcbde56703bca2a65b1a2e223823dae65eccd10f2804363a89d3e1316a",
+    "phone_released": true,
+    "session_sha256": "41f52fd6043b9c429da44ea123b7cb9caefb139d9f83dbef1a43787e15a22f1f"
+  },
+  "flutter-ios": {
+    "attempt": "flutter-ios-full-01",
+    "count": 18,
+    "generation": [
+      109,
+      127
+    ],
+    "host_sha256": "8cab11f229adfd586f590beefe15ce527e6ff7322cd2f1b3dee3234ed1af997b",
+    "phone_released": true,
+    "session_sha256": "f34d8b5b73940b6c330cd022cb6ca72e5e0ec1f8247dec3805a7b05a6c3ffe44"
+  },
+  "rn-android": {
+    "attempt": "rn-android-full-03",
+    "count": 18,
+    "generation": [
+      55,
+      73
+    ],
+    "host_sha256": "b41794ebd7253e3f13ce470e51562a2c693af9c05557656a5018f4a5ae64a7ab",
+    "phone_released": true,
+    "session_sha256": "6b36c72036c307129b1319c960c997250a9dd702a945ca2d12af15b485ec852b"
+  },
+  "rn-ios": {
+    "attempt": "rn-ios-full-02",
+    "count": 18,
+    "generation": [
+      37,
+      55
+    ],
+    "host_sha256": "f4c9c0669d3afd066e214683c5e91325cf2ae85a4e947d048ec183a82e0b16a1",
+    "phone_released": true,
+    "session_sha256": "c0ad301ab0f32eb43d51228289c4a38dc60684ad050111b1eb505cb8c53e4af4"
+  },
+  "tauri-android": {
+    "attempt": "tauri-android-full-01",
+    "count": 18,
+    "generation": [
+      91,
+      109
+    ],
+    "host_sha256": "d07e7121cdba813914e1f2f86c6021421e366c3d5b07768d4c90449ae3e1347e",
+    "phone_released": true,
+    "session_sha256": "a310fa2b68886d95f62541202dd0f4766d857da373c3beb30549c503ab7c4b75"
+  },
+  "tauri-ios": {
+    "attempt": "tauri-ios-full-01",
+    "count": 18,
+    "generation": [
+      127,
+      145
+    ],
+    "host_sha256": "9fa2a5f6a2c4bfad66a396ab32f58a4abaddea7e2e0a154b5926e48ec9ebf55e",
+    "phone_released": true,
+    "session_sha256": "d09dd6b5a40383ac5b4eef9ed1a8485a742d5a237f61e5bd0391fefea04d89c6"
+  }
+}

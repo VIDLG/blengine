@@ -305,13 +305,12 @@ impl Bleng {
         &self,
         command_id: CommandId,
     ) -> Result<CancelOutcome, BlengError> {
-        let owner = Arc::clone(&self.owner);
-        let result = self
-            .owner
-            .run_task(async move { owner.cancel_operation(command_id).await })
-            .await?
-            .map_err(BlengError::from);
-        cancel_outcome(result)
+        cancel_outcome(
+            self.owner
+                .cancel_operation(command_id)
+                .await
+                .map_err(BlengError::from),
+        )
     }
 
     pub fn begin_initialize(&self) -> Result<Arc<InitializeOperation>, BlengError> {

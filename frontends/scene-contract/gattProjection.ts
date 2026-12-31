@@ -136,3 +136,12 @@ export function isCccdDescriptorTarget(rawTarget: string, cccdUuid: string): boo
   if (canonicalCccd === '') return false
   return normalizeDescriptorTarget(rawTarget, canonicalCccd) === canonicalCccd
 }
+
+/** Echo the bytes actually read from the CCCD. Other descriptors use the declared UTF-8 text. */
+export function descriptorWriteBytes(
+  isCccd: boolean, lastValue: string | undefined, text: string | undefined,
+): Uint8Array | undefined {
+  if (!isCccd) return text ? new TextEncoder().encode(text) : undefined
+  if (lastValue === undefined) return undefined
+  return new Uint8Array(lastValue.match(/.{2}/g)?.map(pair => Number.parseInt(pair, 16)) ?? [])
+}

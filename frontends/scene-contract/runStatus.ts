@@ -1,4 +1,7 @@
+import { gattPropertyFlags, type GattPropertiesLike, type GattTargetStatus } from './gattProjection'
+import type { ScanActivity } from './scanControls'
 import { parseScanFilter } from './scanFilter'
+import type { SceneScanView } from './scanView'
 
 /**
  * The workbench's machine-readable status projection.
@@ -105,6 +108,45 @@ export interface RunStatusInput {
   phyQueryTotal?: number | undefined
   descriptorReadTotal: number
   failureText?: string | undefined
+}
+
+export function scanDisplayFacts(
+  filter: ReturnType<typeof parseScanFilter>,
+  resolution: { status: GattTargetStatus; matches: number; entry?: { properties: GattPropertiesLike } | undefined },
+  run: Readonly<ScanActivity> | undefined,
+  gattReads: number,
+) {
+  return {
+    filterError: filter.error,
+    filterSummary: filter.uuids.length === 0
+      ? 'Filter: none (unfiltered scan)' : `Filter: ${filter.uuids.join(', ')}`,
+    gattTargetStatus: resolution.status,
+    gattTargetMatches: resolution.matches,
+    gattTargetProperties: resolution.entry ? gattPropertyFlags(resolution.entry) : RUN_STATUS_NONE,
+    gattReads,
+    gattReadTotal: run?.readTotal ?? 0,
+    mtuQueryTotal: run?.mtuQueryTotal ?? 0,
+    phyQueryTotal: run?.phyQueryTotal ?? 0,
+    descriptorReadTotal: run?.descriptorReadTotal ?? 0,
+  }
+}
+
+/** Derive the machine surface from the same render facts as the panels. */
+export function workbenchRunStatus(
+  state: string, page: string,
+  scan: ReturnType<typeof scanDisplayFacts> & {
+    view: SceneScanView<unknown, string>; timeoutText: string; filterText: string; gattTarget: string
+  },
+): string {
+  const { view } = scan
+  return encodeRunStatus(runStatusFacts({
+    state, page, view, timeoutText: scan.timeoutText, filterText: scan.filterText,
+    gattTarget: scan.gattTarget, gattMatch: scan.gattTargetStatus, gattProps: scan.gattTargetProperties,
+    gattReads: scan.gattReads, gattReadTotal: scan.gattReadTotal, mtuQueryTotal: scan.mtuQueryTotal,
+    phyQueryTotal: scan.phyQueryTotal, descriptorReadTotal: scan.descriptorReadTotal,
+    // A failed connect is reported only by the scan/link lane, so it leads.
+    failureText: view.error ?? view.notifyError ?? view.gattError,
+  }))
 }
 
 export function runStatusFacts(input: RunStatusInput): RunStatusFacts {

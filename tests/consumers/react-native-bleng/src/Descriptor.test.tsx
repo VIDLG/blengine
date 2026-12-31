@@ -1,5 +1,5 @@
 import React from 'react'
-import { act, fireEvent, render, screen } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent } from '@testing-library/react-native'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import { CCCD_UUID } from '@blengine/scene-contract'
 import type {
@@ -85,7 +85,7 @@ beforeEach(() => {
 })
 
 async function press(id: string) {
-  await act(async () => { fireEvent.press(screen.getByTestId(id)) })
+  await userEvent.press(screen.getByTestId(id))
 }
 
 const fact = (key: string): string | null => {
@@ -198,6 +198,72 @@ it('reads the Events user description and writes Changed as UTF-8', async () => 
   cud.readWait.mockResolvedValue(cud.beginWrite.mock.calls[0][0])
   await press('descriptor-read')
   expect(fact('descriptorValue')).toBe('4368616e676564')
+})
+
+it('settles the old descriptor read without lending its bytes to the new CCCD', async () => {
+  const cccd = descriptorFixture()
+  const cud = descriptorFixture('2901')
+  await linked([cccd.descriptor, cud.descriptor])
+  fireEvent.changeText(screen.getByTestId('descriptor-target'), cud.descriptor.uuid)
+  let finish!: (bytes: Uint8Array) => void
+  cud.readWait.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await press('descriptor-read')
+  fireEvent.changeText(screen.getByTestId('descriptor-target'), CCCD_UUID)
+  expect(screen.getByTestId('descriptor-read')).toBeDisabled()
+  await act(async () => { finish(new Uint8Array([0x41, 0x42])) })
+  expect(screen.getByTestId('action-ledger')).toHaveTextContent(/descriptor-read-wait\|succeeded/)
+  expect(fact('descriptorReadTotal')).toBe('0')
+  expect(fact('descriptor')).toBe('none')
+  expect(fact('descriptorValue')).toBe('none')
+  expect(screen.getByTestId('descriptor-write')).toBeDisabled()
+  await press('descriptor-write')
+  expect(cccd.beginWrite).not.toHaveBeenCalled()
+  cccd.readWait.mockResolvedValue(new Uint8Array([1, 0]))
+  await press('descriptor-read')
+  await press('descriptor-write')
+  expect(cccd.beginWrite).toHaveBeenCalledWith(new Uint8Array([1, 0]))
+})
+
+it.each([
+  ['gatt-target', '', TARGET],
+  ['descriptor-target', '2901', CCCD_UUID],
+])('fences a descriptor read across %s A → B → A', async (field, other, original) => {
+  const cccd = descriptorFixture()
+  await linked([cccd.descriptor])
+  let finish!: (bytes: Uint8Array) => void
+  cccd.readWait.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await press('descriptor-read')
+  await act(async () => {
+    fireEvent.changeText(screen.getByTestId(field), other)
+    fireEvent.changeText(screen.getByTestId(field), original)
+  })
+  await act(async () => { finish(new Uint8Array([1, 0])) })
+  expect(screen.getByTestId(field).props.value).toBe(original)
+  expect(screen.getByTestId('action-ledger')).toHaveTextContent(/descriptor-read-wait\|succeeded/)
+  expect(fact('descriptor')).toBe('none')
+  expect(fact('descriptorValue')).toBe('none')
+  expect(screen.getByTestId('descriptor-write')).toBeDisabled()
+  expect(screen.getByTestId('descriptor-read')).toBeEnabled()
+})
+
+it('keeps a late write failure in the ledger only after changing the characteristic', async () => {
+  const cccd = descriptorFixture()
+  await linked([cccd.descriptor])
+  cccd.readWait.mockResolvedValue(new Uint8Array([1, 0]))
+  await press('descriptor-read')
+  cccd.writeWait.mockResolvedValueOnce(undefined)
+  await press('descriptor-write')
+  let fail!: (error: Error) => void
+  cccd.writeWait.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+  await press('descriptor-write')
+  fireEvent.changeText(screen.getByTestId('gatt-target'), '')
+  fireEvent.changeText(screen.getByTestId('gatt-target'), TARGET)
+  await act(async () => { fail(new Error('old write')) })
+  expect(screen.getByTestId('action-ledger')).toHaveTextContent(/descriptor-write-wait\|failed\|old write/)
+  expect(fact('descriptor')).toBe('none')
+  expect(fact('descriptorWrite')).toBe('none')
+  expect(fact('failure')).toBe('none')
+  expect(screen.getByTestId('descriptor-read')).toBeEnabled()
 })
 
 it('reports a refused descriptor read as failed, not as absent', async () => {

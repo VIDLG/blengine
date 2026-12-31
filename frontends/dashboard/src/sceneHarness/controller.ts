@@ -6,7 +6,6 @@ import {
   type ConnectionEndReason,
   type DeviceQueryKind,
   type Failure,
-  type NotificationMode,
   type NotificationModeRequest,
   type ScanLane,
   type SubscriptionLane,
@@ -17,20 +16,50 @@ import {
   CCCD_UUID,
   DEFAULT_OBSERVATION_TIMEOUT_TEXT,
   DEFAULT_WRITE_TEXT,
-  EVIDENCE_LIMIT,
+  EMPTY_DESCRIPTOR_FACTS,
   EXPECTED_MTU,
   encodeActionLedger,
-  encodeRunStatus,
+  advertisementView,
+  connectedLinkPatch,
+  descriptorWriteBytes,
+  emptyScanView,
   formatAdvertisementSummary,
   formatBinaryBytes,
   formatFailureText,
   formatPlainHex,
+  hasLiveLink,
+  initialGattTargets,
+  initialLinkActivity,
+  initialScanActivity,
+  inventoryPendingPatch,
+  inventoryResultPatch,
   isCccdDescriptorTarget,
   isNotSupportedCode,
   matchesDescriptorUuid,
   parseScanFilter,
-  runStatusFacts,
-  type ActionLedgerEntry,
+  LINK_FACT_FIELDS,
+  linkEndedView,
+  linkFactFailure,
+  mtuResultPatch,
+  notificationView,
+  observationTimeout,
+  ownerClosedView,
+  phyResultPatch,
+  projectScanControls,
+  recordAction,
+  scanDisplayFacts,
+  scanEndPatch,
+  scanPullFailure,
+  settleAction,
+  withdrawnGattPatch,
+  workbenchRunStatus,
+  type LinkActivity,
+  type LinkFactAction,
+  type Phase,
+  type ScanActivity,
+  type ScanControls,
+  type SceneEvidence,
+  type SceneScanView,
   type ActionResult,
   type LedgerAction,
   type ScanAction,
@@ -41,146 +70,46 @@ import { observeRetained } from "@/observeRetained";
 import { liveTauriBlengClient, type TauriBlengClient } from "./client";
 import {
   gattCharacteristicText,
-  gattPropertyFlags,
   projectTauriGatt,
   resolveTauriGattTarget,
   type GattTargetStatus,
   type TauriGattProjection,
 } from "./gattProjection";
 
-export type Phase =
-  | "idle"
-  | "accepted"
-  | "starting"
-  | "running"
-  | "stopPending"
-  | "stopped"
-  | "failed"
-  | "ended"
-  | "ownerClosed";
-export type Link = "none" | "connecting" | "connected" | "disconnecting" | "disconnected";
+export type {
+  Phase, Link, GattPhase, GattRead, NotifyPhase, LinkFact, DescriptorPhase,
+  DescriptorWritePhase, BondPhase,
+} from "@blengine/scene-contract";
 export type LinkEnd = "none" | ConnectionEndReason;
-export type GattPhase = "none" | "discovering" | "ready" | "failed";
-export type GattRead = "none" | "waiting" | "cancelled" | "done" | "failed";
-export type NotifyPhase = "none" | "enabling" | "subscribed" | "unverified" | "ended" | "failed";
-export type LinkFact = "none" | "pending" | "done" | "unsupported" | "failed";
-export type DescriptorPhase = "none" | "done" | "absent" | "failed";
-export type DescriptorWritePhase = "none" | "done" | "unsupported" | "failed";
-export type BondPhase =
-  | "none"
-  | "creating"
-  | "bonded"
-  | "removing"
-  | "removed"
-  | "unsupported"
-  | "failed";
-
-export interface ScanView {
-  phase: Phase;
-  link: Link;
-  linkEnd: LinkEnd;
-  gattPhase: GattPhase;
-  gatt?: TauriGattProjection | undefined;
-  gattError?: string | undefined;
-  gattResult?: string | undefined;
-  gattRead: GattRead;
-  gattCancel?: string | undefined;
-  rssi?: number | undefined;
-  rssiError?: string | undefined;
-  notifyPhase: NotifyPhase;
-  notifyMode?: NotificationMode | undefined;
-  notifyError?: string | undefined;
-  notifyTotal: number;
-  notifySamples: string[];
-  mtuPhase: LinkFact;
-  mtuValue?: string | undefined;
-  mtuRequestPhase: LinkFact;
-  phyPhase: LinkFact;
-  phyValue?: string | undefined;
-  phyRequestPhase: LinkFact;
-  priorityPhase: LinkFact;
-  refreshPhase: LinkFact;
-  descriptorPhase: DescriptorPhase;
-  descriptorValue?: string | undefined;
-  descriptorWritePhase: DescriptorWritePhase;
-  deviceQueryPhase: LinkFact;
-  deviceCount?: number | undefined;
-  devicePeer?: boolean | undefined;
-  deviceKind?: DeviceQueryKind | undefined;
-  deviceKeys?: string[] | undefined;
-  devicePlatforms?: Record<string, string> | undefined;
-  platformAdoptPhase: LinkFact;
-  platformAdoptMatches?: boolean | undefined;
-  adoptPhase: LinkFact;
-  autoPhase: LinkFact;
-  bondPhase: BondPhase;
-  accepted: boolean;
-  retained: boolean;
-  total: number;
-  samples: string[];
-  error?: string | undefined;
-  ended?: string | undefined;
-}
-
-export interface RunEvidence {
-  run: number;
-  entries: ActionLedgerEntry[];
-  omitted: number;
-  snapshot?: AdapterView | undefined;
-}
+export type ScanView = SceneScanView<TauriGattProjection, ConnectionEndReason>;
+export type RunEvidence = SceneEvidence<AdapterView>;
 
 interface OutstandingRead {
   capability: Capability<Uint8Array>;
   cancelRequested: boolean;
 }
 
-interface LiveLink {
+interface LiveLink extends LinkActivity {
   id: string;
   observation: object;
   discovery?: object | undefined;
   // A failed watch withdraws addresses but does not prove a subscription ended.
   session?: string | undefined;
   reads: OutstandingRead[];
-  cancelReadPending: boolean;
   notifications?: SubscriptionLane | undefined;
   enablePending: boolean;
-  notifyPending: boolean;
-  notifyTerminal: boolean;
-  unverifiedNotification: boolean;
-  disconnectPending: boolean;
-  gattPending: boolean;
-  linkFactPending: boolean;
-  descriptorPending: boolean;
-  bondPending: boolean;
 }
 
-interface ScanRun {
+interface ScanRun extends ScanActivity {
   owner: object;
   scan?: ScanLane | undefined;
   stop?: Capability<void> | undefined;
   peripheral?: string | undefined;
   connection?: LiveLink | undefined;
   gatt?: TauriGattProjection | undefined;
-  readTotal: number;
-  mtuQueryTotal: number;
-  phyQueryTotal: number;
-  descriptorReadTotal: number;
-  connectPending: boolean;
   connectHandle?: Capability<{ connection: string }> | undefined;
-  cancelConnectPending: boolean;
-  deviceQueryPending: boolean;
-  autoPending: boolean;
-  platformAdoptPending: boolean;
-  linkEnded: boolean;
   observation: object;
   phase: Phase;
-  terminal: boolean;
-  startPending: boolean;
-  pullPending: boolean;
-  stopPending: boolean;
-  stopWaitConsumed: boolean;
-  cancelStartPending: boolean;
-  cancelStopPending: boolean;
 }
 
 interface OwnerRequest {
@@ -188,7 +117,7 @@ interface OwnerRequest {
   pending: boolean;
 }
 
-export interface SceneHarnessSnapshot {
+export interface SceneHarnessSnapshot extends ScanControls {
   page: WorkbenchPage;
   state: SessionState;
   snapshot?: AdapterView | undefined;
@@ -208,67 +137,11 @@ export interface SceneHarnessSnapshot {
   runStatus: string;
   actionLedger: string;
   busy: boolean;
+  ownerRetired: boolean;
   canStartSession: boolean;
   canCloseSession: boolean;
   canStartScan: boolean;
-  canPullScan: boolean;
-  canStopScan: boolean;
-  stopTitle: string;
-  canCancelScanStart: boolean;
-  canCancelScanStop: boolean;
-  canConnect: boolean;
-  canCancelConnect: boolean;
-  canDisconnect: boolean;
-  canDiscoverGatt: boolean;
-  canReadGatt: boolean;
-  canCancelGattRead: boolean;
-  canWriteGatt: boolean;
-  canWriteNoResponse: boolean;
-  canReadRssi: boolean;
-  canLinkFact: boolean;
-  canReadDescriptor: boolean;
-  canWriteDescriptor: boolean;
-  canQueryDevices: boolean;
-  canQueryInventory: boolean;
-  canAdopt: boolean;
-  canAdoptPlatform: boolean;
-  canAutoConnect: boolean;
-  canCreateBond: boolean;
-  canRemoveBond: boolean;
-  canEnableNotifications: boolean;
-  canPullNotification: boolean;
-  canDisableNotifications: boolean;
   gattCharacteristicText: typeof gattCharacteristicText;
-}
-
-function emptyView(): ScanView {
-  return {
-    phase: "idle",
-    link: "none",
-    linkEnd: "none",
-    gattPhase: "none",
-    notifyPhase: "none",
-    accepted: false,
-    retained: false,
-    total: 0,
-    samples: [],
-    notifyTotal: 0,
-    notifySamples: [],
-    gattRead: "none",
-    mtuPhase: "none",
-    mtuRequestPhase: "none",
-    phyPhase: "none",
-    phyRequestPhase: "none",
-    priorityPhase: "none",
-    refreshPhase: "none",
-    descriptorPhase: "none",
-    descriptorWritePhase: "none",
-    deviceQueryPhase: "none",
-    adoptPhase: "none",
-    platformAdoptPhase: "none",
-    autoPhase: "none",
-    bondPhase: "none",
-  };
 }
 
 function errorMessage(cause: unknown): string {
@@ -294,6 +167,8 @@ export class SceneHarnessController {
   private readonly listeners = new Set<() => void>();
 
   private ownerToken: object | undefined;
+  // Only the Rust batch host can reopen a retired owner, before mounting a fresh controller.
+  private ownerRetired = false;
   private disposed = false;
   private actionPending = false;
   private runCounter = 0;
@@ -306,11 +181,10 @@ export class SceneHarnessController {
   private sessionError: string | undefined;
   private evidence: RunEvidence | undefined;
 
-  private view: ScanView = emptyView();
+  private view: ScanView = emptyScanView();
   private timeoutText = DEFAULT_OBSERVATION_TIMEOUT_TEXT;
   private filterText = "";
-  private gattTarget = "";
-  private descriptorTarget = CCCD_UUID;
+  private targets = initialGattTargets();
   private writeText = DEFAULT_WRITE_TEXT;
 
   private runRef: ScanRun | undefined;
@@ -339,34 +213,37 @@ export class SceneHarnessController {
   }
 
   private parsedTimeout(): number {
-    return /^\d+$/.test(this.timeoutText) ? Number(this.timeoutText) : Number.NaN;
+    return observationTimeout(this.timeoutText);
   }
 
   private validTimeout(): boolean {
-    const t = this.parsedTimeout();
-    return Number.isSafeInteger(t) && t > 0;
+    return !Number.isNaN(this.parsedTimeout());
   }
 
   private busy(): boolean {
     return this.state === "starting" || this.state === "closing";
   }
 
+  private canStartSession(): boolean {
+    return !this.actionPending && !this.ownerRetired && this.adapterSnapshot === undefined;
+  }
+
   private controlsEnabled(): boolean {
     return this.state === "started" && this.adapterSnapshot !== undefined;
   }
 
-  private centralReady(): boolean {
-    return this.state === "started" && this.adapterSnapshot !== undefined;
+  private hasLiveLink(): boolean {
+    return hasLiveLink(this.view.link, this.runRef, this.runRef?.connection);
   }
 
-  private hasLiveLink(): boolean {
+  private canStartScan(validFilter: boolean): boolean {
     return (
-      this.runRef?.connection !== undefined ||
-      this.view.link === "connected" ||
-      this.view.link === "disconnecting" ||
-      this.view.link === "connecting" ||
-      (this.runRef?.connectPending ?? false) ||
-      (this.runRef?.autoPending ?? false)
+      this.controlsEnabled() &&
+      this.scanSubmitToken === undefined &&
+      this.validTimeout() &&
+      validFilter &&
+      !this.hasLiveLink() &&
+      (this.runRef === undefined || this.runRef.terminal)
     );
   }
 
@@ -452,36 +329,15 @@ export class SceneHarnessController {
 
   private record(action: LedgerAction, newRun = false): number {
     const sequence = ++this.actionCounter;
-    if (newRun) {
-      this.runCounter += 1;
-    }
-    const run = this.runCounter;
-    const current =
-      newRun || this.evidence === undefined
-        ? { run, entries: [], omitted: 0 }
-        : this.evidence;
-    const entries: ActionLedgerEntry[] = [
-      ...current.entries,
-      { sequence, action, result: "pending" },
-    ];
-    const omitted = Math.max(0, entries.length - EVIDENCE_LIMIT);
-    this.evidence = {
-      ...current,
-      entries: entries.slice(-EVIDENCE_LIMIT),
-      omitted: current.omitted + omitted,
-    };
+    if (newRun) this.runCounter += 1;
+    this.evidence = recordAction(this.evidence, this.runCounter, sequence, action);
     this.emit();
     return sequence;
   }
 
   private settle(sequence: number, result: ActionResult, detail?: string): void {
     if (this.evidence === undefined) return;
-    this.evidence = {
-      ...this.evidence,
-      entries: this.evidence.entries.map((entry) =>
-        entry.sequence === sequence ? { ...entry, result, error: detail } : entry,
-      ),
-    };
+    this.evidence = settleAction(this.evidence, sequence, result, detail);
     this.emit();
   }
 
@@ -490,10 +346,10 @@ export class SceneHarnessController {
     this.scanSubmitToken = undefined;
     this.inventoryRef = undefined;
     this.adoptRef = undefined;
-    this.view = emptyView();
+    this.view = emptyScanView();
     this.timeoutText = DEFAULT_OBSERVATION_TIMEOUT_TEXT;
     this.filterText = "";
-    this.gattTarget = "";
+    this.targets = initialGattTargets();
     this.writeText = DEFAULT_WRITE_TEXT;
   }
 
@@ -521,27 +377,9 @@ export class SceneHarnessController {
     }
     run.connection = undefined;
     run.gatt = undefined;
-    this.publish(run, {
-      link: "disconnected",
-      linkEnd: by,
-      gatt: undefined,
-      gattPhase: "none",
-      gattRead: "none",
-      mtuPhase: this.view.mtuPhase === "pending" ? "none" : this.view.mtuPhase,
-      mtuRequestPhase: this.view.mtuRequestPhase === "pending" ? "none" : this.view.mtuRequestPhase,
-      phyPhase: this.view.phyPhase === "pending" ? "none" : this.view.phyPhase,
-      phyRequestPhase: this.view.phyRequestPhase === "pending" ? "none" : this.view.phyRequestPhase,
-      priorityPhase: this.view.priorityPhase === "pending" ? "none" : this.view.priorityPhase,
-      refreshPhase: this.view.refreshPhase === "pending" ? "none" : this.view.refreshPhase,
-      bondPhase:
-        this.view.bondPhase === "creating" || this.view.bondPhase === "removing"
-          ? "none"
-          : this.view.bondPhase,
-      ...(carriedSubscription
-        ? { notifyPhase: "ended" as const, notifyError: undefined }
-        : {}),
-      ...(message === undefined ? {} : { error: message }),
-    });
+    if (!this.current(run)) return;
+    this.view = linkEndedView(this.view, by, carriedSubscription, message);
+    this.emit();
   }
 
   private ownerClosing(): void {
@@ -563,45 +401,7 @@ export class SceneHarnessController {
   }
 
   private ownerClosed(): void {
-    const run = this.runRef;
-    const {
-      link,
-      notifyPhase,
-      gattRead,
-      mtuPhase,
-      mtuRequestPhase,
-      phyPhase,
-      phyRequestPhase,
-      priorityPhase,
-      refreshPhase,
-      deviceQueryPhase,
-      adoptPhase,
-      platformAdoptPhase,
-      autoPhase,
-      bondPhase,
-    } = this.view;
-    // Retiring the owner withdraws all live / in-flight claims (including owner-scoped probes
-    // submitted before any scan run exists). Only an observed disconnect preserves link history.
-    this.view = {
-      ...this.view,
-      ...(run !== undefined ? { phase: "ownerClosed" as const, retained: false } : {}),
-      gatt: undefined,
-      gattPhase: "none",
-      gattRead: gattRead === "waiting" ? "none" : gattRead,
-      link: link === "disconnected" ? link : "none",
-      notifyPhase: notifyPhase === "subscribed" || notifyPhase === "enabling" ? "none" : notifyPhase,
-      mtuPhase: mtuPhase === "pending" ? "none" : mtuPhase,
-      mtuRequestPhase: mtuRequestPhase === "pending" ? "none" : mtuRequestPhase,
-      phyPhase: phyPhase === "pending" ? "none" : phyPhase,
-      phyRequestPhase: phyRequestPhase === "pending" ? "none" : phyRequestPhase,
-      priorityPhase: priorityPhase === "pending" ? "none" : priorityPhase,
-      refreshPhase: refreshPhase === "pending" ? "none" : refreshPhase,
-      deviceQueryPhase: deviceQueryPhase === "pending" ? "none" : deviceQueryPhase,
-      adoptPhase: adoptPhase === "pending" ? "none" : adoptPhase,
-      platformAdoptPhase: platformAdoptPhase === "pending" ? "none" : platformAdoptPhase,
-      autoPhase: autoPhase === "pending" ? "none" : autoPhase,
-      bondPhase: bondPhase === "creating" || bondPhase === "removing" ? "none" : bondPhase,
-    };
+    this.view = ownerClosedView(this.view, this.runRef !== undefined);
     this.runRef = undefined;
   }
 
@@ -641,21 +441,15 @@ export class SceneHarnessController {
     this.emit();
   };
 
-  setGattTarget = (value: string): void => {
-    if (this.gattTarget !== value) {
-      this.gattTarget = value;
-      this.view = { ...this.view, descriptorValue: undefined };
-    }
+  private setTarget(field: keyof typeof this.targets, value: string): void {
+    if (this.targets[field] === value) return;
+    this.targets = { ...this.targets, [field]: value };
+    this.view = { ...this.view, ...EMPTY_DESCRIPTOR_FACTS };
     this.emit();
-  };
+  }
 
-  setDescriptorTarget = (value: string): void => {
-    if (this.descriptorTarget !== value) {
-      this.descriptorTarget = value;
-      this.view = { ...this.view, descriptorValue: undefined };
-    }
-    this.emit();
-  };
+  setGattTarget = (value: string): void => this.setTarget("gattTarget", value);
+  setDescriptorTarget = (value: string): void => this.setTarget("descriptorTarget", value);
 
   setWriteText = (value: string): void => {
     this.writeText = value;
@@ -663,14 +457,11 @@ export class SceneHarnessController {
   };
 
   startSession = async (): Promise<void> => {
-    if (this.disposed || this.actionPending || this.adapterSnapshot !== undefined) return;
+    if (this.disposed || !this.canStartSession()) return;
     this.actionPending = true;
     const isNewOwner = this.ownerToken === undefined;
     const sequence = this.record("start", isNewOwner);
-    if (isNewOwner) {
-      this.resetRun();
-      this.descriptorTarget = CCCD_UUID;
-    }
+    if (isNewOwner) this.resetRun();
     this.page = "Current run";
     this.state = "starting";
     this.sessionError = undefined;
@@ -726,6 +517,7 @@ export class SceneHarnessController {
       const counts = await this.client.close();
       if (this.disposed) return;
       const leaked = Object.entries(counts).filter(([, count]) => count !== 0);
+      this.ownerRetired = true;
       this.ownerClosed();
       this.ownerToken = undefined;
       this.adapterSnapshot = undefined;
@@ -757,17 +549,7 @@ export class SceneHarnessController {
 
   startScan = async (): Promise<void> => {
     const filter = parseScanFilter(this.filterText);
-    if (
-      !this.centralReady() ||
-      this.scanSubmitToken !== undefined ||
-      !this.validTimeout() ||
-      filter.error !== undefined ||
-      this.ownerToken === undefined ||
-      this.hasLiveLink() ||
-      (this.runRef !== undefined && !this.runRef.terminal)
-    ) {
-      return;
-    }
+    if (this.ownerToken === undefined || !this.canStartScan(filter.error === undefined)) return;
     const owner = this.ownerToken;
     const submitToken = {};
     this.scanSubmitToken = submitToken;
@@ -794,11 +576,11 @@ export class SceneHarnessController {
       if (
         this.scanSubmitToken === submitToken &&
         this.ownerToken === owner &&
-        this.centralReady() &&
+        this.controlsEnabled() &&
         !this.hasLiveLink() &&
         this.runRef === undefined
       ) {
-        this.view = { ...emptyView(), phase: "failed", error: detail };
+        this.view = { ...emptyScanView(), phase: "failed", error: detail };
         this.emit();
       }
       return;
@@ -813,7 +595,7 @@ export class SceneHarnessController {
       superseded ||
       this.disposed ||
       this.ownerToken !== owner ||
-      !this.centralReady() ||
+      !this.controlsEnabled() ||
       this.hasLiveLink() ||
       this.runRef !== undefined
     ) {
@@ -827,26 +609,10 @@ export class SceneHarnessController {
       scan,
       observation: {},
       phase: "accepted",
-      terminal: false,
-      startPending: true,
-      pullPending: false,
-      stopPending: false,
-      stopWaitConsumed: false,
-      cancelStartPending: false,
-      cancelStopPending: false,
-      connectPending: false,
-      cancelConnectPending: false,
-      linkEnded: false,
-      deviceQueryPending: false,
-      autoPending: false,
-      platformAdoptPending: false,
-      readTotal: 0,
-      mtuQueryTotal: 0,
-      phyQueryTotal: 0,
-      descriptorReadTotal: 0,
+      ...initialScanActivity("scan"),
     };
     this.runRef = run;
-    this.view = { ...emptyView(), phase: "accepted", accepted: true, retained: true };
+    this.view = { ...emptyScanView(), phase: "accepted", accepted: true, retained: true };
     const observation = run.observation;
     const sequence = this.record("scan-start-wait");
     this.publish(run, { phase: "starting" });
@@ -901,26 +667,16 @@ export class SceneHarnessController {
     try {
       const event = await scan.nextEvent(timeout);
       if (event.kind === "ended") {
-        const detail = event.reason === "failed" ? formatFailureText(event.failure) : undefined;
+        const patch = scanEndPatch(event.reason, event.failure);
         this.settle(
           sequence,
-          detail === undefined ? "succeeded" : "failed",
-          detail ?? `ended: ${event.reason}`,
+          patch.error === undefined ? "succeeded" : "failed",
+          patch.error ?? `ended: ${event.reason}`,
         );
         if (!this.current(run, observation)) return;
         if (!run.terminal) {
           run.terminal = true;
-          this.publish(run, {
-            phase:
-              detail !== undefined
-                ? "failed"
-                : event.reason === "requested"
-                  ? "stopped"
-                  : "ended",
-            ended: event.reason,
-            error: detail,
-            retained: false,
-          });
+          this.publish(run, patch);
         }
       } else {
         this.settle(sequence, "succeeded");
@@ -935,12 +691,7 @@ export class SceneHarnessController {
             manufacturerData: event.manufacturerData,
             serviceData: event.serviceData,
           });
-          this.view = {
-            ...this.view,
-            total: this.view.total + 1,
-            samples: [...this.view.samples, sample].slice(-8),
-            ...(run.phase === "running" ? { error: undefined } : {}),
-          };
+          this.view = advertisementView(this.view, sample);
           this.emit();
         }
       }
@@ -950,14 +701,7 @@ export class SceneHarnessController {
       if (!this.current(run, observation)) return;
       if (!run.terminal) {
         const timedOut = isFailure(cause) && cause.code === "bleng.timeout";
-        this.publish(run, {
-          error: detail,
-          phase: run.stopPending
-            ? "stopPending"
-            : timedOut && run.phase === "running"
-              ? "running"
-              : "failed",
-        });
+        this.publish(run, scanPullFailure(run.phase, run.stopPending, timedOut, detail));
       }
     } finally {
       run.pullPending = false;
@@ -1057,27 +801,13 @@ export class SceneHarnessController {
       id,
       observation: run.observation,
       reads: [],
-      cancelReadPending: false,
       enablePending: false,
-      notifyPending: false,
-      notifyTerminal: false,
-      unverifiedNotification: false,
-      disconnectPending: false,
-      gattPending: false,
-      linkFactPending: false,
-      descriptorPending: false,
-      bondPending: false,
+      ...initialLinkActivity(),
     };
     run.linkEnded = false;
     run.connection = link;
     run.gatt = undefined;
-    this.publish(run, {
-      ...this.freshLinkReset(),
-      ...(auto ? { autoPhase: "done" as const } : {}),
-      link: "connected",
-      linkEnd: "none",
-      error: undefined,
-    });
+    this.publish(run, connectedLinkPatch(auto));
     void observeRetained(
       () => this.currentLink(run, link),
       (timeout) => this.client.connectionEnd(id, timeout),
@@ -1094,18 +824,7 @@ export class SceneHarnessController {
   connect = async (): Promise<void> => {
     const run = this.linkable();
     const peripheral = run?.peripheral;
-    if (
-      run === undefined ||
-      peripheral === undefined ||
-      run.connectPending ||
-      run.autoPending ||
-      run.connection !== undefined ||
-      this.view.link === "connected" ||
-      this.view.link === "disconnecting" ||
-      !this.validTimeout()
-    ) {
-      return;
-    }
+    if (run === undefined || peripheral === undefined || this.hasLiveLink() || !this.validTimeout()) return;
     const timeout = this.parsedTimeout();
     run.connectPending = true;
     run.linkEnded = false;
@@ -1183,18 +902,7 @@ export class SceneHarnessController {
   autoConnect = async (): Promise<void> => {
     const run = this.linkable();
     const peripheral = run?.peripheral;
-    if (
-      run === undefined ||
-      peripheral === undefined ||
-      run.autoPending ||
-      run.connectPending ||
-      run.connection !== undefined ||
-      this.view.link === "connected" ||
-      this.view.link === "disconnecting" ||
-      !this.validTimeout()
-    ) {
-      return;
-    }
+    if (run === undefined || peripheral === undefined || this.hasLiveLink() || !this.validTimeout()) return;
     const timeout = this.parsedTimeout();
     run.autoPending = true;
     run.linkEnded = false;
@@ -1321,17 +1029,7 @@ export class SceneHarnessController {
       link.notifyTerminal = true;
       link.unverifiedNotification = false;
     }
-    return {
-      gatt: undefined,
-      gattPhase: link?.discovery ? "discovering" : lost === undefined ? "none" : "failed",
-      gattError: lost,
-      gattRead: "none",
-      descriptorValue: undefined,
-      descriptorPhase: "none",
-      descriptorWritePhase: "none",
-      notifyPhase: subscribed ? (lost === undefined ? "ended" : "unverified") : this.view.notifyPhase,
-      ...(subscribed && lost === undefined ? { notifyError: undefined } : {}),
-    };
+    return withdrawnGattPatch(!!link?.discovery, subscribed, lost);
   }
 
   private observeGatt(run: ScanRun, link: LiveLink, gatt: TauriGattProjection): void {
@@ -1410,7 +1108,7 @@ export class SceneHarnessController {
     }
   };
 
-  readGatt = async (target: string = this.gattTarget): Promise<void> => {
+  readGatt = async (target: string = this.targets.gattTarget): Promise<void> => {
     const run = this.discoverable();
     const link = run?.connection;
     const entry = resolveTauriGattTarget(run?.gatt, target).entry;
@@ -1612,12 +1310,12 @@ export class SceneHarnessController {
   };
 
   writeGatt = (
-    target: string = this.gattTarget,
+    target: string = this.targets.gattTarget,
     text: string = this.writeText,
   ): Promise<void> => this.writeGattWithMode(target, text);
 
   writeGattNoResponse = (
-    target: string = this.gattTarget,
+    target: string = this.targets.gattTarget,
     text: string = this.writeText,
   ): Promise<void> => this.writeGattWithMode(target, text, "withoutResponse");
 
@@ -1670,14 +1368,7 @@ export class SceneHarnessController {
   };
 
   private linkFact = async <T>(
-    action: "mtu-query" | "mtu-request" | "phy-query" | "phy-request" | "priority" | "refresh",
-    field:
-      | "mtuPhase"
-      | "mtuRequestPhase"
-      | "phyPhase"
-      | "phyRequestPhase"
-      | "priorityPhase"
-      | "refreshPhase",
+    action: LinkFactAction,
     submit: (connection: string) => Promise<Capability<T>>,
     applied: (receipt: T) => Partial<ScanView>,
   ): Promise<void> => {
@@ -1695,13 +1386,13 @@ export class SceneHarnessController {
     connection.linkFactPending = true;
     const target = connection.session;
     const discovery = connection.discovery;
+    const field = LINK_FACT_FIELDS[action];
     const submission = this.record(action);
-    this.publish(run, { [field]: "pending", error: undefined } as Partial<ScanView>);
-    const terminal = (detail: string, failure?: Failure): Partial<ScanView> =>
-      ({
-        [field]: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
-        error: detail,
-      }) as Partial<ScanView>;
+    this.publish(run, { [field]: "pending", error: undefined });
+    const countQuery = (): void => {
+      if (action === "mtu-query") run.mtuQueryTotal += 1;
+      if (action === "phy-query") run.phyQueryTotal += 1;
+    };
     try {
       let capability: Capability<T>;
       try {
@@ -1715,18 +1406,16 @@ export class SceneHarnessController {
         const detail = errorMessage(cause);
         this.settle(submission, "failed", detail);
         if (!this.currentLink(run, connection)) return;
-        if (action === "mtu-query") run.mtuQueryTotal += 1;
-        if (action === "phy-query") run.phyQueryTotal += 1;
-        this.publish(run, terminal(detail, extractFailure(cause)));
+        countQuery();
+        this.publish(run, linkFactFailure(action, detail, extractFailure(cause)?.code));
         return;
       }
-      const sequence = this.record(`${action}-wait` as ScanAction);
+      const sequence = this.record(`${action}-wait`);
       try {
         const receipt = await capability.wait(timeout);
         this.settle(sequence, "succeeded");
         if (!this.currentLink(run, connection)) return;
-        if (action === "mtu-query") run.mtuQueryTotal += 1;
-        if (action === "phy-query") run.phyQueryTotal += 1;
+        countQuery();
         // Refresh has no session in its receipt. Only retire work present at submission.
         if (action === "refresh" && discovery && connection.discovery === discovery) {
           connection.discovery = undefined;
@@ -1738,14 +1427,13 @@ export class SceneHarnessController {
           ...applied(receipt),
           [field]: "done",
           error: undefined,
-        } as Partial<ScanView>);
+        });
       } catch (cause) {
         const detail = errorMessage(cause);
         this.settle(sequence, "failed", detail);
         if (!this.currentLink(run, connection)) return;
-        if (action === "mtu-query") run.mtuQueryTotal += 1;
-        if (action === "phy-query") run.phyQueryTotal += 1;
-        this.publish(run, terminal(detail, extractFailure(cause)));
+        countQuery();
+        this.publish(run, linkFactFailure(action, detail, extractFailure(cause)?.code));
       }
     } finally {
       connection.linkFactPending = false;
@@ -1756,22 +1444,13 @@ export class SceneHarnessController {
   queryMtu = (): Promise<void> =>
     this.linkFact(
       "mtu-query",
-      "mtuPhase",
       (connection) => this.client.beginQueryMtu(connection),
-      (info) => {
-        const withResponse = info.maximumWriteWithResponse;
-        const withoutResponse = info.maximumWriteWithoutResponse;
-        if (withResponse === null && withoutResponse === null) return {};
-        return {
-          mtuValue: `${withResponse ?? "none"}/${withoutResponse ?? "none"}`,
-        };
-      },
+      mtuResultPatch,
     );
 
   requestMtu = (): Promise<void> =>
     this.linkFact(
       "mtu-request",
-      "mtuRequestPhase",
       (connection) => this.client.beginRequestMtu(connection, EXPECTED_MTU),
       () => ({}),
     );
@@ -1779,28 +1458,25 @@ export class SceneHarnessController {
   queryPhy = (): Promise<void> =>
     this.linkFact(
       "phy-query",
-      "phyPhase",
       (connection) => this.client.beginQueryPhy(connection),
-      (info) => ({ phyValue: `${info.txPhy}/${info.rxPhy}` }),
+      phyResultPatch,
     );
 
   requestPhy = (): Promise<void> =>
     this.linkFact(
       "phy-request",
-      "phyRequestPhase",
       (connection) =>
         this.client.beginRequestPhy(connection, {
           tx: { le1m: false, le2m: true, leCoded: false },
           rx: { le1m: false, le2m: true, leCoded: false },
           codedOption: "noPreferred",
         }),
-      (info) => ({ phyValue: `${info.txPhy}/${info.rxPhy}` }),
+      phyResultPatch,
     );
 
   requestHighPriority = (): Promise<void> =>
     this.linkFact(
       "priority",
-      "priorityPhase",
       (connection) => this.client.beginSetConnectionPriority(connection, "high"),
       () => ({}),
     );
@@ -1808,7 +1484,6 @@ export class SceneHarnessController {
   refreshGattCache = (): Promise<void> =>
     this.linkFact(
       "refresh",
-      "refreshPhase",
       (connection) => this.client.beginGattCacheRefresh(connection),
       () => ({}),
     );
@@ -1860,18 +1535,7 @@ export class SceneHarnessController {
         ? this.current(scope, scopeObservation)
         : this.ownerToken === owner && this.inventoryRef === probe;
     const submission = this.record("devices-query");
-    publishQuery({
-      deviceQueryPhase: "pending",
-      deviceKind: kind,
-      deviceCount: undefined,
-      devicePeer: undefined,
-      deviceKeys: undefined,
-      devicePlatforms: undefined,
-      adoptPhase: "none",
-      platformAdoptPhase: "none",
-      platformAdoptMatches: undefined,
-      error: undefined,
-    });
+    publishQuery(inventoryPendingPatch(kind));
     const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
       deviceQueryPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
       error: detail,
@@ -1907,19 +1571,7 @@ export class SceneHarnessController {
       release();
       this.settle(sequence, "succeeded");
       if (isCurrentQuery()) {
-        publishQuery({
-          deviceQueryPhase: "done",
-          deviceCount: devices.length,
-          deviceKeys: devices.map((device) => device.key),
-          devicePlatforms: devices.reduce<Record<string, string>>((byKey, device) => {
-            if (device.platformId != null) byKey[device.key] = device.platformId;
-            return byKey;
-          }, {}),
-          devicePeer:
-            peripheral === undefined
-              ? undefined
-              : devices.some((device) => device.key === peripheral),
-        });
+        publishQuery(inventoryResultPatch(devices, peripheral));
       } else if (this.runRef === scope || this.ownerToken === owner) {
         this.emit();
       }
@@ -1989,26 +1641,7 @@ export class SceneHarnessController {
   private ensureRun(owner: object): ScanRun {
     if (this.runRef === undefined) {
       this.runRef = {
-        owner,
-        observation: {},
-        phase: this.view.phase,
-        terminal: true,
-        startPending: false,
-        pullPending: false,
-        stopPending: false,
-        stopWaitConsumed: false,
-        cancelStartPending: false,
-        cancelStopPending: false,
-        connectPending: false,
-        cancelConnectPending: false,
-        linkEnded: false,
-        deviceQueryPending: false,
-        autoPending: false,
-        platformAdoptPending: false,
-        readTotal: 0,
-        mtuQueryTotal: 0,
-        phyQueryTotal: 0,
-        descriptorReadTotal: 0,
+        owner, observation: {}, phase: this.view.phase, ...initialScanActivity("adoption"),
       };
     }
     return this.runRef;
@@ -2096,58 +1729,24 @@ export class SceneHarnessController {
     }
   };
 
-  private freshLinkReset(): Partial<ScanView> {
-    return {
-      gattPhase: "none",
-      gatt: undefined,
-      gattError: undefined,
-      gattResult: undefined,
-      gattRead: "none",
-      gattCancel: undefined,
-      rssi: undefined,
-      rssiError: undefined,
-      notifyPhase: "none",
-      notifyMode: undefined,
-      notifyError: undefined,
-      notifySamples: [],
-      notifyTotal: 0,
-      mtuPhase: "none",
-      mtuValue: undefined,
-      mtuRequestPhase: "none",
-      phyPhase: "none",
-      phyValue: undefined,
-      phyRequestPhase: "none",
-      priorityPhase: "none",
-      refreshPhase: "none",
-      descriptorPhase: "none",
-      descriptorValue: undefined,
-      descriptorWritePhase: "none",
-      bondPhase: "none",
-    };
+  private descriptorGuard(run: ScanRun, link: LiveLink) {
+    const currentGatt = this.gattGuard(run, link);
+    const targets = this.targets;
+    // An edit revokes publication, not the accepted operation or its wait receipt.
+    return { currentGatt, currentTarget: () => currentGatt() && this.targets === targets };
   }
 
   private resolveDescriptor() {
-    const entry = resolveTauriGattTarget(this.runRef?.gatt, this.gattTarget).entry;
+    const entry = resolveTauriGattTarget(this.runRef?.gatt, this.targets.gattTarget).entry;
     if (entry === undefined) return undefined;
     const descriptor = entry.descriptorEntries.find((item) =>
-      matchesDescriptorUuid(item.uuid, this.descriptorTarget, CCCD_UUID),
+      matchesDescriptorUuid(item.uuid, this.targets.descriptorTarget, CCCD_UUID),
     );
     return descriptor === undefined ? undefined : { entry, descriptor };
   }
 
   private isCccdTarget(): boolean {
-    return isCccdDescriptorTarget(this.descriptorTarget, CCCD_UUID);
-  }
-
-  private descriptorWriteBytes(): Uint8Array | undefined {
-    if (!this.isCccdTarget()) {
-      return this.writeText.length > 0 ? new TextEncoder().encode(this.writeText) : undefined;
-    }
-    const value = this.view.descriptorValue;
-    if (value === undefined) return undefined;
-    return new Uint8Array(
-      value.match(/.{2}/g)?.map((pair) => Number.parseInt(pair, 16)) ?? [],
-    );
+    return isCccdDescriptorTarget(this.targets.descriptorTarget, CCCD_UUID);
   }
 
   readDescriptor = async (): Promise<void> => {
@@ -2159,7 +1758,7 @@ export class SceneHarnessController {
     const timeout = this.parsedTimeout();
     const target = this.resolveDescriptor();
     link.descriptorPending = true;
-    const current = this.gattGuard(run, link);
+    const { currentGatt, currentTarget } = this.descriptorGuard(run, link);
     if (target === undefined) {
       link.descriptorPending = false;
       this.publish(run, { descriptorPhase: "absent", descriptorValue: undefined, error: undefined });
@@ -2177,14 +1776,14 @@ export class SceneHarnessController {
           descriptor: target.descriptor.id,
         });
         this.settle(submission, "succeeded");
-        if (!current()) {
+        if (!currentGatt()) {
           void capability.cancel().catch(() => {});
           return;
         }
       } catch (cause) {
         const detail = errorMessage(cause);
         this.settle(submission, "failed", detail);
-        if (!current()) return;
+        if (!currentTarget()) return;
         this.publish(run, { descriptorPhase: "failed", error: detail });
         return;
       }
@@ -2192,7 +1791,7 @@ export class SceneHarnessController {
       try {
         const bytes = await capability.wait(timeout);
         this.settle(sequence, "succeeded");
-        if (!current()) return;
+        if (!currentTarget()) return;
         run.descriptorReadTotal += 1;
         this.publish(run, {
           descriptorPhase: "done",
@@ -2202,7 +1801,7 @@ export class SceneHarnessController {
       } catch (cause) {
         const detail = errorMessage(cause);
         this.settle(sequence, "failed", detail);
-        if (!current()) return;
+        if (!currentTarget()) return;
         run.descriptorReadTotal += 1;
         this.publish(run, { descriptorPhase: "failed", error: detail });
       }
@@ -2216,14 +1815,14 @@ export class SceneHarnessController {
     const run = this.discoverable();
     const link = run?.connection;
     const target = this.resolveDescriptor();
-    const bytes = this.descriptorWriteBytes();
+    const bytes = descriptorWriteBytes(this.isCccdTarget(), this.view.descriptorValue, this.writeText);
     if (run === undefined || link === undefined || !this.validTimeout() || link.descriptorPending) {
       return;
     }
     if (target === undefined || bytes === undefined) return;
     const timeout = this.parsedTimeout();
     link.descriptorPending = true;
-    const current = this.gattGuard(run, link);
+    const { currentGatt, currentTarget } = this.descriptorGuard(run, link);
     const submission = this.record("descriptor-write");
     const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
       descriptorWritePhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
@@ -2243,14 +1842,14 @@ export class SceneHarnessController {
           bytes,
         );
         this.settle(submission, "succeeded");
-        if (!current()) {
+        if (!currentGatt()) {
           void capability.cancel().catch(() => {});
           return;
         }
       } catch (cause) {
         const detail = errorMessage(cause);
         this.settle(submission, "failed", detail);
-        if (!current()) return;
+        if (!currentTarget()) return;
         this.publish(run, terminal(detail, extractFailure(cause)));
         return;
       }
@@ -2258,12 +1857,12 @@ export class SceneHarnessController {
       try {
         await capability.wait(timeout);
         this.settle(sequence, "succeeded");
-        if (!current()) return;
+        if (!currentTarget()) return;
         this.publish(run, { descriptorWritePhase: "done", error: undefined });
       } catch (cause) {
         const detail = errorMessage(cause);
         this.settle(sequence, "failed", detail);
-        if (!current()) return;
+        if (!currentTarget()) return;
         this.publish(run, terminal(detail, extractFailure(cause)));
       }
     } finally {
@@ -2272,7 +1871,7 @@ export class SceneHarnessController {
     }
   };
 
-  createBond = async (): Promise<void> => {
+  private changeBond = async (action: "create-bond" | "remove-bond"): Promise<void> => {
     const run = this.discoverable();
     const connection = run?.connection;
     if (
@@ -2286,16 +1885,19 @@ export class SceneHarnessController {
     }
     const timeout = this.parsedTimeout();
     connection.bondPending = true;
-    const submission = this.record("create-bond");
+    const creating = action === "create-bond";
+    const submission = this.record(action);
     const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
       bondPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
       error: detail,
     });
-    this.publish(run, { bondPhase: "creating", error: undefined });
+    this.publish(run, { bondPhase: creating ? "creating" : "removing", error: undefined });
     try {
       let capability: BondCapability;
       try {
-        capability = await this.client.beginBond(connection.id);
+        capability = creating
+          ? await this.client.beginBond(connection.id)
+          : await this.client.beginRemoveBond(connection.id);
         this.settle(submission, "succeeded");
         if (!this.currentLink(run, connection)) return;
       } catch (cause) {
@@ -2305,12 +1907,12 @@ export class SceneHarnessController {
         this.publish(run, terminal(detail, extractFailure(cause)));
         return;
       }
-      const sequence = this.record("create-bond-wait");
+      const sequence = this.record(creating ? "create-bond-wait" : "remove-bond-wait");
       try {
         await capability.wait(timeout);
         this.settle(sequence, "succeeded");
         if (!this.currentLink(run, connection)) return;
-        this.publish(run, { bondPhase: "bonded", error: undefined });
+        this.publish(run, { bondPhase: creating ? "bonded" : "removed", error: undefined });
       } catch (cause) {
         const detail = errorMessage(cause);
         this.settle(sequence, "failed", detail);
@@ -2323,58 +1925,10 @@ export class SceneHarnessController {
     }
   };
 
-  removeBond = async (): Promise<void> => {
-    const run = this.discoverable();
-    const connection = run?.connection;
-    if (
-      run === undefined ||
-      connection === undefined ||
-      !this.linked() ||
-      !this.validTimeout() ||
-      connection.bondPending
-    ) {
-      return;
-    }
-    const timeout = this.parsedTimeout();
-    connection.bondPending = true;
-    const submission = this.record("remove-bond");
-    const terminal = (detail: string, failure?: Failure): Partial<ScanView> => ({
-      bondPhase: isNotSupportedCode(failure?.code) ? "unsupported" : "failed",
-      error: detail,
-    });
-    this.publish(run, { bondPhase: "removing", error: undefined });
-    try {
-      let capability: BondCapability;
-      try {
-        capability = await this.client.beginRemoveBond(connection.id);
-        this.settle(submission, "succeeded");
-        if (!this.currentLink(run, connection)) return;
-      } catch (cause) {
-        const detail = errorMessage(cause);
-        this.settle(submission, "failed", detail);
-        if (!this.currentLink(run, connection)) return;
-        this.publish(run, terminal(detail, extractFailure(cause)));
-        return;
-      }
-      const sequence = this.record("remove-bond-wait");
-      try {
-        await capability.wait(timeout);
-        this.settle(sequence, "succeeded");
-        if (!this.currentLink(run, connection)) return;
-        this.publish(run, { bondPhase: "removed", error: undefined });
-      } catch (cause) {
-        const detail = errorMessage(cause);
-        this.settle(sequence, "failed", detail);
-        if (!this.currentLink(run, connection)) return;
-        this.publish(run, terminal(detail, extractFailure(cause)));
-      }
-    } finally {
-      connection.bondPending = false;
-      if (this.currentLink(run, connection)) this.publish(run);
-    }
-  };
+  createBond = (): Promise<void> => this.changeBond("create-bond");
+  removeBond = (): Promise<void> => this.changeBond("remove-bond");
 
-  enableNotifications = async (target: string = this.gattTarget): Promise<void> => {
+  enableNotifications = async (target: string = this.targets.gattTarget): Promise<void> => {
     const run = this.subscribable();
     const link = run?.connection;
     const entry = resolveTauriGattTarget(run?.gatt, target).entry;
@@ -2501,17 +2055,9 @@ export class SceneHarnessController {
           return;
         }
         const sample = formatBinaryBytes(event.value);
-        this.view = {
-          ...this.view,
-          notifyTotal: this.view.notifyTotal + 1,
-          notifySamples: [...this.view.notifySamples, sample].slice(-8),
-        };
-        if (link.unverifiedNotification) {
-          link.unverifiedNotification = false;
-          this.publish(run, { notifyPhase: "subscribed", notifyError: undefined });
-        } else {
-          this.publish(run, { notifyError: undefined });
-        }
+        this.view = notificationView(this.view, sample, link.unverifiedNotification);
+        link.unverifiedNotification = false;
+        this.emit();
       }
     } catch (cause) {
       const detail = errorMessage(cause);
@@ -2576,204 +2122,54 @@ export class SceneHarnessController {
   };
 
   getSnapshot = (): SceneHarnessSnapshot => {
-    if (this.cachedSnapshot !== undefined) {
-      return this.cachedSnapshot;
-    }
+    if (this.cachedSnapshot !== undefined) return this.cachedSnapshot;
+    const run = this.runRef;
+    const connection = run?.connection;
     const filter = parseScanFilter(this.filterText);
-    const validFilter = filter.error === undefined;
-    const validTimeout = this.validTimeout();
-    const resolution = resolveTauriGattTarget(this.runRef?.gatt, this.gattTarget);
-    const resolved = resolution.entry;
-    const active = this.usable() !== undefined;
-    const linkable = this.linkable() !== undefined;
-    const discoverable = this.discoverable() !== undefined;
-    const liveLink = this.runRef?.connection;
-    const linked = this.linked();
-    const controlsEnabled = this.controlsEnabled();
-    const gattProps = resolved === undefined ? "none" : gattPropertyFlags(resolved);
-    const runStatus = encodeRunStatus(
-      runStatusFacts({
-        state: this.state,
-        page: this.page,
-        view: this.view,
-        timeoutText: this.timeoutText,
-        filterText: this.filterText,
-        gattTarget: this.gattTarget,
-        gattMatch: resolution.status,
-        gattProps,
-        gattReads: liveLink?.reads.length ?? 0,
-        gattReadTotal: this.runRef?.readTotal ?? 0,
-        mtuQueryTotal: this.runRef?.mtuQueryTotal ?? 0,
-        phyQueryTotal: this.runRef?.phyQueryTotal ?? 0,
-        descriptorReadTotal: this.runRef?.descriptorReadTotal ?? 0,
-        failureText:
-          this.view.error ?? this.view.notifyError ?? this.view.gattError ?? "",
-      }),
-    );
-    const actionLedger = encodeActionLedger(
-      this.evidence?.entries ?? [],
-      this.evidence?.omitted ?? 0,
-    );
-    const stopTitle =
-      this.runRef?.stop === undefined
-        ? "Stop scan"
-        : this.runRef.stopWaitConsumed && !this.runRef.stopPending
-          ? "Submit another stop"
-          : "Observe original stop";
-
+    const resolution = resolveTauriGattTarget(run?.gatt, this.targets.gattTarget);
+    const scan = {
+      ...scanDisplayFacts(filter, resolution, run, connection?.reads.length ?? 0),
+      view: this.view,
+      timeoutText: this.timeoutText,
+      filterText: this.filterText,
+      gattTarget: this.targets.gattTarget,
+    };
+    const controls = projectScanControls({
+      view: this.view, run, connection,
+      controlsEnabled: this.controlsEnabled(),
+      currentRun: run !== undefined && this.current(run),
+      validTimeout: this.validTimeout(),
+      scanSubmitting: this.scanSubmitToken !== undefined,
+      hasStop: run?.stop !== undefined,
+      hasPeripheral: run?.peripheral !== undefined,
+      hasConnectHandle: run?.connectHandle !== undefined,
+      hasGatt: run?.gatt !== undefined,
+      hasSubscription: connection?.notifications !== undefined,
+      gattReads: scan.gattReads,
+      properties: resolution.entry?.properties,
+      descriptorPayloadReady: this.isCccdTarget()
+        ? this.view.descriptorValue !== undefined
+        : this.writeText.length > 0,
+      inventoryPending: this.pendingFor(this.inventoryRef),
+      adoptPending: this.pendingFor(this.adoptRef),
+    });
     this.cachedSnapshot = {
+      ...scan,
+      ...controls,
       page: this.page,
       state: this.state,
       snapshot: this.adapterSnapshot,
       error: this.sessionError,
       evidence: this.evidence,
-      view: this.view,
-      timeoutText: this.timeoutText,
-      filterText: this.filterText,
-      filterError: filter.error,
-      filterSummary:
-        filter.uuids.length === 0
-          ? "Filter: none (unfiltered scan)"
-          : `Filter: ${filter.uuids.join(", ")}`,
-      gattTarget: this.gattTarget,
-      gattTargetStatus: resolution.status,
-      gattTargetMatches: resolution.matches,
-      gattTargetProperties: gattProps,
-      descriptorTarget: this.descriptorTarget,
+      descriptorTarget: this.targets.descriptorTarget,
       writeText: this.writeText,
-      runStatus,
-      actionLedger,
+      runStatus: workbenchRunStatus(this.state, this.page, scan),
+      actionLedger: encodeActionLedger(this.evidence?.entries ?? [], this.evidence?.omitted ?? 0),
       busy: this.busy(),
-      canStartSession: !this.busy() && this.adapterSnapshot === undefined,
+      ownerRetired: this.ownerRetired,
+      canStartSession: this.canStartSession(),
       canCloseSession: !this.busy(),
-      canStartScan:
-        this.centralReady() &&
-        this.scanSubmitToken === undefined &&
-        validTimeout &&
-        validFilter &&
-        !this.hasLiveLink() &&
-        (this.runRef === undefined || this.runRef.terminal),
-      canPullScan: active && validTimeout && !(this.runRef?.pullPending ?? false),
-      canStopScan: active && validTimeout && !(this.runRef?.stopPending ?? false),
-      stopTitle,
-      canCancelScanStart: active && !(this.runRef?.cancelStartPending ?? false),
-      canCancelScanStop:
-        active &&
-        this.runRef?.stop !== undefined &&
-        !(this.runRef?.cancelStopPending ?? false),
-      canConnect:
-        linkable &&
-        validTimeout &&
-        this.runRef?.peripheral !== undefined &&
-        !(this.runRef?.connectPending ?? false) &&
-        !(this.runRef?.autoPending ?? false) &&
-        liveLink === undefined &&
-        this.view.link !== "connected" &&
-        this.view.link !== "disconnecting",
-      canCancelConnect:
-        controlsEnabled &&
-        this.runRef !== undefined &&
-        this.current(this.runRef) &&
-        this.view.link === "connecting" &&
-        this.runRef.connectHandle !== undefined &&
-        !(this.runRef.cancelConnectPending ?? false),
-      canDisconnect:
-        discoverable &&
-        validTimeout &&
-        !(liveLink?.disconnectPending ?? false) &&
-        this.view.link === "connected",
-      canDiscoverGatt:
-        linked && validTimeout && !(liveLink?.gattPending ?? false),
-      canReadGatt:
-        linked &&
-        validTimeout &&
-        Boolean(resolved?.properties.readable) &&
-        !(liveLink?.gattPending ?? false),
-      canCancelGattRead:
-        discoverable &&
-        (liveLink?.reads.length ?? 0) > 0 &&
-        !(liveLink?.cancelReadPending ?? false),
-      canWriteGatt:
-        linked &&
-        validTimeout &&
-        Boolean(
-          resolved?.properties.writableWithResponse ||
-            resolved?.properties.writableWithoutResponse,
-        ) &&
-        !(liveLink?.gattPending ?? false),
-      canWriteNoResponse:
-        linked &&
-        validTimeout &&
-        Boolean(resolved?.properties.writableWithoutResponse) &&
-        !(liveLink?.gattPending ?? false),
-      canReadRssi:
-        linked && validTimeout && !(liveLink?.gattPending ?? false),
-      canLinkFact:
-        linked && validTimeout && !(liveLink?.linkFactPending ?? false),
-      canReadDescriptor:
-        linked &&
-        validTimeout &&
-        resolved !== undefined &&
-        !(liveLink?.descriptorPending ?? false),
-      canWriteDescriptor:
-        linked &&
-        validTimeout &&
-        resolved !== undefined &&
-        !(liveLink?.descriptorPending ?? false) &&
-        this.descriptorWriteBytes() !== undefined,
-      canQueryDevices:
-        linked &&
-        this.runRef?.peripheral !== undefined &&
-        validTimeout &&
-        !(this.runRef?.deviceQueryPending ?? false),
-      canQueryInventory:
-        controlsEnabled &&
-        this.scanSubmitToken === undefined &&
-        validTimeout &&
-        !this.pendingFor(this.inventoryRef) &&
-        !(this.runRef?.deviceQueryPending ?? false),
-      canAdopt:
-        controlsEnabled &&
-        this.scanSubmitToken === undefined &&
-        validTimeout &&
-        (this.view.deviceKeys?.length ?? 0) > 0 &&
-        !this.pendingFor(this.adoptRef),
-      canAdoptPlatform:
-        controlsEnabled &&
-        this.scanSubmitToken === undefined &&
-        validTimeout &&
-        Object.keys(this.view.devicePlatforms ?? {}).length > 0 &&
-        !(this.runRef?.platformAdoptPending ?? false),
-      canAutoConnect:
-        linkable &&
-        validTimeout &&
-        liveLink === undefined &&
-        this.view.link !== "connected" &&
-        this.view.link !== "disconnecting" &&
-        !(this.runRef?.connectPending ?? false) &&
-        !(this.runRef?.autoPending ?? false),
-      canCreateBond:
-        linked && validTimeout && !(liveLink?.bondPending ?? false),
-      canRemoveBond:
-        linked && validTimeout && !(liveLink?.bondPending ?? false),
-      canEnableNotifications:
-        linked &&
-        validTimeout &&
-        Boolean(resolved?.properties.notifiable || resolved?.properties.indicatable) &&
-        !(liveLink?.notifyPending ?? false),
-      canPullNotification:
-        linked &&
-        this.runRef?.gatt !== undefined &&
-        validTimeout &&
-        liveLink?.notifications !== undefined &&
-        !(liveLink?.notifyPending ?? false) &&
-        !(liveLink?.notifyTerminal ?? false),
-      canDisableNotifications:
-        linked &&
-        !(liveLink?.notifyTerminal ?? false) &&
-        validTimeout &&
-        !(liveLink?.notifyPending ?? false) &&
-        liveLink?.notifications !== undefined,
+      canStartScan: this.canStartScan(filter.error === undefined),
       gattCharacteristicText,
     };
     return this.cachedSnapshot;

@@ -299,14 +299,18 @@ class LayeringTests(unittest.TestCase):
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_the_alias_sources_do_not_import_a_lane(self) -> None:
-        # The dashboard consumes its two packages by source alias; an import that reached
-        # `examples/`, `tests/` or `testkits/` would compile here and break the package the moment
-        # it ships.
+        # All React hosts resolve these shared sources by alias, so a reverse
+        # import could compile locally but silently require a particular host.
         problems: list[str] = []
         pattern = re.compile(
             r"from\s+[\"'][^\"']*(examples/|tests/consumers/|testkits/)[^\"']*[\"']"
         )
-        for source in sorted((ROOT / "frontends/dashboard/src").rglob("*.ts*")):
+        roots = ("dashboard/src", "workbench-ui/src", "scene-contract")
+        for source in sorted(
+            path
+            for root in roots
+            for path in (ROOT / "frontends" / root).rglob("*.ts*")
+        ):
             for match in pattern.finditer(source.read_text(encoding="utf-8")):
                 problems.append(
                     f"{source.relative_to(ROOT).as_posix()}: {match.group(0)}"

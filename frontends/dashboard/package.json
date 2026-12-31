@@ -1,7 +1,7 @@
 {
   "name": "bleng-desktop-ui",
   "private": true,
-  "version": "0.5.3",
+  "version": "0.6.0",
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "description": "Dashboard for the BLEngine desktop daemon. Build output is embedded into the Rust binary.",
@@ -17,7 +17,8 @@
     "@stylexjs/stylex": "^0.19.2",
     "@tauri-apps/api": "^2.12.5",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "react-strict-dom": "0.0.55"
   },
   "devDependencies": {
     "@astryxdesign/build": "^0.7.17",

@@ -6,6 +6,7 @@
  * the same surface in the real window; these tests catch a projection that renders the wrong fact.
  */
 import { Theme } from "@astryxdesign/core/theme";
+import { ActionButton, DeviceList, GattDetails, ScanOverview } from "@blengine/workbench-ui";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Workbench } from "./App";
@@ -57,6 +58,69 @@ describe("the dashboard surface", () => {
     expect(html).toContain('data-testid="advertisement"');
     expect(html).toContain("FakePeripheral");
     expect(html).toContain("Connect");
+  });
+
+  it("keeps the scene note separate from the scan state and counts sightings per peer", () => {
+    const html = render(state({
+      phase: "connected",
+      note: "scan finished",
+      advertisements: [
+        { peripheral: "1", name: null, rssi: 0, services: ["service"], count: 2 },
+        { peripheral: "2", name: "other", rssi: null, services: [], count: 1 },
+      ],
+    }));
+    expect(html).toMatch(/data-testid="scan-note"[^>]*>scan finished</);
+    expect(html.match(/data-testid="advertisement"/g)).toHaveLength(2);
+    expect(html).toContain("0 dBm (unnamed) [service] peripheral=1 ×2");
+    expect(html).toContain("? other [] peripheral=2 ×1");
+  });
+
+  it("renders service controls only for their reported properties and keeps descriptor inputs", () => {
+    const html = render(state({
+      phase: "connected",
+      activeConnection: "1",
+      connections: {
+        "1": {
+          connection: "1", gattSession: "7", discovered: true, subscriptions: {}, values: {},
+          services: [{
+            id: "3", uuid: "service", primary: false,
+            characteristics: [{
+              id: "4", uuid: "char",
+              properties: {
+                readable: true, writableWithResponse: false, writableWithoutResponse: false,
+                notifiable: true, indicatable: false,
+              },
+              descriptors: [{ id: "5", uuid: "descriptor" }],
+            }],
+          }],
+        },
+      },
+    }));
+    expect(html).toContain("service service (secondary)");
+    expect(html).toContain('data-testid="characteristic-controls"');
+    expect(html).toContain('aria-label="Read"');
+    expect(html).toContain('aria-label="Subscribe"');
+    expect(html).not.toContain('data-testid="characteristic-write"');
+    expect(html).not.toContain('data-testid="subscribe-mode"');
+    expect(html).toContain('data-testid="descriptor-write"');
+  });
+
+  it("renders real RSD controls with classes, not inline styles or a second connect path", () => {
+    const html = renderToStaticMarkup(
+      <>
+        <ScanOverview phase={{ value: "running" }} resultCount={2} />
+        <DeviceList samples={["first", "second"]} />
+        <GattDetails rows={["one", "two"]} value="value">
+          <ActionButton title="Read" disabled onPress={() => {}} />
+        </GattDetails>
+      </>,
+    );
+    expect(html).toContain("first\n\nsecond");
+    expect(html).toContain("one\ntwo");
+    expect(html).not.toContain("Connect");
+    expect(html).toMatch(/<button[^>]+disabled=""[^>]*>Read<\/button>/);
+    expect(html).toMatch(/<button[^>]+class="[^"]+"/);
+    expect(html).not.toMatch(/<style\b|\sstyle=/i);
   });
 
   it("renders the auto-connect control the scene lane taps", () => {

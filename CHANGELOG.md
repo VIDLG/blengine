@@ -12,6 +12,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+
+- The desktop sample now includes a Rust MCP server (`bleng-desktop mcp`) and JSON diagnostics for `doctor` and `status`. Default tools use the embedded catalog and in-memory engine without Python. An operator can opt into daemon status, verification of named evidence or fixed offline test jobs from a trusted checkout. The CLI is not part of the five SDK archives.
+- Shared React Strict DOM views for the RN quickstart, RN test host and Web/Tauri workbench cover scanning, GATT, notifications, session controls and evidence. Native BLE, browser WebSocket and Tauri IPC remain separate; the browser still needs the local daemon.
+
+### Changed
+
+- The RF harness uses the reviewed `nrfix 0.4.0` wheel and checks both host languages against the same NDJSON contract examples. Fault scenes use a single nonpersistent link. Offline replay checks the operation, dynamic handle, connection, generation and terminal result, then rebuilds App observations from the frozen profile and raw steps. Older evidence is not rewritten.
+
+### Fixed
+
+- Deferred backend batches wait for their own release. Late advertisements and stale stop callbacks no longer consume or end another scan's observations. Restored operation results respect deadlines and transport faults; cancellation has its own bounded queue budget.
+- RN scene reset retains cleanup failures. RN and Tauri discard stale descriptor results after a target change. Tauri no longer offers an unavailable manual restart after shutdown and creates its exit timeout inside the runtime.
+- Bound fixture event queues and report overflow explicitly. Direct Apple RF tests now cover aborting a captured ATT read and independently delayed write commands.
+
 ## [0.5.3] - 2026-12-25
 
 ### Fixed

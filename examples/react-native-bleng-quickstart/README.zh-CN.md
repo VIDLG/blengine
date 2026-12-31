@@ -24,9 +24,15 @@
 
 ## 这是一个“参考屏”，不是带壳完整工程
 
-本目录**只保留 TypeScript/JavaScript 源码与编译配置**，刻意不包含随 RN 版本更迭易腐烂的 `ios/` 与
-`android/` 原生壳模板。接入时将 `src/App.tsx`、`src/screen.ts`、`metro.config.js`（确保解析
-`@babel/runtime`）与 `babel.config.js` 放入由 `npx @react-native-community/cli init` 初始化的宿主工程即可。
+本目录**只保留 TypeScript/JavaScript 源码与编译配置**，没有 `ios/` 或 `android/` 原生壳模板。
+`src/App.tsx` 使用[共享 React Strict DOM 组件](../../frontends/workbench-ui/README.zh-CN.md)展示
+扫描和连接状态、最近的广播记录、操作、GATT 服务与收到的值。每个连接回调捕获对应的广播记录。
+`src/screen.ts` 继续负责 JSI central、句柄、拉取循环与清理，不引入 WebView 或套接字。
+
+移至 RN 宿主时要一并带上共享 UI 源码，调整相对导入和 Metro 监听路径。React、`react-strict-dom@0.0.55`、
+`@babel/runtime` 和 `@ubjs/core` 均从宿主解析。保留 `babel.config.js` 的 RSD 原生预设和 React Compiler
+插件。在本仓库还可以从此目录按 `package-lock.json` 运行 `npm ci --ignore-scripts`、`npm run typecheck`
+和 `npm run compile`。
 
 ## 自动化门禁验证
 
@@ -34,5 +40,5 @@
 
 ```sh
 pixi run just react-native::quickstart-typecheck   # TypeScript 类型契约校验
-pixi run just react-native::quickstart-compile     # Babel 编译 + 断言每个组件均产出 React Compiler 优化标记
+pixi run just react-native::quickstart-compile     # 原生 RSD 与 React Compiler 检查，覆盖共享源码
 ```

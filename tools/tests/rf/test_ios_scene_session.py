@@ -5,16 +5,37 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.peripherals.nrf52840.fixture_profile import PROFILES_DIR, load_slot_profile
 from tools.io.capture import publish_new_json
 from tools.io.digest import sha256_file
-from tools.rf import driver, evidence
+from tools.rf import driver, evidence, peer_hold, run_status
+from tools.tests.rf.fault_fixtures import (
+    DATABASE_EPOCH,
+    GENERATION,
+    app_witness,
+    controller_for,
+    fault_actions,
+)
+from tools.tests.rf.fault_fixtures import (
+    fault_trace as _fault_trace,
+)
+from tools.tests.rf.fault_fixtures import (
+    handles as _handles,
+)
+from tools.tests.support.scene_semantics_harness import (
+    _cancellation_ledger,
+    _ccc_disable_ledger,
+    _ccc_enable_ledger,
+    _write_reject_ledger,
+)
 
 APP_SHA = "a" * 64
-PROFILE_SHA = "b" * 64
+PROFILE_SHA = sha256_file(PROFILES_DIR / "multifunction-rf-v2-b.json")
 IMAGE_SHA = "c" * 64
 SESSION_ID = "12345678-1234-4234-8234-123456789abc"
 
@@ -22,6 +43,9 @@ SESSION_ID = "12345678-1234-4234-8234-123456789abc"
 def _idle(*, image: str = IMAGE_SHA, profile: str = PROFILE_SHA) -> dict:
     return {
         "mode": 0,
+        "handles": _handles(),
+        "generation": GENERATION,
+        "database_epoch": DATABASE_EPOCH,
         "active_connections": 0,
         "active_fault_rules": 0,
         "resyncs": 0,
@@ -53,6 +77,7 @@ def _seal_scene(
     closing: dict | None = None,
     peer_hold: dict | None = None,
     host_actions: list[dict] | None = None,
+    delivered: bool = True,
 ) -> tuple[Path, dict]:
     scene = evidence.SCENES[scene_name]
     scene_dir = root / scene_name
@@ -75,6 +100,7 @@ def _seal_scene(
         "steps": [],
         "observations": {},
     }
+
     if zero_resources is not None:
         receipt_doc["resources"] = zero_resources
     scene_artifact_name = f"scene-{scene.name}.json"
@@ -89,6 +115,10 @@ def _seal_scene(
     }
     if zero_resources is not None:
         scene_doc["resources"] = zero_resources
+    phase_docs = {}
+    if scene.kind in evidence.FAULT_KINDS:
+        target, _ = _fault_trace(scene)
+        scene_doc, phase_docs = app_witness(scene, scene_doc, "b", delivered=delivered)
     publish_new_json(scene_artifact_path, scene_doc)
     phase_entries = []
     for phase in driver.phases_for(scene):
@@ -97,18 +127,9 @@ def _seal_scene(
         receipt_file = f"receipt-{slug}.json"
         phase_path = driver_dir / phase_file
         receipt_path = driver_dir / receipt_file
-        phase_doc: dict = {
-            "schema_version": 1,
-            "run_id": run_id,
-            "plan": scene.name,
-            "status": "passed",
-            "failure": None,
-            "receipt": receipt_doc,
-        }
-        if zero_resources is not None:
-            phase_doc["resources"] = zero_resources
+        phase_doc = phase_docs.get(phase.name, scene_doc)
         publish_new_json(phase_path, phase_doc)
-        publish_new_json(receipt_path, receipt_doc)
+        publish_new_json(receipt_path, phase_doc["receipt"])
         phase_entries.append(
             {
                 "name": phase.name,
@@ -139,38 +160,38 @@ def _seal_scene(
     if zero_resources is not None:
         driver_record["resources"] = zero_resources
     if peer_hold is not None:
-        hold_doc = dict(peer_hold)
-        hold_doc.setdefault("arm_ack", {"event": "ack", "op": "arm-fault"})
-        driver_record["peer_hold"] = hold_doc
+        driver_record["peer_hold"] = peer_hold
+        driver_record["completed_handoffs"] = [
+            p.host for p in driver.phases_for(scene) if p.host
+        ]
     driver_path = driver_dir / "record.json"
     publish_new_json(driver_path, driver_record)
     fixture_document: dict = {
         "protocol": "nrfix-gatt-v1",
         "scene": scene.name,
         "run_id": run_id,
-        "advertising_event": {"event": "advertising"},
+        "advertising_event": {
+            "event": "advertising",
+            "generation": GENERATION,
+            "database_epoch": DATABASE_EPOCH,
+        },
         "closing_inspection": _idle() if closing is None else closing,
     }
-    if host_actions is not None:
-        fixture_document["host_actions"] = host_actions
-    else:
-        hold_seq = (
-            peer_hold["seq"]
-            if isinstance(peer_hold, dict) and isinstance(peer_hold.get("seq"), int)
-            else 1
-        )
-        fixture_document["host_actions"] = [
-            (
-                {"action": phase.host, "seq": hold_seq}
-                if phase.host.startswith("hold-")
-                else {
-                    "action": phase.host,
-                    "event": _host_action_wire_event(phase.host),
-                }
-            )
+    if scene.kind in evidence.FAULT_KINDS:
+        fixture_document["fault_target"] = target
+        fixture_document["session_id"] = session_id
+        fixture_document["persistent"] = False
+        if host_actions is None:
+            host_actions = fault_actions(scene, target)
+    fixture_document["host_actions"] = (
+        host_actions
+        if host_actions is not None
+        else [
+            {"action": phase.host, "event": _host_action_wire_event(phase.host)}
             for phase in driver.phases_for(scene)
             if phase.host is not None
         ]
+    )
     bundle = evidence.publish_scene_bundle(
         scene_dir,
         scene=scene,
@@ -181,7 +202,7 @@ def _seal_scene(
         app_id="dev.blengine.test",
         app_sha256=APP_SHA,
         device_sha256=evidence.device_digest("TEST-PHONE-1"),
-        profile_id="nrf52840-multifunction-v2-a",
+        profile_id=load_slot_profile("b").profile_id,
         profile_sha256=PROFILE_SHA,
         observations=scene.trace,
         fixture_document=fixture_document,
@@ -189,6 +210,33 @@ def _seal_scene(
         session_id=session_id,
     )
     return scene_dir, bundle
+
+
+def _reseal_app(scene_dir: Path, edit) -> None:
+    """Re-pin all synthetic copies, so a test cannot pass merely on a stale hash."""
+
+    def write(path: Path, doc: dict) -> str:
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return sha256_file(path)
+
+    root = scene_dir / "driver"
+    record = json.loads((root / "record.json").read_bytes())
+    artifact = record["scene_artifact"]
+    merged = json.loads((root / artifact["path"]).read_bytes())
+    phases = {
+        p["name"]: json.loads((root / p["result"]).read_bytes())
+        for p in record["phases"]
+    }
+    edit(merged, phases)
+    artifact["sha256"] = write(root / artifact["path"], merged)
+    for entry in record["phases"]:
+        view = phases[entry["name"]]
+        entry["result_sha256"] = write(root / entry["result"], view)
+        entry["receipt_sha256"] = write(root / entry["receipt"], view["receipt"])
+    bundle_path = scene_dir / "bundle.json"
+    bundle = json.loads(bundle_path.read_bytes())
+    bundle["artifacts"]["driver_record"]["sha256"] = write(root / "record.json", record)
+    write(bundle_path, bundle)
 
 
 class MobileEvidenceChainTests(unittest.TestCase):
@@ -219,112 +267,396 @@ class MobileEvidenceChainTests(unittest.TestCase):
                 closing={"mode": 1, "active_connections": 0, "active_fault_rules": 0},
             )
 
-    def test_fault_scene_requires_matching_fault_completed_terminal(self) -> None:
-        scene_dir, _ = _seal_scene(
+    def test_fault_trace_binds_wire_facts_live_and_in_resealed_bundle(self) -> None:
+        mutations = (
+            ("held", "operation", "read"),
+            ("held", "operation", None),
+            ("held", "generation", GENERATION - 1),
+            ("terminal", "generation", GENERATION + 1),
+            ("held", "generation", 23.0),
+            ("held", "conn_id", 8),
+            ("terminal", "conn_id", 7.0),
+            ("terminal", "seq", True),
+            ("held", "handle", _handles()["updates"]),
+            ("held", "handle", True),
+            ("held", "value_len", 0),
+            ("held", "value_len", True),
+            ("held", "value_len", 1 << 16),
+            ("held", "timestamp_us", 9),
+            ("terminal", "outcome", 2.0),
+            ("terminal", "att_code", 0),
+            ("terminal", "att_code", float(evidence.REJECT_ATT_RESULT)),
+            ("terminal", "decision", "commit"),
+            ("terminal", "timestamp_us", 19),
+            ("arm_ack", "op", "resolve-fault"),
+            ("arm_ack", "seq", 2),
+            ("resolve_ack", "op", "arm-fault"),
+            ("resolve_ack", "conn_id", False),
+            ("terminal", "event", "ack"),
+            ("connected", "generation", 42),
+            ("connected", "conn_id", 0),
+            ("connected", "conn_id", 1 << 8),
+            ("connected", "timestamp_us", True),
+        )
+        scene = evidence.WRITE_REJECT_SCENE
+        for i, (part, key, bad) in enumerate(mutations):
+            _, trace = _fault_trace(scene)
+            controller = controller_for(trace)
+            hold = peer_hold._NativePeerHold(
+                controller=controller,
+                operation="write",
+                role=trace["role"],
+                target_uuid=trace["target_uuid"],
+                requested=bytes.fromhex(trace["requested_hex"]),
+                decision="reject",
+                guard=lambda: None,
+                deadline=time.monotonic() + 5,
+            )
+            hold.arm()
+            hold.require_held()
+            hold.resolve("reject")
+            hold.require_receipt("write", "reject")
+            with self.subTest(part=part, key=key, check="live"):
+                hold.evidence()[part][key] = bad
+                with self.assertRaises(RuntimeError):
+                    hold.require_receipt("write", "reject")
+            with self.subTest(part=part, key=key, check="offline"):
+                trace[part][key] = bad
+                path, _ = _seal_scene(
+                    self.root / str(i), scene_name=scene.name, peer_hold=trace
+                )
+                with self.assertRaises(evidence.ScanEvidenceError):
+                    evidence.verify_scene_bundle(path)
+
+    def test_fault_trace_requires_captured_fields_and_dynamic_ccc_descriptor(
+        self,
+    ) -> None:
+        for kind in evidence.FAULT_KINDS:
+            scene = evidence.SCENES[kind]
+            target, trace = _fault_trace(scene)
+            op, role, decision = evidence.FAULT_SPECS[kind]
+            _, requested, _ = peer_hold._peer_hold_spec(kind, target, target)
+            controller = controller_for(trace)
+            hold = peer_hold._NativePeerHold(
+                controller=controller,
+                operation=op,
+                role=role,
+                decision=decision,
+                target_uuid=target["uuid"],
+                requested=requested,
+                guard=lambda: None,
+                deadline=time.monotonic() + 5,
+            )
+            hold.arm()
+            hold.require_held()
+            hold.resolve(decision)
+            hold.require_receipt(op, decision)
+            self.assertEqual(hold.evidence(), trace)
+            self.assertTrue(controller.arm_fault.call_args.args[0].defer)
+            self.assertEqual(
+                controller.resolve_fault.call_args.kwargs["att_error_code"],
+                trace["terminal"]["att_code"],
+            )
+            path, _ = _seal_scene(
+                self.root / "good", scene_name=kind, peer_hold=hold.evidence()
+            )
+            self.assertEqual(evidence.verify_scene_bundle(path)["scene"], kind)
+            for part, field in (
+                ("held", "value_len"),
+                ("held", "handle"),
+                ("held", "operation"),
+                ("terminal", "decision"),
+                ("terminal", "outcome"),
+                ("terminal", "att_code"),
+            ):
+                with self.subTest(scene=kind, missing=field):
+                    incomplete = trace | {
+                        part: {k: v for k, v in trace[part].items() if k != field}
+                    }
+                    path, _ = _seal_scene(
+                        self.root / field, scene_name=kind, peer_hold=incomplete
+                    )
+                    with self.assertRaisesRegex(evidence.ScanEvidenceError, field):
+                        evidence.verify_scene_bundle(path)
+            for field in ("resolve_ack", "connected", "requested_hex", "target_uuid"):
+                with self.subTest(scene=kind, missing=field):
+                    incomplete = dict(trace)
+                    del incomplete[field]
+                    path, _ = _seal_scene(
+                        self.root / field, scene_name=kind, peer_hold=incomplete
+                    )
+                    with self.assertRaises(evidence.ScanEvidenceError):
+                        evidence.verify_scene_bundle(path)
+            if trace["operation"] == "ccc":
+                trace["held"]["handle"] = _handles()["updates"]
+                path, _ = _seal_scene(
+                    self.root / "wrong-ccc", scene_name=kind, peer_hold=trace
+                )
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, "handle"):
+                    evidence.verify_scene_bundle(path)
+
+    def test_resealed_fault_cannot_omit_actual_actions(self) -> None:
+        for kind, phase, control in (
+            ("cancellation", "queue", "cancel-gatt-read"),
+            ("write-reject", "settle", "gatt-write"),
+            ("ccc-enable-reject", "settle", "gatt-subscribe"),
+            ("ccc-enable-reject", "collect", "pull-notification"),
+            ("ccc-disable-reject", "probe", "disable-notifications"),
+        ):
+            with self.subTest(kind=kind, control=control):
+                _, trace = _fault_trace(evidence.SCENES[kind])
+                path, _ = _seal_scene(
+                    self.root / control, scene_name=kind, peer_hold=trace
+                )
+                evidence.verify_scene_bundle(path)
+
+                def omit(merged, phases, name=phase, button=control):
+                    (index,) = (
+                        row["index"]
+                        for row in phases[name]["receipt"]["steps"]
+                        if row["op"] == "tap" and row["step"]["id"] == button
+                    )
+                    for doc in (merged, *phases.values()):
+                        rows = doc["receipt"]["steps"]
+                        rows[:] = [r for r in rows if r["index"] != index]
+                        for row in rows:
+                            if row["index"] > index:
+                                row["index"] -= 1
+
+                _reseal_app(path, omit)
+                with self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "must report all"
+                ):
+                    evidence.verify_path(path)
+
+    def test_resealed_topology_alone_is_not_a_ccc_refusal(self) -> None:
+        scene = evidence.CCC_ENABLE_REJECT_SCENE
+        _, trace = _fault_trace(scene)
+        path, _ = _seal_scene(self.root, scene_name=scene.name, peer_hold=trace)
+
+        def strip(merged, phases):
+            key = "open::topology"
+            for doc in (merged, *phases.values()):
+                doc["receipt"]["steps"] = []
+                doc["receipt"]["observations"] = {
+                    key: merged["receipt"]["observations"][key]
+                }
+                doc["projection"] = {key: merged["projection"][key]}
+
+        _reseal_app(path, strip)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "must report all"):
+            evidence.verify_scene_bundle(path)
+
+    def test_matching_raw_and_sliced_reads_still_have_to_prove_the_fault(self) -> None:
+        for kind, phase, name, replacement, reason in (
+            (
+                "cancellation",
+                "settle",
+                "ledger",
+                _cancellation_ledger(detail="observation/bleng.timeout"),
+                "read waits must be",
+            ),
+            (
+                "write-reject",
+                "settle",
+                "ledger",
+                _write_reject_ledger(refused_attempt=2),
+                "parked write wait",
+            ),
+            (
+                "ccc-enable-reject",
+                "collect",
+                "ledger",
+                _ccc_enable_ledger(failure="observation/bleng.timeout"),
+                "failed enable wait",
+            ),
+            (
+                "ccc-enable-reject",
+                "collect",
+                "notify-value",
+                "0 bytes []",
+                "notification payload",
+            ),
+            ("ccc-enable-reject", "settle", "recovered", None, "recovered.notify"),
+            (
+                "ccc-disable-reject",
+                "probe",
+                "ledger",
+                _ccc_disable_ledger(delivered=False),
+                "failures this scene did not cause",
+            ),
+        ):
+            with self.subTest(kind=kind, name=name):
+                _, trace = _fault_trace(evidence.SCENES[kind])
+                path, _ = _seal_scene(
+                    self.root / name, scene_name=kind, peer_hold=trace
+                )
+
+                def rewrite(merged, phases, prefix=phase, key=name, text=replacement):
+                    if text is None:
+                        frame = dict(phases[prefix]["projection"][key], notify="failed")
+                        text = ";".join(f"{k}={v}" for k, v in frame.items())
+                    for doc, alias in (
+                        (merged, f"{prefix}::{key}"),
+                        (phases[prefix], key),
+                    ):
+                        receipt = doc["receipt"]
+                        (row,) = (
+                            r for r in receipt["steps"] if r["step"].get("as") == alias
+                        )
+                        row["observed"]["text"] = receipt["observations"][alias] = text
+                        if alias in doc["projection"]:
+                            doc["projection"][alias] = run_status.parse(text)
+
+                _reseal_app(path, rewrite)
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, reason):
+                    evidence.verify_scene_bundle(path)
+
+    def test_probe_branch_and_phase_projection_must_match_the_real_rows(self) -> None:
+        scene = evidence.CCC_DISABLE_REJECT_SCENE
+        _, trace = _fault_trace(scene)
+        path, _ = _seal_scene(
             self.root,
-            scene_name="write-reject",
-            peer_hold={
-                "seq": 1,
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "held": {"event": "fault-held", "seq": 1},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 1,
-                    "outcome": 2,
-                    "att_code": 14,
-                },
-            },
+            scene_name=scene.name,
+            peer_hold=trace,
+            surface="tauri",
+            platform="android",
+            delivered=False,
+        )
+        evidence.verify_scene_bundle(path)
+
+        def change_slice(_merged, phases):
+            phases["probe"]["projection"]["probed"]["notify"] = "subscribed"
+
+        _reseal_app(path, change_slice)
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "fault phase probe"):
+            evidence.verify_scene_bundle(path)
+
+    def test_resealed_fault_requires_explicit_nonpersistent_session(self) -> None:
+        scene = evidence.WRITE_REJECT_SCENE
+        _, trace = _fault_trace(scene)
+        path, bundle = _seal_scene(self.root, scene_name=scene.name, peer_hold=trace)
+        evidence.verify_scene_bundle(path)
+        fixture = path / "fixture.json"
+        doc = json.loads(fixture.read_bytes())
+        for value in (True, 0, "false", None):
+            with self.subTest(persistent=value):
+                if value is None:
+                    del doc["persistent"]
+                else:
+                    doc["persistent"] = value
+                fixture.write_text(json.dumps(doc))
+                bundle["artifacts"]["fixture"]["sha256"] = sha256_file(fixture)
+                (path / "bundle.json").write_text(json.dumps(bundle))
+                with self.assertRaisesRegex(
+                    evidence.ScanEvidenceError, "non-persistent"
+                ):
+                    evidence.verify_scene_bundle(path)
+
+    def test_resealed_hold_must_match_independent_run_witnesses(self) -> None:
+        scene = evidence.WRITE_REJECT_SCENE
+        target, trace = _fault_trace(scene)
+        for field, parts, wrong in (
+            ("generation", ("connected", "held", "terminal"), GENERATION - 1),
+            ("conn_id", ("connected", "held", "terminal"), 9),
+            ("seq", ("held", "terminal"), 3),
+            ("seq", ("held", "terminal"), 1 << 32),
+        ):
+            with self.subTest(field=field, wrong=wrong):
+                foreign = trace | {key: trace[key] | {field: wrong} for key in parts}
+                if field == "seq":
+                    foreign[field] = wrong
+                path, _ = _seal_scene(
+                    self.root / f"{field}-{wrong}",
+                    scene_name=scene.name,
+                    peer_hold=foreign,
+                )
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, field):
+                    evidence.verify_scene_bundle(path)
+
+        # Re-seal a consistent claim about a different input; the App did not type it.
+        longer = target["write"] + "x"
+        trace["requested_hex"] = longer.encode("ascii").hex()
+        trace["held"]["value_len"] = len(longer)
+        path, bundle = _seal_scene(
+            self.root / "intent", scene_name=scene.name, peer_hold=trace
+        )
+        fixture = path / "fixture.json"
+        doc = json.loads(fixture.read_bytes())
+        doc["fault_target"]["write"] = longer
+        fixture.write_text(json.dumps(doc))
+        bundle["artifacts"]["fixture"]["sha256"] = sha256_file(fixture)
+        (path / "bundle.json").write_text(json.dumps(bundle))
+        with self.assertRaisesRegex(evidence.ScanEvidenceError, "App write input"):
+            evidence.verify_scene_bundle(path)
+
+    def test_fault_close_binds_this_generation_and_dynamic_handle_table(self) -> None:
+        scene = evidence.CCC_ENABLE_REJECT_SCENE
+        _, trace = _fault_trace(scene)
+        shifted = {k: v + 11 for k, v in _handles().items()}
+        trace["held"]["handle"] = shifted["updates_ccc"]
+        close = _idle() | {"handles": shifted}
+        path, _ = _seal_scene(
+            self.root / "good", scene_name=scene.name, closing=close, peer_hold=trace
+        )
+        self.assertEqual(evidence.verify_scene_bundle(path)["scene"], scene.name)
+        for problem, override in (
+            ("generation", {"generation": GENERATION + 1}),
+            ("database_epoch", {"database_epoch": float(DATABASE_EPOCH)}),
+            ("missing", {"handles": {}}),
+            ("ambiguous", {"handles": shifted | {"updates": shifted["updates_ccc"]}}),
+            ("handle mismatch", {"handles": _handles()}),
+        ):
+            with self.subTest(problem=problem):
+                path, _ = _seal_scene(
+                    self.root / problem,
+                    scene_name=scene.name,
+                    closing=close | override,
+                    peer_hold=trace,
+                )
+                with self.assertRaisesRegex(evidence.ScanEvidenceError, problem):
+                    evidence.verify_scene_bundle(path)
+
+    def test_fault_scene_requires_matching_fault_completed_terminal(self) -> None:
+        _, trace = _fault_trace(evidence.WRITE_REJECT_SCENE)
+        scene_dir, _ = _seal_scene(
+            self.root, scene_name="write-reject", peer_hold=trace
         )
         self.assertEqual(
             evidence.verify_scene_bundle(scene_dir)["scene"], "write-reject"
         )
 
-        bad_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         bad_dir, _ = _seal_scene(
-            bad_root,
+            self.root / "bad-outcome",
             scene_name="write-reject",
-            peer_hold={
-                "seq": 1,
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "held": {"event": "fault-held", "seq": 1},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 1,
-                    "outcome": 1,
-                    "att_code": 0,
-                },
-            },
+            peer_hold=trace
+            | {"terminal": trace["terminal"] | {"outcome": 1, "att_code": 0}},
         )
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "outcome mismatch"):
             evidence.verify_scene_bundle(bad_dir)
 
-        wrong_op_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         wrong_op_dir, _ = _seal_scene(
-            wrong_op_root,
+            self.root / "wrong-op",
             scene_name="ccc-disable-reject",
-            peer_hold={
-                "seq": 1,
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "held": {"event": "fault-held", "seq": 1},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 1,
-                    "outcome": 2,
-                    "att_code": 14,
-                },
-            },
+            peer_hold=trace,
         )
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "operation mismatch"):
             evidence.verify_scene_bundle(wrong_op_dir)
 
-        bad_seq_root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         bad_seq_dir, _ = _seal_scene(
-            bad_seq_root,
+            self.root / "bad-seq",
             scene_name="write-reject",
-            peer_hold={
-                "seq": 1,
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "held": {"event": "fault-held", "seq": 1},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 2,
-                    "outcome": 2,
-                    "att_code": 14,
-                },
-            },
+            peer_hold=trace | {"terminal": trace["terminal"] | {"seq": 2}},
         )
         with self.assertRaisesRegex(
             evidence.ScanEvidenceError, "mismatched fault-completed"
         ):
             evidence.verify_scene_bundle(bad_seq_dir)
 
-        missing_actions_root = Path(
-            self.enterContext(tempfile.TemporaryDirectory())
-        ).resolve()
         missing_dir, _ = _seal_scene(
-            missing_actions_root,
+            self.root / "no-actions",
             scene_name="write-reject",
-            peer_hold={
-                "seq": 1,
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "held": {"event": "fault-held", "seq": 1},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 1,
-                    "outcome": 2,
-                    "att_code": 14,
-                },
-            },
+            peer_hold=trace,
         )
         # Strip host_actions from fixture.json and update digest: verifier must still fail closed.
         fx_path = missing_dir / "fixture.json"
@@ -590,28 +922,12 @@ class MobileEvidenceChainTests(unittest.TestCase):
             fault_root = Path(
                 self.enterContext(tempfile.TemporaryDirectory())
             ).resolve()
-            f_dir, _ = _seal_scene(fault_root, scene_name="write-reject")
-            rec_path = f_dir / "driver" / "record.json"
-            rec_doc = json.loads(rec_path.read_text(encoding="utf-8"))
-            rec_doc["peer_hold"] = {
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "seq": 1,
-                "arm_ack": {"event": "ack", "op": "arm-fault"},
-                "held": {"event": "fault-held", "seq": held_seq},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": terminal_seq,
-                    "outcome": evidence.FAULT_OUTCOME_CODE["reject"],
-                    "att_code": evidence.REJECT_ATT_RESULT,
-                },
-            }
-            rec_path.write_text(json.dumps(rec_doc), encoding="utf-8")
-            bundle_path = f_dir / "bundle.json"
-            b_doc = json.loads(bundle_path.read_text(encoding="utf-8"))
-            b_doc["artifacts"]["driver_record"]["sha256"] = sha256_file(rec_path)
-            bundle_path.write_text(json.dumps(b_doc), encoding="utf-8")
+            _, trace = _fault_trace(evidence.WRITE_REJECT_SCENE)
+            trace["held"]["seq"] = held_seq
+            trace["terminal"]["seq"] = terminal_seq
+            f_dir, _ = _seal_scene(
+                fault_root, scene_name="write-reject", peer_hold=trace
+            )
             return f_dir
 
         self.assertEqual(
@@ -760,23 +1076,8 @@ class MobileEvidenceChainTests(unittest.TestCase):
 
         # 4. Missing peer_hold.arm_ack fails closed on fault scenes.
         r4 = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        d4, _ = _seal_scene(
-            r4,
-            scene_name="write-reject",
-            peer_hold={
-                "seq": 1,
-                "operation": "write",
-                "role": "read-write",
-                "decision": "reject",
-                "held": {"event": "fault-held", "seq": 1},
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 1,
-                    "outcome": 2,
-                    "att_code": 14,
-                },
-            },
-        )
+        _, trace = _fault_trace(evidence.WRITE_REJECT_SCENE)
+        d4, _ = _seal_scene(r4, scene_name="write-reject", peer_hold=trace)
         _rehash_record(d4, lambda rec: rec["peer_hold"].pop("arm_ack"))
         with self.assertRaisesRegex(evidence.ScanEvidenceError, "arm_ack"):
             evidence.verify_scene_bundle(d4)

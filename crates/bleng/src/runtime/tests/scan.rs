@@ -223,6 +223,167 @@ fn start_scan_allocates_ids_and_accepts_synchronous_events_before_dispatch_retur
     assert_eq!(handle.commands().len(), 1);
 }
 
+fn advertisement(scan_session_id: ScanSessionId) -> super::support::AdvertisementObservation {
+    super::support::AdvertisementObservation {
+        scan_session_id,
+        peripheral_id: 17.into(),
+        local_name: None,
+        advertised_services: vec![],
+        manufacturer_data: vec![],
+        service_data: vec![],
+        rssi: Some(-50),
+        connectable: None,
+    }
+}
+
+#[tokio::test]
+async fn late_advertisements_do_not_spend_the_next_pending_scan_budget() {
+    use super::support::{init_command, init_snapshot_event};
+    use crate::lanes::{MAX_SCAN_ADVERTISEMENTS, ScanEvent};
+
+    let current = advertisement(2.into());
+    let mut early = vec![
+        BleEvent::AdvertisementObserved {
+            advertisement: advertisement(1.into()),
+        };
+        MAX_SCAN_ADVERTISEMENTS + 1
+    ];
+    early.extend([
+        BleEvent::AdvertisementObserved {
+            advertisement: current.clone(),
+        },
+        BleEvent::ScanStarted {
+            command_id: 4.into(),
+            scan_id: 2.into(),
+        },
+        command_completed(4, None),
+    ]);
+    let (backend, _) = ScenarioBackend::scripted([
+        EventScenario::emit_before_return(
+            init_command(1),
+            vec![init_snapshot_event(Some(1)), command_completed(1, None)],
+        ),
+        started_scan(2),
+        EventScenario::emit_before_return(
+            stop_command(3),
+            vec![requested_stop(3), command_completed(3, None)],
+        ),
+        EventScenario::emit_before_return(
+            RecordedCommand::StartScan(StartScanCommand {
+                command_id: 4.into(),
+                scan_session_id: 2.into(),
+                options: ScanOptions::default(),
+            }),
+            early,
+        ),
+    ]);
+    let (bleng, _) = crate::Bleng::open(Arc::new(backend), Duration::from_secs(2))
+        .await
+        .unwrap();
+    let first = bleng.begin_scan_lane(ScanOptions::default()).unwrap();
+    let id = first.operation.wait(2000).await.unwrap();
+    bleng.begin_stop_scan(id).unwrap().wait(2000).await.unwrap();
+    assert!(first.delivery.is_native_ended());
+
+    let second = bleng.begin_scan_lane(ScanOptions::default()).unwrap();
+    assert_eq!(second.operation.wait(2000).await.unwrap(), 2.into());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), second.delivery.next_event())
+            .await
+            .unwrap(),
+        Ok(ScanEvent::Advertisement {
+            advertisement: current
+        })
+    );
+    assert_eq!(second.delivery.snapshot().queued_bytes, 0);
+    assert!(!second.delivery.is_native_ended());
+    bleng.shutdown_checked().await.unwrap();
+}
+
+#[tokio::test]
+async fn stale_requested_stop_cannot_end_scan_lane_during_retry() {
+    use super::support::{init_command, init_snapshot_event};
+    use crate::{Bleng, BlengError, lanes::ScanEvent};
+
+    let failed = BleEventError {
+        category: BleErrorCategory::Backend,
+        message: "stop failed without ending the scan".into(),
+        platform_details: None,
+    };
+    let (backend, handle) = ScenarioBackend::scripted([
+        EventScenario::emit_before_return(
+            init_command(1),
+            vec![init_snapshot_event(Some(1)), command_completed(1, None)],
+        ),
+        started_scan(2),
+        EventScenario::emit_before_return(
+            stop_command(3),
+            vec![command_completed(3, Some(failed))],
+        ),
+        EventScenario::emit_before_reject(
+            stop_command(4),
+            vec![requested_stop(3)],
+            CommandDispatchError::InvalidState {
+                detail: "retry rejected".into(),
+            },
+        ),
+        EventScenario::emit_before_return(
+            stop_command(5),
+            vec![
+                requested_stop(4),
+                requested_stop(5),
+                command_completed(5, None),
+            ],
+        ),
+    ]);
+    let deadline = Duration::from_secs(2);
+    let (bleng, _) = Bleng::open(Arc::new(backend), deadline).await.unwrap();
+    let lane = bleng.begin_scan_lane(ScanOptions::default()).unwrap();
+    let session = lane.operation.wait(2000).await.unwrap();
+    assert!(matches!(
+        bleng.begin_stop_scan(session).unwrap().wait(2000).await,
+        Err(BlengError::Operation { .. })
+    ));
+    assert!(matches!(
+        bleng.begin_stop_scan(session).unwrap().wait(2000).await,
+        Err(BlengError::DispatchRejected { .. })
+    ));
+
+    let current = advertisement(session);
+    assert_eq!(
+        handle.emit(BleEvent::AdvertisementObserved {
+            advertisement: current.clone(),
+        }),
+        EventIngressStatus::Delivered
+    );
+    assert_eq!(
+        tokio::time::timeout(deadline, lane.delivery.next_event())
+            .await
+            .unwrap(),
+        Ok(ScanEvent::Advertisement {
+            advertisement: current
+        })
+    );
+    assert!(!lane.delivery.is_native_ended());
+    let stop = bleng.begin_stop_scan(session).unwrap();
+    stop.wait(2000).await.unwrap();
+    assert!(lane.delivery.is_native_ended());
+    assert_eq!(
+        tokio::time::timeout(deadline, lane.delivery.next_event())
+            .await
+            .unwrap(),
+        Ok(ScanEvent::Stopped {
+            scan_id: session,
+            result: ScanStopResult::Ok {
+                reason: ScanStopReason::Requested {
+                    command_id: stop.command_id()
+                },
+            },
+        })
+    );
+    bleng.shutdown_checked().await.unwrap();
+}
+
 #[test]
 fn stop_scan_requires_matching_domain_and_terminal_then_allows_new_scan() {
     for (terminal_first, stopped) in [
@@ -939,8 +1100,9 @@ fn native_stop_retains_live_start_until_domain_and_terminal_settle() {
             };
             let stopped = BleEvent::ScanStopped {
                 scan_id: 1.into(),
-                result: stop_result,
+                result: stop_result.clone(),
             };
+            let lane = owner.observations().install_scan_for_test(1.into());
             let (backend, handle) = ScenarioBackend::scripted([
                 EventScenario::emit_before_return(
                     RecordedCommand::StartScan(StartScanCommand {
@@ -1003,6 +1165,14 @@ fn native_stop_retains_live_start_until_domain_and_terminal_settle() {
                     Ok(1.into()),
                     "the live start waiter must settle before its stopped session retires"
                 );
+                assert_eq!(
+                    tokio::time::timeout(deadline, lane.next_event()).await.unwrap(),
+                    Ok(crate::lanes::ScanEvent::Stopped {
+                        scan_id: 1.into(),
+                        result: stop_result,
+                    })
+                );
+                assert!(lane.is_native_ended());
                 assert_eq!(owner.next_event(deadline).await, Ok(Some(last)));
                 assert_eq!(
                     owner.stop_scan(1.into(), deadline).await,

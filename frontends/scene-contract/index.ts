@@ -28,6 +28,8 @@ export {
   failureIdentity,
   encodeRunStatus,
   runStatusFacts,
+  scanDisplayFacts,
+  workbenchRunStatus,
 } from './runStatus'
 export type {
   RunStatusKey,
@@ -38,6 +40,8 @@ export type {
 export {
   WORKBENCH_PAGES,
   encodeActionLedger,
+  recordAction,
+  settleAction,
 } from './actionLedger'
 export type {
   SessionState,
@@ -46,6 +50,7 @@ export type {
   ScanAction,
   LedgerAction,
   ActionLedgerEntry,
+  SceneEvidence,
 } from './actionLedger'
 
 export {
@@ -58,9 +63,29 @@ export {
   normalizeDescriptorTarget,
   matchesDescriptorUuid,
   isCccdDescriptorTarget,
+  descriptorWriteBytes,
 } from './gattProjection'
 export type {
   GattTargetStatus,
   GattPropertiesLike,
   GattAddressableLike,
 } from './gattProjection'
+
+export {
+  initialGattTargets, EMPTY_DESCRIPTOR_FACTS,
+  emptyScanView, connectedLinkPatch, withdrawnGattPatch, linkEndedView, ownerClosedView,
+} from './scanView'
+export type {
+  Phase, Link, GattPhase, GattRead, NotifyPhase, LinkFact, DescriptorPhase,
+  DescriptorWritePhase, BondPhase, DeviceKind, SceneScanView,
+} from './scanView'
+export {
+  initialScanActivity, initialLinkActivity, hasLiveLink, projectScanControls,
+} from './scanControls'
+export type { ScanActivity, LinkActivity, ScanControls } from './scanControls'
+export {
+  observationTimeout, scanEndPatch, scanPullFailure, advertisementView, notificationView,
+  inventoryPendingPatch, inventoryResultPatch, LINK_FACT_FIELDS, linkFactFailure,
+  mtuResultPatch, phyResultPatch,
+} from './scanResults'
+export type { LinkFactAction } from './scanResults'

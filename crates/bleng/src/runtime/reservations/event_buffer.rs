@@ -7,6 +7,7 @@
 use bleng_core::{BleEvent, ConnectionId, GattCharacteristicId, GattSessionId, SubscriptionId};
 
 use super::command_progress::ReconciliationFault;
+use crate::runtime::is_high_rate_data_event;
 
 /// Maximum number of events retained in one pre-dispatch or cancellation-deferred buffer.
 const MAX_BUFFERED_EVENTS: usize = 64;
@@ -14,13 +15,6 @@ const MAX_BUFFERED_EVENTS: usize = 64;
 const MAX_BUFFERED_DATA_EVENTS: usize = 48;
 /// Upper bound on distinct subscriptions tracked per buffer window.
 const MAX_TRACKED_SUBSCRIPTIONS: usize = MAX_BUFFERED_DATA_EVENTS;
-
-fn is_high_rate_data_event(event: &BleEvent) -> bool {
-    matches!(
-        event,
-        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
-    )
-}
 
 pub(super) enum BufferOutcome {
     Admitted,
@@ -175,6 +169,16 @@ impl BoundedEventBuffer {
         }
     }
 
+    fn has_data_capacity(&self) -> bool {
+        self.events.len() < MAX_BUFFERED_EVENTS
+            && self
+                .events
+                .iter()
+                .filter(|event| is_high_rate_data_event(event))
+                .count()
+                < MAX_BUFFERED_DATA_EVENTS
+    }
+
     pub(super) fn push(&mut self, event: BleEvent) -> Result<BufferOutcome, ReconciliationFault> {
         if let BleEvent::NotificationReceived {
             connection_id,
@@ -189,13 +193,7 @@ impl BoundedEventBuffer {
             }
         }
         if is_high_rate_data_event(&event) {
-            let buffered_data = self
-                .events
-                .iter()
-                .filter(|existing| is_high_rate_data_event(existing))
-                .count();
-            if buffered_data >= MAX_BUFFERED_DATA_EVENTS || self.events.len() >= MAX_BUFFERED_EVENTS
-            {
+            if !self.has_data_capacity() {
                 return Ok(match event {
                     BleEvent::AdvertisementObserved { .. } => BufferOutcome::Suppressed,
                     BleEvent::NotificationReceived {
@@ -218,24 +216,17 @@ impl BoundedEventBuffer {
                             ));
                             BufferOutcome::Suppressed
                         } else {
-                            if self.purge_dead_post_terminal_notifications() {
-                                let remaining_data = self
-                                    .events
-                                    .iter()
-                                    .filter(|existing| is_high_rate_data_event(existing))
-                                    .count();
-                                if remaining_data < MAX_BUFFERED_DATA_EVENTS
-                                    && self.events.len() < MAX_BUFFERED_EVENTS
-                                {
-                                    self.events.push(BleEvent::NotificationReceived {
-                                        connection_id,
-                                        gatt_session_id,
-                                        subscription_id,
-                                        characteristic_id,
-                                        value,
-                                    });
-                                    return Ok(BufferOutcome::Admitted);
-                                }
+                            if self.purge_dead_post_terminal_notifications()
+                                && self.has_data_capacity()
+                            {
+                                self.events.push(BleEvent::NotificationReceived {
+                                    connection_id,
+                                    gatt_session_id,
+                                    subscription_id,
+                                    characteristic_id,
+                                    value,
+                                });
+                                return Ok(BufferOutcome::Admitted);
                             }
                             let incoming_key = (connection_id, gatt_session_id, subscription_id);
                             let (victim_key, victim_char) =

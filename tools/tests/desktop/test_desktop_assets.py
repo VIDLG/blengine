@@ -52,6 +52,24 @@ class FingerprintTests(unittest.TestCase):
         self.assertEqual(result.status, "stale")
         self.assertIn("added=", result.detail)
 
+    def test_shared_workbench_source_only_invalidates_dashboard(self) -> None:
+        for ui in desktop_assets.UIS:
+            _ = desktop_assets.stamp(self.root, ui)
+        write(self.root, "frontends/workbench-ui/README.md")
+        self.assertEqual(self.status(), "fresh")
+        for relative in ("src/Scan.tsx", "src/Details.tsx", "package.json"):
+            with self.subTest(relative=relative):
+                path = f"frontends/workbench-ui/{relative}"
+                write(self.root, path, "changed")
+                result = desktop_assets.freshness(self.root)
+                self.assertEqual(result.status, "stale")
+                self.assertIn(path, result.detail)
+                _ = desktop_assets.stamp(self.root)
+        self.assertEqual(
+            desktop_assets.freshness(self.root, desktop_assets.QUICKSTART).status,
+            "fresh",
+        )
+
     def test_a_removed_source_is_stale(self) -> None:
         _ = desktop_assets.stamp(self.root)
         (self.root / "frontends/dashboard/src/index.ts").unlink()

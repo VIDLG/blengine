@@ -203,8 +203,73 @@ cargo run -p bleng-desktop-cli --bin bleng-desktop -- status --socket /tmp/bleng
 cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --stdio
 ```
 
-`status` never assembles a second host: it connects to the running daemon, asks
-`hello`, and leaves the lease. That is the same path an editor plugin takes.
+## Built-in MCP server
+
+`bleng-desktop mcp` speaks the Model Context Protocol over stdio using the official Rust SDK. It is **not** `serve --stdio` (length-prefixed daemon frames), `agent` (macOS launchd management), or `nrfix gatt` (fixture NDJSON). The MCP client launches the same executable as a child. stdout is reserved for protocol messages. Discovery never opens a BLE owner or a fixture.
+
+```sh
+# Maintainers, with the existing dashboard dependencies prepared:
+pixi run just test::agent
+pixi run just desktop::cli-release
+```
+
+The second command embeds the Dashboard and MCP in one optimized binary at `.work/cargo-target/release/bleng-desktop` with the default Pixi setup. It includes the Apple backend on macOS. This produces a local candidate; it does not sign, notarize, publish or change the existing five SDK release archives. Copy the executable alone to a compatible host. Default MCP use needs no checkout, Python, Pixi, Node, daemon, account or model key.
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) plugin entry (use an absolute executable path if the CLI is not on PATH):
+
+```yaml
+- id: mcp-blengine
+  name: '@deepseek-ai/dsh-mcp-client'
+  config:
+    serverName: blengine
+    transport: stdio
+    command: bleng-desktop
+    args: ['mcp']
+    toolCallTimeoutMs: 60000
+    reconnect:
+      enabled: false
+```
+
+For a DSH profile overlay put the entry under `insert`. Try `mcp__blengine__lab_list_scenes` with `tier: quick` or `mcp__blengine__bleng_status`. Other MCP clients use the same command and argument. A model provider may receive arguments and results and bill for them. Keep credentials in the client. Do not grant a general shell just to run these tools.
+
+| Operator startup options | What the client can do |
+|---|---|
+| None | `bleng_status` checks a fake owner including shutdown. `bleng_scan` always runs a one-second fake scan and returns at most 32 summaries, not names, IDs or payloads. `lab_list_scenes` and `lab_list_profiles` read the embedded snapshot, not a device. |
+| `--daemon-socket PATH` (Unix) | Only status uses this existing daemon. No fallback, new radio owner, peer access or daemon shutdown. |
+| `--lab-root DIR --evidence ALIAS=DIR` | Repeat `--evidence` to allow selected sealed attempts. `lab_list_runs`, `lab_verify_evidence` and `lab_compare_runs` use aliases, never caller-supplied paths. Each verification launches the existing verifier afresh (20 s budget); comparison covers scene order and coverage, not performance. `hostGate` remains `not_assessed`. |
+| `--lab-root DIR --offline-tests` | `lab_run_offline` accepts only `engine`, `conformance`, `fixture-contracts`. Use the returned `jobId` as `job_id` for `lab_job_status` or `lab_cancel_job`. One active job, last result only, 180 s deadline. An MCP wait timeout is not proof of rollback. |
+
+`--lab-root` means an explicitly trusted BLEngine development checkout with its locked Pixi environment already installed. The optional commands execute that checkout's code, not a Python MCP server. Evidence needs the reviewed wheel. No MCP tool flashes, pairs, writes or starts live RF tests. [Managed mobile tests](../../docs/testing/mobile-scene-lanes.md) remain operator-run. To review an intentional catalog change, run `pixi run python -m tools.rf.desktop_catalog --write`, inspect the generated JSON diff and rerun `test::agent`.
+
+## JSON diagnostics for tools
+
+Other scripts can pass `--json` to `doctor` or `status` instead of parsing human
+output. On success, stdout contains one JSON object and a newline. On failure, the exit code
+is nonzero and diagnostics go to stderr, with no partial object on stdout. Without `--json`,
+both commands keep their human output.
+
+`bleng-desktop doctor --backend fake --json` opens a local engine. It samples the adapter
+before shutdown and emits the report only after `shutdown_checked()` succeeds. `cleanup`
+contains the backend's resource counts under their original keys, all zero:
+
+```json
+{"adapter":{"connectionAuthorization":"authorized","scanAuthorization":"authorized","state":"poweredOn"},"backend":"fake","cleanup":{"callbacks":0,"connections":0,"pending_io":0,"peripherals":0},"contractVersion":9,"platform":"test"}
+```
+
+`bleng-desktop status --socket /tmp/bleng-desktop.sock --json` uses the running daemon's
+`hello` and leaves the lease with `quit`. It never opens a local engine. `hello` reports
+`platform` but not the backend choice, so `backend` is `null`. `scanActive` is a boolean,
+not a session ID. With `bleng-desktop serve --backend fake --socket /tmp/bleng-desktop.sock`
+running in another shell and no active scan:
+
+```json
+{"adapter":{"connectionAuthorization":"authorized","scanAuthorization":"authorized","state":"poweredOn"},"backend":null,"contractVersion":9,"platform":"test","scanActive":false}
+```
+
+`contractVersion` is the numeric BLE contract revision, not the daemon protocol version.
+`platform`, `adapter.state`, `adapter.scanAuthorization` and `adapter.connectionAuthorization`
+use the contract's serialized enum strings. Neither JSON report includes tokens, addresses,
+names, raw client/connection/session/device IDs or payloads.
 
 ## CLI as a client (daemon required)
 

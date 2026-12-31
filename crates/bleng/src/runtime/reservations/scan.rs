@@ -116,6 +116,21 @@ impl ScanState {
 
     // Command queries.
 
+    /// A raw callback can remain observable without being evidence for a scan lane.
+    pub(in crate::runtime) fn start_for_event(&self, event: &BleEvent) -> Option<CommandId> {
+        let scan = match event {
+            BleEvent::ScanStarted { command_id, .. } => return Some(*command_id),
+            BleEvent::AdvertisementObserved { advertisement } => self
+                .reserved()
+                .filter(|scan| scan.session_id == advertisement.scan_session_id),
+            BleEvent::ScanStopped { scan_id, result } => self
+                .reserved()
+                .filter(|scan| scan.confirms_session_end(*scan_id, result)),
+            _ => None,
+        }?;
+        Some(scan.start_progress.command_id())
+    }
+
     delegate::delegate! {
         to self.reserved()? {
             pub(in crate::runtime) fn stop_command(&self) -> Option<CommandId>;
@@ -372,6 +387,25 @@ impl ScanReservation {
         Some(ScanDispatchResolution::KeepSession(resolution))
     }
 
+    /// Publication precedes recording, so both must classify the same stop independently.
+    fn confirms_session_end(&self, scan_id: ScanSessionId, result: &ScanStopResult) -> bool {
+        if scan_id != self.session_id {
+            return false;
+        }
+        match result {
+            ScanStopResult::Ok {
+                reason: ScanStopReason::Requested { command_id },
+            } => self
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.progress.owns_accepted_command(*command_id)),
+            ScanStopResult::Ok {
+                reason: ScanStopReason::SystemSuspended,
+            }
+            | ScanStopResult::Err { .. } => true,
+        }
+    }
+
     /// Records domain evidence after dispatch gating or ordered dispatch-result replay.
     /// Public suppression does not skip this step; visibility and completion are independent.
     fn record_event(&mut self, event: &BleEvent) {
@@ -382,21 +416,13 @@ impl ScanReservation {
             } if self.start_progress.owns_command(*command_id) && *scan_id == self.session_id => {
                 self.started_evidence = true;
             }
-            BleEvent::ScanStopped { scan_id, result } if *scan_id == self.session_id => {
-                let confirms_session_end = match self.stop.as_mut() {
-                    Some(stop) => stop.try_record_stop_result(result),
-                    // Passive teardown does not require an explicit stop command.
-                    // A Requested event without its retained command proves nothing here.
-                    None => matches!(
-                        result,
-                        ScanStopResult::Err { .. }
-                            | ScanStopResult::Ok {
-                                reason: ScanStopReason::SystemSuspended,
-                            }
-                    ),
-                };
-                // Session-end evidence is latched; foreign late events cannot undo it.
-                self.session_end_evidence |= confirms_session_end;
+            BleEvent::ScanStopped { scan_id, result }
+                if self.confirms_session_end(*scan_id, result) =>
+            {
+                self.session_end_evidence = true;
+                if let (Some(stop), ScanStopResult::Err { error }) = (&mut self.stop, result) {
+                    stop.stop_error_evidence = Some(error.clone());
+                }
             }
             _ => {}
         }
@@ -697,24 +723,6 @@ impl StopReservation {
                 // A rejected command's terminal cannot complete the native scan.
                 _ => BufferedEventDisposition::Discard,
             })
-    }
-
-    /// Records a session-correlated stop result and checks whether it proves session end.
-    /// The parent already matched the session ID. A true result is teardown evidence,
-    /// not command success: native failure also returns true and retains its error.
-    fn try_record_stop_result(&mut self, result: &ScanStopResult) -> bool {
-        match result {
-            ScanStopResult::Err { error } => {
-                self.stop_error_evidence = Some(error.clone());
-                true
-            }
-            ScanStopResult::Ok {
-                reason: ScanStopReason::SystemSuspended,
-            } => true,
-            ScanStopResult::Ok {
-                reason: ScanStopReason::Requested { command_id },
-            } => self.progress.owns_accepted_command(*command_id),
-        }
     }
 
     // Cancellation.

@@ -1,9 +1,11 @@
 import React from 'react'
-import { act, fireEvent, render, screen, within } from '@testing-library/react-native'
+import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
+import { Keyboard } from 'react-native'
 import * as safeAreaContext from 'react-native-safe-area-context'
 import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
 import App from './App'
+import { clearHarnessRegistry } from './sceneHarnessRegistry'
 
 // Only the native factory is replaced: the pure-JS operation/error layer is the real one,
 // so the App's own error and ledger text is exercised exactly as it ships.
@@ -26,6 +28,7 @@ const snapshot: BlengAdapterSnapshot = {
 }
 
 beforeEach(() => {
+  clearHarnessRegistry()
   jest.clearAllMocks()
   closeTrace = jest.spyOn(console, 'info').mockImplementation(() => {})
   initialize = jest.fn().mockResolvedValue(snapshot)
@@ -41,7 +44,7 @@ beforeEach(() => {
 afterEach(() => { closeTrace.mockRestore() })
 
 async function press(identifier: string): Promise<void> {
-  await act(async () => { fireEvent.press(screen.getByTestId(identifier)) })
+  await userEvent.press(screen.getByTestId(identifier))
 }
 
 it.each([
@@ -66,7 +69,7 @@ it.each([
     expect(within(safeArea).getByTestId('session-state')).toHaveTextContent('idle')
     expect(within(screen.getByTestId('workbench-content')).queryByTestId('workbench-page')).toBeNull()
     for (const view of ['evidence', 'current', 'tests']) {
-      fireEvent.press(within(safeArea).getByTestId(`workbench-${view}`))
+      await userEvent.press(within(safeArea).getByTestId(`workbench-${view}`))
       expect(within(safeArea).getByTestId('workbench-page')).toBeVisible()
       if (view === 'current') {
         expect(within(safeArea).getByTestId('command-console')).toBeVisible()
@@ -75,7 +78,7 @@ it.each([
     }
     expect(createCentral).not.toHaveBeenCalled()
 
-    fireEvent.press(screen.getByTestId('start-session'))
+    await press('start-session')
     await press('workbench-evidence')
     await press('workbench-tests')
     await act(async () => { finish(snapshot) })
@@ -92,6 +95,32 @@ it.each([
   } finally {
     insetsReplacement.restore()
     frameReplacement.restore()
+  }
+})
+
+it('keeps the native keyboard surface and compact accessible command labels', async () => {
+  const dismiss = jest.spyOn(Keyboard, 'dismiss')
+  try {
+    render(<App />)
+    await press('workbench-current')
+    const start = screen.getByRole('button', { name: 'Start scan' })
+    expect(start).toBe(screen.getByTestId('start-scan'))
+    expect(start).toBeDisabled()
+    expect(start).toHaveStyle({ flexBasis: 72, minHeight: 28 })
+    const label = within(start).getByText('Start scan')
+    expect(label.props.numberOfLines).toBe(1)
+    expect(label).toHaveStyle({ fontSize: 10, lineHeight: 13 })
+    expect(screen.getByTestId('run-status')).toHaveStyle({ fontSize: 9, lineHeight: 11 })
+    expect(screen.getByTestId('action-ledger')).toHaveStyle({ fontSize: 8, lineHeight: 9 })
+    const timeout = screen.getByTestId('scan-observation-timeout')
+    expect(timeout.props.keyboardType).toBe('number-pad')
+    fireEvent.changeText(timeout, '1234')
+    await press('formal-host-title')
+    expect(dismiss).toHaveBeenCalledTimes(1)
+    expect(timeout.props.value).toBe('1234')
+    expect(createCentral).not.toHaveBeenCalled()
+  } finally {
+    dismiss.mockRestore()
   }
 })
 
@@ -176,7 +205,7 @@ it.each(['request', 'commit'] as const)('keeps navigation and pending ownership 
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Evidence$/)
   expect(createCentral).not.toHaveBeenCalled()
   await press('workbench-tests')
-  fireEvent.press(screen.getByTestId('start-session'))
+  await press('start-session')
   expect(screen.getByTestId('session-state')).toHaveTextContent(/^starting$/)
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/start: pending/)
@@ -217,7 +246,7 @@ it('publishes one pinned status projection that tracks state and page together',
   expect(status()).toMatchObject({
     gattTarget: 'fff20000-0000-4000-8000-000000000000', gattMatch: 'none',
   })
-  await act(async () => { fireEvent.press(screen.getByTestId('start-session')) })
+  await press('start-session')
   await press('workbench-evidence')
   expect(status()).toMatchObject({ state: 'started', page: 'Evidence' })
   expect(createCentral).toHaveBeenCalledTimes(1)
@@ -341,12 +370,12 @@ it('serializes UI actions while initialization is pending, without a late start 
   let finish!: (value: BlengAdapterSnapshot) => void
   initialize.mockReturnValue(new Promise(resolve => { finish = resolve }))
   render(<App />)
-  fireEvent.press(screen.getByTestId('start-session'))
+  await press('start-session')
   expect(screen.getByTestId('session-state')).toHaveTextContent('starting')
   expect(screen.getByTestId('start-session')).toBeDisabled()
   expect(screen.getByTestId('close-session')).toBeDisabled()
-  fireEvent.press(screen.getByTestId('start-session'))
-  fireEvent.press(screen.getByTestId('close-session'))
+  await press('start-session')
+  await press('close-session')
   expect(initialize).toHaveBeenCalledTimes(1)
   expect(close).not.toHaveBeenCalled()
   await act(async () => { finish(snapshot) })
@@ -465,14 +494,14 @@ it('keeps a pending start alive across views and records its result without stea
   let finish!: (value: BlengAdapterSnapshot) => void
   initialize.mockReturnValue(new Promise(resolve => { finish = resolve }))
   render(<App />)
-  fireEvent.press(screen.getByTestId('start-session'))
+  await press('start-session')
   expect(screen.getByTestId('workbench-page')).toHaveTextContent(/^Current run$/)
 
   await press('workbench-evidence')
   expect(screen.getByTestId('lifecycle-evidence')).toHaveTextContent(/start: pending/)
   await press('workbench-tests')
   expect(screen.getByTestId('start-session')).toBeDisabled()
-  fireEvent.press(screen.getByTestId('start-session'))
+  await press('start-session')
   await press('workbench-evidence')
   await act(async () => { finish(snapshot) })
 
@@ -497,7 +526,7 @@ it('keeps a pending close alive across views and never creates a replacement own
   close.mockReturnValue(new Promise<void>(resolve => { finish = () => { isClosed = true; resolve() } }))
   render(<App />)
   await press('start-session')
-  fireEvent.press(screen.getByTestId('close-session'))
+  await press('close-session')
   await press('workbench-tests')
   expect(screen.getByTestId('start-session')).toBeDisabled()
   await press('workbench-evidence')
@@ -577,8 +606,14 @@ it('bounds repeated failure observations and discloses omitted entries without l
   close.mockRejectedValue(new Error('cleanup remains blocked'))
   render(<App />)
   await press('start-session')
-  for (let attempt = 0; attempt < 49; ++attempt) {
-    await press('close-session')
+  // Let userEvent advance RN's minimum press duration for this long sequence.
+  jest.useFakeTimers()
+  try {
+    for (let attempt = 0; attempt < 49; ++attempt) {
+      await press('close-session')
+    }
+  } finally {
+    jest.useRealTimers()
   }
   await press('workbench-evidence')
   expect(screen.getByTestId('evidence-omitted')).toHaveTextContent('2 earlier observations omitted from this bounded summary.')

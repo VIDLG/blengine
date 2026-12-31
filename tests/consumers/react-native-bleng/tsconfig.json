@@ -7,8 +7,11 @@
       "@blengine/react-native-bleng": ["../../../integrations/react-native-bleng/src/index.ts"],
       "@blengine/react-native-bleng/*": ["../../../integrations/react-native-bleng/*"],
       "@blengine/scene-contract": ["../../../frontends/scene-contract/index.ts"],
+      "@blengine/workbench-ui": ["../../../frontends/workbench-ui/src/index.ts"],
+      "@testing-library/react-native": ["./node_modules/@testing-library/react-native"],
+      "react-strict-dom": ["./node_modules/react-strict-dom/dist/native/index.d.ts"],
       "react": ["./node_modules/@types/react/index.d.ts"],
-      "react-native": ["./node_modules/react-native/types/index.d.ts"]
+      "react-native": ["./node_modules/react-native/types_generated/index.d.ts"]
     },
     "jsx": "react-native",
     "strict": true,
@@ -17,5 +20,5 @@
     "typeRoots": ["./node_modules/@types"],
     "types": ["react", "jest"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../../../frontends/workbench-ui/tests/**/*.native.test.tsx"]
 }

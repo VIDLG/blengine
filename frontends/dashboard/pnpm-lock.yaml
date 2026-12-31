@@ -162,6 +162,13 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  react-strict-dom>@stylexjs/stylex: 0.19.2
+  react-strict-dom>@stylexjs/babel-plugin: 0.19.2
+  postcss-react-strict-dom>@stylexjs/babel-plugin: 0.19.2
+
+packageExtensionsChecksum: sha256-qPsch7ak2Wr0DQYL91VwoxPDn+MKUuyM0IGLJFMoPTk=
+
 importers:
 
   .:
@@ -184,6 +191,9 @@ importers:
       react-dom:
         specifier: ^19.2.0
         version: 19.3.1(react@19.3.1)
+      react-strict-dom:
+        specifier: 0.0.55
+        version: 0.0.55(postcss@8.5.33)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
     devDependencies:
       '@astryxdesign/build':
         specifier: ^0.7.17
@@ -1464,6 +1474,11 @@ packages:
     resolution: {integrity: sha512-/E57AYkoeQ25qkxMj5PBOVgF8Kiu/h7cYS30Z5+R7WaiCCBfLq58ZI/dSeaEKb9WVJV5n/03QwrN3IeWIFllvw==}
     engines: {node: '>=6'}
 
+  postcss-react-strict-dom@0.0.55:
+    resolution: {integrity: sha512-mYEngu8hDbVhkUBikg+aLguvWwYfa8NcIeq9nRNxbEB3mpDrMzeAsenckBmhWl8lPM6ChaoKsoW9r+WbMb+69A==}
+    peerDependencies:
+      postcss: ^8.4.49
+
   postcss-selector-parser@7.2.1:
     resolution: {integrity: sha512-GwxlMgTTXwIom+ebC7an3k6RaJDwklRQQnfiXsLPGicu8FYV/k/+1/9YY2OU2+r938H2t4X0TDxoif+HP2rjzQ==}
     engines: {node: '>=4'}
@@ -1482,6 +1497,17 @@ packages:
     resolution: {integrity: sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==}
     peerDependencies:
       react: ^19.3.1
+
+  react-strict-dom@0.0.55:
+    resolution: {integrity: sha512-QrFkEPCC9RlcZx2RHbb5vtMthOo9ObcszSB0UWEm3zcmnRa8iP93q4N4RNIZvZ/eOE7ZlRnaQfpKqcH4vZVI4w==}
+    engines: {node: '>=20.11.0'}
+    peerDependencies:
+      react: ^19.0.0
+      react-dom: ^19.0.0
+      react-native: '>=0.79.5'
+    peerDependenciesMeta:
+      react-native:
+        optional: true
 
   react@19.3.1:
     resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==}
@@ -2864,6 +2890,17 @@ snapshots:
     dependencies:
       find-up: 3.0.0
 
+  postcss-react-strict-dom@0.0.55(postcss@8.5.33):
+    dependencies:
+      '@babel/core': 7.29.13
+      '@stylexjs/babel-plugin': 0.19.2
+      fast-glob: 3.3.3
+      glob-parent: 6.0.2
+      is-glob: 4.0.3
+      postcss: 8.5.33
+    transitivePeerDependencies:
+      - supports-color
+
   postcss-selector-parser@7.2.1:
     dependencies:
       util-deprecate: 1.0.2
@@ -2882,6 +2919,20 @@ snapshots:
     dependencies:
       react: 19.3.1
       scheduler: 0.28.0
+
+  react-strict-dom@0.0.55(postcss@8.5.33)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+    dependencies:
+      '@babel/helper-module-imports': 7.29.7
+      '@stylexjs/babel-plugin': 0.19.2
+      '@stylexjs/stylex': 0.19.2
+      postcss-react-strict-dom: 0.0.55(postcss@8.5.33)
+      postcss-value-parser: 4.2.0
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+      styleq: 0.2.1
+    transitivePeerDependencies:
+      - postcss
+      - supports-color
 
   react@19.3.1: {}
 

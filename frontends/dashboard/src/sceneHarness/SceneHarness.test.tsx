@@ -92,7 +92,10 @@ function createFakeClient(overrides: Partial<TauriBlengClient> = {}): {
             notifiable: true,
             indicatable: false,
           },
-          descriptors: [{ id: "100", uuid: CCCD_UUID }],
+          descriptors: [
+            { id: "100", uuid: CCCD_UUID },
+            { id: "101", uuid: "00002901-0000-1000-8000-00805f9b34fb" },
+          ],
         },
       ],
     },
@@ -327,6 +330,82 @@ describe("Tauri RN-aligned SceneHarness", () => {
     await ctrl.closeSession();
   });
 
+  it("settles a late descriptor submission without lending its bytes to the new CCCD", async () => {
+    const { client } = createFakeClient();
+    const submitted = deferred<Capability<Uint8Array>>();
+    const cancelled = vi.fn();
+    client.beginReadDescriptor = vi.fn(client.beginReadDescriptor).mockReturnValueOnce(submitted.promise);
+    const write = vi.spyOn(client, "beginWriteDescriptor");
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    ctrl.setDescriptorTarget("2901");
+    const reading = ctrl.readDescriptor();
+    ctrl.setDescriptorTarget("2902");
+    expect(ctrl.getSnapshot().canReadDescriptor).toBe(false);
+    submitted.resolve(cap(new Uint8Array([0x41, 0x42]), cancelled));
+    await reading;
+    expect(cancelled).not.toHaveBeenCalled();
+    expect(ctrl.getSnapshot().actionLedger).toContain("|descriptor-read-wait|succeeded|");
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus)).toMatchObject({
+      descriptor: "none", descriptorValue: "none", descriptorReadTotal: "0",
+    });
+    expect(ctrl.getSnapshot().canWriteDescriptor).toBe(false);
+    await ctrl.writeDescriptor();
+    expect(write).not.toHaveBeenCalled();
+    await ctrl.readDescriptor();
+    await ctrl.writeDescriptor();
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ descriptor: "100" }), new Uint8Array([1, 0]));
+    await ctrl.closeSession();
+  });
+
+  it.each(["characteristic", "descriptor"])("fences a descriptor read across %s A → B → A", async (field) => {
+    const bytes = deferred<Uint8Array>();
+    const { client } = createFakeClient({ beginReadDescriptor: async () => cap(bytes.promise) });
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    const reading = ctrl.readDescriptor();
+    await settle();
+    if (field === "characteristic") {
+      ctrl.setGattTarget(CHAR_RW_UUID);
+      ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    } else {
+      ctrl.setDescriptorTarget("2901");
+      ctrl.setDescriptorTarget(CCCD_UUID);
+    }
+    bytes.resolve(new Uint8Array([1, 0]));
+    await reading;
+    expect(ctrl.getSnapshot().actionLedger).toContain("|descriptor-read-wait|succeeded|");
+    expect(ctrl.getSnapshot()).toMatchObject({
+      canReadDescriptor: true, canWriteDescriptor: false,
+      view: { descriptorPhase: "none", descriptorValue: undefined },
+    });
+    await ctrl.closeSession();
+  });
+
+  it("records a failed descriptor write after retargeting without publishing its failure", async () => {
+    const submitted = deferred<Capability<void>>();
+    const { client } = createFakeClient();
+    const ctrl = await connectedScene(client);
+    await ctrl.discoverGatt();
+    ctrl.setGattTarget(CHAR_NOTIFY_UUID);
+    await ctrl.readDescriptor();
+    await ctrl.writeDescriptor();
+    client.beginWriteDescriptor = () => submitted.promise;
+    const writing = ctrl.writeDescriptor();
+    ctrl.setDescriptorTarget("2901");
+    ctrl.setDescriptorTarget(CCCD_UUID);
+    submitted.resolve({ ...cap<void>(undefined), wait: async () => { throw new Error("old write"); } });
+    await writing;
+    expect(ctrl.getSnapshot().actionLedger).toContain("|descriptor-write-wait|failed|old write");
+    expect(parseRunStatus(ctrl.getSnapshot().runStatus)).toMatchObject({
+      descriptor: "none", descriptorWrite: "none", descriptorValue: "none", failure: "none",
+    });
+    expect(ctrl.getSnapshot().canReadDescriptor).toBe(true);
+    await ctrl.closeSession();
+  });
+
   it("reports a lost observation separately and keeps an existing disable handle", async () => {
     const lost = deferred<void>();
     const watch = vi.fn(() => lost.promise);
@@ -415,19 +494,19 @@ describe("Tauri RN-aligned SceneHarness", () => {
     await settle();
     expect(ctrl.getSnapshot().view).toMatchObject({ link: "connected", gatt: { session: "8" } });
     await ctrl.closeSession();
-    await ctrl.startSession();
-    await ctrl.startScan();
-    await ctrl.pullScan();
-    await ctrl.connect();
-    await ctrl.discoverGatt();
+    ctrl.dispose();
+    // The batch host reopens the native owner and remounts the harness with a new epoch.
+    const next = await connectedScene(client);
+    await next.discoverGatt();
     ends[1]!.resolve(event);
     waits[1]!.reject(new Error("old owner"));
     await settle();
-    expect(ctrl.getSnapshot().view).toMatchObject({ link: "connected", gatt: { session: "9" } });
+    expect(ctrl.getSnapshot().state).toBe("closed");
+    expect(next.getSnapshot().view).toMatchObject({ link: "connected", gatt: { session: "9" } });
     ends[2]!.resolve(event);
     await settle();
-    expect(ctrl.getSnapshot().view).toMatchObject({ link: "disconnected", gatt: undefined });
-    await ctrl.closeSession();
+    expect(next.getSnapshot().view).toMatchObject({ link: "disconnected", gatt: undefined });
+    await next.closeSession();
   });
   it("records the structured scan failure after a successful start", async () => {
     const { client } = createFakeClient();
@@ -610,6 +689,40 @@ describe("Tauri RN-aligned SceneHarness", () => {
     },
   );
 
+  it.each([0, 1])("prevents manual restart after shutdown with %i remaining resources", async (remaining) => {
+    const { client } = createFakeClient({ close: async () => ({ active_connections: remaining }) });
+    const initialize = vi.spyOn(client, "initialize");
+    const ctrl = new SceneHarnessController(client);
+    await ctrl.startSession();
+    await ctrl.closeSession();
+    const closed = ctrl.getSnapshot();
+    expect(closed.state).toBe(remaining ? "closedWithError" : "closed");
+    expect(closed.canStartSession).toBe(false);
+    const html = renderToStaticMarkup(<SceneHarnessView controller={ctrl} snap={closed} />);
+    expect(html).toMatch(/data-testid="start-session"[^>]* disabled=""/);
+    expect(html).toContain("Manual Start is unavailable");
+    if (remaining) expect(html).toContain("Non-zero resource counts");
+    await ctrl.startSession();
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(ctrl.getSnapshot().actionLedger).toBe(closed.actionLedger);
+    expect(ctrl.getSnapshot().state).toBe(closed.state);
+  });
+
+  it("does not treat an idle close or failed initialization as native retirement", async () => {
+    const { client } = createFakeClient();
+    vi.spyOn(client, "initialize").mockRejectedValueOnce(new Error("not ready"));
+    const close = vi.spyOn(client, "close");
+    const ctrl = new SceneHarnessController(client);
+    await ctrl.closeSession();
+    expect(close).not.toHaveBeenCalled();
+    expect(ctrl.getSnapshot().canStartSession).toBe(true);
+    await ctrl.startSession();
+    expect(ctrl.getSnapshot()).toMatchObject({ state: "failed", canStartSession: true });
+    await ctrl.startSession();
+    expect(ctrl.getSnapshot().state).toBe("started");
+    await ctrl.closeSession();
+  });
+
   it("retires the link only once a retry confirms logical close despite cleanup failure", async () => {
     let attempts = 0;
     const fake = createFakeClient({
@@ -692,6 +805,19 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(currentHtml).toContain(`data-testid="${Ids.controls.startScan}"`);
     expect(currentHtml).toContain(`data-testid="${Ids.controls.gattSubscribe}"`);
     expect(currentHtml).toContain(`data-testid="${Ids.snapshot.adapterState()}"`);
+    expect(currentHtml).toContain("INIT — NOT LIVE");
+    expect(currentHtml).toContain("Pixel BLE");
+    expect(currentHtml).not.toMatch(/<style\b|\sstyle=/i);
+    expect(currentHtml).toMatch(/<button[^>]*data-testid="workbench-current"[^>]*aria-selected="true"/);
+    expect(currentHtml).toMatch(/<button[^>]*data-testid="start-session"[^>]* disabled=""/);
+    expect(currentHtml).toContain('aria-label="Read CCCD"');
+    const pinned = [
+      Ids.workbench.sessionControls, Ids.scan.primaryControls, Ids.link.controls,
+      Ids.controls.gattTarget, Ids.gatt.actionStrip, Ids.command.outcome,
+      Ids.notify.actionStrip, Ids.workbench.actionLedger, Ids.workbench.content,
+    ].map((id) => currentHtml.indexOf(`data-testid="${id}"`));
+    expect(pinned.every((position) => position !== -1)).toBe(true);
+    expect(pinned).toEqual([...pinned].sort((a, b) => a - b));
 
     ctrl.setPage("Probe");
     const probeHtml = renderToStaticMarkup(
@@ -700,6 +826,7 @@ describe("Tauri RN-aligned SceneHarness", () => {
     expect(probeHtml).toContain(`data-testid="${Ids.probe.console}"`);
     expect(probeHtml).toContain(`data-testid="${Ids.controls.autoConnect}"`);
     expect(probeHtml).toContain(`data-testid="${Ids.controls.adoptPlatform}"`);
+    expect(probeHtml).not.toContain(`data-testid="${Ids.command.console}"`);
 
     ctrl.setPage("Evidence");
     const evidenceHtml = renderToStaticMarkup(
@@ -707,6 +834,8 @@ describe("Tauri RN-aligned SceneHarness", () => {
     );
     expect(evidenceHtml).toContain(`data-testid="${Ids.snapshot.adapterState("evidence-")}"`);
     expect(evidenceHtml).toContain(`data-testid="${Ids.workbench.lifecycleEvidence}"`);
+    expect(evidenceHtml).toContain("1. start: succeeded");
+    expect(evidenceHtml).not.toContain(`data-testid="${Ids.snapshot.adapterState()}"`);
   });
 
   it("allows adoptPlatform without a prior scan and matches short 2902 descriptor while clearing stale values", async () => {

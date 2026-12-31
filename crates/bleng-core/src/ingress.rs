@@ -125,6 +125,9 @@ impl EventIngressState {
     }
 
     fn push(&self, event: BleEvent) -> EventIngressStatus {
+        // Declare the guard first so the temporary sink is dropped after the
+        // delivery lock, but before close can observe zero admitted callbacks.
+        let _in_flight;
         let downstream = {
             let mut inner = self.lock_inner("push");
 
@@ -157,13 +160,13 @@ impl EventIngressState {
             };
             let downstream = Arc::clone(downstream);
             inner.in_flight += 1;
+            _in_flight = InFlightGuard { state: self };
             downstream
         };
 
         // The sink runs outside `inner`, under a separate delivery turnstile so
         // concurrent pushes stay serialized. `in_flight` was incremented before
         // releasing `inner`, so `close` waits for this callback to return.
-        let _in_flight = InFlightGuard { state: self };
         let _delivery = self
             .delivery
             .lock()

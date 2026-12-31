@@ -1,10 +1,13 @@
 import React from 'react'
-import { act, render } from '@testing-library/react-native'
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { act, render, screen, userEvent } from '@testing-library/react-native'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
 import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
 import App from './App'
 import { mockGattSession } from './mockGattSession'
-import { clearHarnessRegistry, setHarnessResetHandler } from './sceneHarnessRegistry'
+import {
+  clearHarnessRegistry, notifyHarnessEpochMounted, resetHarnessSurface, setHarnessResetHandler,
+  trackPendingCentralClose,
+} from './sceneHarnessRegistry'
 import { executeHarnessPlan, receiptFileName, startSceneWatcher } from './sceneRunner'
 import type { HarnessPlan, SceneBridge } from './sceneRunner'
 
@@ -97,6 +100,222 @@ it('drives the real mounted App through start-session, setText, navigation, read
   expect(receipt.observations.ledger).toContain('start|succeeded')
   expect(receipt.observations.ledger).toContain('close|succeeded')
   expect(receiptFileName('run-1')).toBe('bleng-scene-receipt-run-1.json')
+})
+
+describe('scene owner retirement', () => {
+  const successor: HarnessPlan = {
+    scene: 'session-smoke',
+    steps: [{ op: 'tap', id: 'start-session' }],
+  }
+  const bridge = new MemorySceneBridge()
+
+  async function startOwner(close: () => Promise<void>, terminal = false) {
+    let closed = false
+    createCentral.mockReturnValueOnce({
+      get isClosed() { return closed },
+      initialize: jest.fn().mockResolvedValue(snapshot),
+      close() {
+        closed = terminal
+        return close()
+      },
+    } as unknown as BlengCentral)
+    render(<App />)
+    await userEvent.press(screen.getByTestId('start-session'))
+    expect(screen.getByTestId('session-state')).toHaveTextContent('started')
+  }
+
+  afterEach(() => { jest.useRealTimers() })
+
+  it('admits a successor only after the previous close succeeds', async () => {
+    let finish!: () => void
+    const close = jest.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    await startOwner(close)
+    let receipt!: ReturnType<typeof executeHarnessPlan>
+    await act(async () => { receipt = executeHarnessPlan(successor, bridge) })
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('start-session')).toBeDisabled()
+    await userEvent.press(screen.getByTestId('start-session'))
+    expect(createCentral).toHaveBeenCalledTimes(1)
+    await act(async () => { finish() })
+    expect((await receipt).verdict).toBe('passed')
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(createCentral).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])('latches a rejected reset close even after remount (isClosed=%s)', async closed => {
+    const code = closed ? 'native_resources_not_zero' : 'central_busy'
+    const close = jest.fn().mockRejectedValue(new BlengOperationError({
+      domain: 'lifecycle', code, message: 'unverified retirement',
+    }))
+    await startOwner(close, closed)
+    const receipt = await executeHarnessPlan(successor, bridge)
+    expect(receipt).toMatchObject({ verdict: 'failed', steps: [] })
+    expect(receipt.failure).toContain(`${code}: unverified retirement`)
+    expect(await resetHarnessSurface()).toBe(false)
+    const next = await executeHarnessPlan(successor, bridge, { resetBeforeRun: false })
+    expect(next).toMatchObject({ verdict: 'failed', steps: [], failure: receipt.failure })
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('joins a manual close already in flight instead of submitting another close', async () => {
+    let reject!: (cause: Error) => void
+    const close = jest.fn(() => new Promise<void>((_, fail) => { reject = fail }))
+    await startOwner(close)
+    await userEvent.press(screen.getByTestId('close-session'))
+    let reset!: Promise<boolean>
+    await act(async () => { reset = resetHarnessSurface() })
+    expect(close).toHaveBeenCalledTimes(1)
+    await act(async () => { reject(new Error('late rejection')) })
+    expect(await reset).toBe(false)
+    expect((await executeHarnessPlan(successor, bridge)).failure).toContain('late rejection')
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not mistake a manually retired owner with cleanup errors for an empty surface', async () => {
+    const close = jest.fn().mockRejectedValue(new Error('leaked resources'))
+    await startOwner(close, true)
+    await userEvent.press(screen.getByTestId('close-session'))
+    expect(screen.getByTestId('session-state')).toHaveTextContent('closedWithError')
+    const receipt = await executeHarnessPlan(successor, bridge)
+    expect(receipt).toMatchObject({ verdict: 'failed', steps: [] })
+    expect(receipt.failure).toContain('leaked resources')
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks a settled manual close even when the next plan skips remounting', async () => {
+    await startOwner(jest.fn().mockRejectedValue(new Error('manual cleanup failed')), true)
+    await userEvent.press(screen.getByTestId('close-session'))
+    const receipt = await executeHarnessPlan(successor, bridge, { resetBeforeRun: false })
+    expect(receipt).toMatchObject({ verdict: 'failed', steps: [], failure: expect.stringContaining('manual cleanup failed') })
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not use a manual replacement owner to certify the previous failed retirement', async () => {
+    await startOwner(jest.fn().mockRejectedValue(new Error('first owner leaked')), true)
+    await userEvent.press(screen.getByTestId('close-session'))
+    await userEvent.press(screen.getByTestId('start-session'))
+    expect(screen.getByTestId('session-state')).toHaveTextContent('started')
+    await userEvent.press(screen.getByTestId('close-session'))
+    expect(screen.getByTestId('session-state')).toHaveTextContent(/^closed$/)
+    const receipt = await executeHarnessPlan(successor, bridge)
+    expect(receipt).toMatchObject({ verdict: 'failed', steps: [], failure: expect.stringContaining('first owner leaked') })
+    expect(createCentral).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not pass a scene ending in a rejected close tap or let the next scene start', async () => {
+    await startOwner(jest.fn().mockRejectedValue(new Error('cleanup refused')), true)
+    await act(async () => {
+      const receipt = await executeHarnessPlan({
+        scene: 'session-smoke', steps: [{ op: 'tap', id: 'close-session' }],
+      }, bridge, { resetBeforeRun: false })
+      expect(receipt.verdict).toBe('failed')
+      expect(receipt.failure).toContain('cleanup refused')
+    })
+    expect(screen.getByTestId('session-state')).toHaveTextContent('closedWithError')
+    expect(screen.getByTestId('action-ledger')).toHaveTextContent(/close\|failed\|cleanup refused/)
+    expect((await executeHarnessPlan(successor, bridge)).verdict).toBe('failed')
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails the close tap itself on timeout and does not admit an owner after a late receipt', async () => {
+    jest.useFakeTimers()
+    let finish!: () => void
+    await startOwner(() => new Promise<void>(resolve => { finish = resolve }))
+    const closing = executeHarnessPlan({
+      scene: 'session-smoke', steps: [{ op: 'tap', id: 'close-session', timeout_ms: 50 }],
+    }, bridge, { resetBeforeRun: false })
+    await act(async () => { await jest.advanceTimersByTimeAsync(50) })
+    expect(await closing).toMatchObject({
+      verdict: 'failed', steps: [{ ok: false, failure: 'central close timed out' }],
+    })
+    await act(async () => { finish() })
+    expect(await resetHarnessSurface()).toBe(false)
+    expect(screen.getByTestId('start-session')).toBeDisabled()
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a synchronous close fault as a failed scene rather than a broken React commit', async () => {
+    await startOwner(() => { throw new Error('bridge fault') })
+    const receipt = await executeHarnessPlan(successor, bridge)
+    expect(receipt).toMatchObject({ verdict: 'failed', steps: [] })
+    expect(receipt.failure).toContain('bridge fault')
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps an explicit manual retry distinct from an automatic reset', async () => {
+    const close = jest.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce(undefined)
+    await startOwner(close)
+    await userEvent.press(screen.getByTestId('close-session'))
+    await userEvent.press(screen.getByTestId('close-session'))
+    expect(screen.getByTestId('action-ledger')).toHaveTextContent(/close\|failed\|busy/)
+    expect(screen.getByTestId('action-ledger')).toHaveTextContent(/close\|succeeded/)
+    expect(await resetHarnessSurface()).toBe(true)
+    expect(close).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains a close rejection which settled before the reset started', async () => {
+    trackPendingCentralClose(Promise.reject(new Error('already failed')))
+    await act(async () => {})
+    expect(await resetHarnessSurface()).toBe(false)
+    expect((await executeHarnessPlan({ scene: 'scan', steps: [] }, bridge)).failure).toContain('already failed')
+  })
+
+  it('does not let a no-reset scene bypass a requested but not yet committed remount', async () => {
+    notifyHarnessEpochMounted(0)
+    const remount = jest.fn()
+    setHarnessResetHandler(remount)
+    try {
+      const reset = resetHarnessSurface()
+      const next = executeHarnessPlan({ scene: 'scan', steps: [] }, bridge, { resetBeforeRun: false })
+      await act(async () => {})
+      trackPendingCentralClose(Promise.reject(new Error('late unmount failure')))
+      notifyHarnessEpochMounted(1)
+      expect(await reset).toBe(false)
+      expect(await next).toMatchObject({
+        verdict: 'failed', steps: [], failure: expect.stringContaining('late unmount failure'),
+      })
+      expect(remount).toHaveBeenCalledTimes(1)
+    } finally {
+      setHarnessResetHandler(undefined)
+    }
+  })
+
+  it('waits for all closes and shares one timeout budget with the remount', async () => {
+    jest.useFakeTimers()
+    notifyHarnessEpochMounted(0)
+    setHarnessResetHandler(() => {})
+    try {
+      const reset = resetHarnessSurface(20)
+      await jest.advanceTimersByTimeAsync(15)
+      trackPendingCentralClose(Promise.resolve())
+      trackPendingCentralClose(new Promise<void>(() => {}))
+      notifyHarnessEpochMounted(1)
+      await jest.advanceTimersByTimeAsync(5)
+      expect(await reset).toBe(false)
+      expect((await executeHarnessPlan(successor, bridge)).failure).toContain('central close timed out')
+      expect(createCentral).not.toHaveBeenCalled()
+    } finally {
+      setHarnessResetHandler(undefined)
+    }
+  })
+
+  it('keeps the timeout latched when native retirement eventually succeeds', async () => {
+    jest.useFakeTimers()
+    let finish!: () => void
+    await startOwner(() => new Promise<void>(resolve => { finish = resolve }))
+    let reset!: Promise<boolean>
+    await act(async () => { reset = resetHarnessSurface(20) })
+    await jest.advanceTimersByTimeAsync(20)
+    expect(await reset).toBe(false)
+    await act(async () => { finish() })
+    expect(await resetHarnessSurface()).toBe(false)
+    const receipt = await executeHarnessPlan(successor, bridge)
+    expect(receipt).toMatchObject({ verdict: 'failed', steps: [] })
+    expect(receipt.failure).toContain('timed out')
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
 })
 
 const systemTarget = {
@@ -319,6 +538,20 @@ describe('managed dual probe', () => {
     expect(receipt.verdict).toBe('failed')
     expect(receipt.steps.at(-1)?.observed).toEqual({ phase: 'close' })
     expect(receipt.failure).toContain('residual resources')
+    const next = await executeHarnessPlan(plan(false), bridge)
+    expect(next).toMatchObject({ verdict: 'failed', steps: [], failure: expect.stringContaining('residual resources') })
+    expect(createCentral).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves both the primary probe error and the cleanup refusal across scenes', async () => {
+    const { central, bridge } = fixture(dualTarget, Uint8Array.of(0))
+    central.close.mockRejectedValue(new Error('cleanup refused'))
+    const receipt = await executeHarnessPlan(plan(false), bridge)
+    expect(receipt.failure).toContain('unexpected dual probe value: 00; cleanup: cleanup refused')
+    expect(receipt.steps.at(-1)?.observed?.phase).toBe('readA')
+    const next = await executeHarnessPlan(plan(false), bridge, { resetBeforeRun: false })
+    expect(next).toMatchObject({ verdict: 'failed', steps: [], failure: expect.stringContaining('cleanup refused') })
+    expect(createCentral).toHaveBeenCalledTimes(1)
   })
 })
 

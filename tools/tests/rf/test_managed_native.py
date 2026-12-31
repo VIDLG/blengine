@@ -15,6 +15,14 @@ from unittest.mock import Mock, patch
 from tests.peripherals.nrf52840 import fixture_profile
 from tools.io.capture import publish_new_json
 from tools.rf import android_session, cli, driver, evidence, ios_runner, managed_native
+from tools.tests.rf.fault_fixtures import (
+    DATABASE_EPOCH,
+    GENERATION,
+    app_witness,
+    fault_actions,
+    fault_trace,
+    handles,
+)
 
 APP_PIN = "d" * 64
 SESSION_ID = "12345678-1234-4234-8234-123456789abc"
@@ -60,17 +68,18 @@ def _write_driver_record(
     }
     scene_name = f"scene-{scene.name}.json"
     scene_path = driver_dir / scene_name
-    publish_new_json(
-        scene_path,
-        {
-            "schema_version": 1,
-            "run_id": run_id,
-            "plan": scene.name,
-            "status": "passed",
-            "failure": None,
-            "receipt": receipt_doc,
-        },
-    )
+    scene_doc = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "plan": scene.name,
+        "status": "passed",
+        "failure": None,
+        "receipt": receipt_doc,
+    }
+    phase_docs = {}
+    if scene.kind in evidence.FAULT_KINDS:
+        scene_doc, phase_docs = app_witness(scene, scene_doc, "a")
+    publish_new_json(scene_path, scene_doc)
     phases = []
     for phase in driver.phases_for(scene):
         slug = phase.name.replace(":", "-")
@@ -78,18 +87,9 @@ def _write_driver_record(
         receipt_file = f"receipt-{slug}.json"
         phase_path = driver_dir / phase_file
         receipt_path = driver_dir / receipt_file
-        publish_new_json(
-            phase_path,
-            {
-                "schema_version": 1,
-                "run_id": run_id,
-                "plan": scene.name,
-                "status": "passed",
-                "failure": None,
-                "receipt": receipt_doc,
-            },
-        )
-        publish_new_json(receipt_path, receipt_doc)
+        phase_doc = phase_docs.get(phase.name, scene_doc)
+        publish_new_json(phase_path, phase_doc)
+        publish_new_json(receipt_path, phase_doc["receipt"])
         phases.append(
             {
                 "name": phase.name,
@@ -116,6 +116,9 @@ def _write_driver_record(
     }
     if peer_hold is not None:
         record["peer_hold"] = peer_hold
+        record["completed_handoffs"] = [
+            p.host for p in driver.phases_for(scene) if p.host
+        ]
     record_path = driver_dir / "record.json"
     publish_new_json(record_path, record)
     return record_path
@@ -251,6 +254,21 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
         self,
     ) -> None:
         events: list[str] = []
+        order = [
+            "scan",
+            "io",
+            "cancellation",
+            "write-reject",
+            "ccc-enable-reject",
+            "ccc-disable-reject",
+            "recovery",
+        ]
+        preflight = _idle_inspection() | {
+            "generation": GENERATION - len(order),
+            "handles": handles(),
+            "database_epoch": DATABASE_EPOCH,
+        }
+        postflight = preflight | {"generation": GENERATION}
         session_dir = self.root / "session" / SESSION_ID
 
         fake_session = ios_runner.IosSceneSession(
@@ -270,6 +288,9 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
                 self.spec = spec
 
             def __enter__(self):
+                self.generation = (
+                    preflight["generation"] + events.count("controller:enter") + 1
+                )
                 events.append("controller:enter")
                 return self
 
@@ -278,11 +299,15 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
 
             def wait_advertising(self, *, timeout=None):
                 del timeout
-                return {"event": "advertising", "mode": 1}
+                return {
+                    "event": "advertising",
+                    "generation": self.generation,
+                    "database_epoch": DATABASE_EPOCH,
+                }
 
             def finish(self, *, timeout=None):
                 del timeout
-                return _idle_inspection()
+                return postflight | {"generation": self.generation}
 
         class _FakeDriver:
             def __init__(self, *, scene, output, app_id, device, **_kwargs):
@@ -306,6 +331,27 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
 
             def drive(self, scene, options):
                 events.append(f"drive:{scene.name}")
+                trace = None
+                assert options["fixture"].spec.persistent is (
+                    scene.kind not in evidence.FAULT_KINDS
+                )
+                if scene.kind in evidence.FAULT_KINDS:
+                    target, trace = fault_trace(
+                        scene, "a", generation=options["fixture"].generation
+                    )
+                    assert options["fixture"].handles == preflight["handles"]
+                    self._host_actions = fault_actions(scene, target, "a")
+                elif scene.kind == "recovery":
+                    self._host_actions = [
+                        {
+                            "action": phase.host,
+                            "event": {"event": "peer-disconnected"}
+                            if phase.host == "drop"
+                            else {"event": "state", "mode": 1, "active_connections": 0},
+                        }
+                        for phase in driver.phases_for(scene)
+                        if phase.host
+                    ]
                 _write_driver_record(
                     self._output,
                     scene=scene,
@@ -315,6 +361,7 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
                     app_id=self._app_id,
                     artifact_key="app_tree_sha256",
                     artifact_sha256=APP_PIN,
+                    peer_hold=trace,
                 )
                 options["observations"].extend(scene.trace)
 
@@ -322,7 +369,7 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             patch.object(
                 managed_native,
                 "inspect_dk",
-                side_effect=[_idle_inspection(), _idle_inspection()],
+                side_effect=[preflight, postflight],
             ) as inspect_mock,
             patch.object(
                 ios_runner,
@@ -343,7 +390,9 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             patch.object(managed_native, "NrfixGattController", _FakeController),
             patch.object(managed_native, "InProcessIosSceneDriver", _FakeDriver),
         ):
-            code = cli.main(self._argv("sequence", "ios"))
+            argv = self._argv("sequence", "ios")
+            argv[argv.index("--only") + 1] = ",".join(order)
+            code = cli.main(argv)
 
         self.assertEqual(code, 0, self.stderr.getvalue())
         self.assertEqual(inspect_mock.call_count, 2)
@@ -351,24 +400,99 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
         self.assertEqual(
             events,
             [
-                "controller:enter",
-                "arm:scan",
-                "authority:scan",
-                "drive:scan",
-                "authority:scan",
-                "controller:exit",
-                "controller:enter",
-                "arm:io",
-                "authority:io",
-                "drive:io",
-                "authority:io",
-                "controller:exit",
+                event
+                for scene in order
+                for event in (
+                    "controller:enter",
+                    f"arm:{scene}",
+                    f"authority:{scene}",
+                    f"drive:{scene}",
+                    f"authority:{scene}",
+                    "controller:exit",
+                )
             ],
         )
         verified = evidence.verify_session_bundle(self.root)
-        self.assertEqual(verified["order"], ["scan", "io"])
-        self.assertEqual(len(verified["children"]), 2)
+        self.assertEqual(verified["order"], order)
+        self.assertEqual(len(verified["children"]), len(order))
         self.assertIn("managed_native=passed", self.stdout.getvalue())
+
+        for inspection in ("preflight_inspection", "postflight_inspection"):
+            for field, value in (
+                ("handles", handles() | {"read_write": 999}),
+                ("generation", GENERATION - 1),
+            ):
+                with self.subTest(inspection=inspection, field=field):
+                    changed = verified | {
+                        inspection: verified[inspection] | {field: value}
+                    }
+                    (self.root / "session.json").write_text(json.dumps(changed))
+                    with self.assertRaisesRegex(evidence.ScanEvidenceError, field):
+                        evidence.verify_session_bundle(self.root)
+
+    def test_fault_close_drift_preserves_the_inspection_without_sealing_a_pass(
+        self,
+    ) -> None:
+        scene = evidence.WRITE_REJECT_SCENE
+        preflight = _idle_inspection() | {
+            "generation": GENERATION - 1,
+            "handles": handles(),
+        }
+        advertised = {
+            "event": "advertising",
+            "generation": GENERATION,
+            "database_epoch": DATABASE_EPOCH,
+        }
+        close = preflight | {
+            "generation": GENERATION,
+            "database_epoch": DATABASE_EPOCH,
+            "handles": handles() | {"read_write": handles()["read_write"] + 1},
+        }
+        session = Mock(
+            spec=ios_runner.IosSceneSession,
+            session_id=SESSION_ID,
+            app_id="dev.blengine.test",
+            frozen=self.app,
+            phone=Mock(),
+            candidate=Mock(),
+        )
+        with (
+            patch.object(managed_native, "NrfixGattController") as controller,
+            patch.object(managed_native, "InProcessIosSceneDriver"),
+        ):
+            fixture = controller.return_value.__enter__.return_value
+            fixture.wait_advertising.return_value = advertised
+            fixture.finish.return_value = close
+            with self.assertRaisesRegex(evidence.ScanEvidenceError, "handles"):
+                managed_native._run_one_scene(
+                    args=Mock(
+                        platform="ios",
+                        surface="rn",
+                        device="test-phone",
+                        order=[scene.name],
+                    ),
+                    session=session,
+                    spec=managed_native.GattOwnerSpec(
+                        self.cli_bin,
+                        self.cli_pin,
+                        self.manifest,
+                        self.manifest_pin,
+                        "stub",
+                        "stub",
+                    ),
+                    preflight=preflight,
+                    profile_path=fixture_profile.PROFILES_DIR
+                    / "multifunction-rf-v2-a.json",
+                    scene=scene,
+                    scene_dir=self.root,
+                    device_sha256=evidence.device_digest("test-phone"),
+                    app_sha256=APP_PIN,
+                    deadline=time.monotonic() + 30,
+                )
+        self.assertFalse((self.root / "bundle.json").exists())
+        saved = json.loads((self.root / "fixture.json").read_bytes())
+        self.assertEqual(saved["closing_inspection"], close)
+        self.assertEqual(saved["advertising_event"], advertised)
 
     def test_scene_failure_still_closes_phone_session_and_does_not_seal_session(
         self,
@@ -690,6 +814,8 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
         run_id = "22222222-2222-4222-8222-222222222222"
         device_ios = "00008110-0011223344556677"
         scene = evidence.SCENES["cancellation"]
+        target, trace = fault_trace(scene, "a")
+        trace["terminal"]["outcome"] = True
         scene_dir = self.base / "bad-bool"
         scene_dir.mkdir()
         driver_dir = scene_dir / "driver"
@@ -702,33 +828,28 @@ class ManagedNativeSingleProtocolTests(unittest.TestCase):
             app_id="dev.blengine.test",
             artifact_key="app_tree_sha256",
             artifact_sha256="a" * 64,
-            peer_hold={
-                "seq": 1,
-                "operation": "read",
-                "role": "read-write",
-                "decision": "commit",
-                "arm_ack": {"event": "ack", "op": "arm-fault"},
-                "held": {"event": "fault-held", "seq": 1},
-                # JSON true == 1 in Python; must be rejected by strict int check!
-                "terminal": {
-                    "event": "fault-completed",
-                    "seq": 1,
-                    "outcome": True,
-                },
-            },
+            peer_hold=trace,
         )
         fixture_doc = {
             "schema_version": 1,
             "protocol": "nrfix-gatt-v1",
             "scene": scene.name,
             "run_id": run_id,
-            "advertising_event": {"event": "advertising"},
-            "closing_inspection": _idle_inspection(),
-            "host_actions": [
-                {"action": "hold-arm", "seq": 1},
-                {"action": "hold-verify", "seq": 1},
-                {"action": "hold-release", "seq": 1},
-            ],
+            "session_id": SESSION_ID,
+            "advertising_event": {
+                "event": "advertising",
+                "generation": GENERATION,
+                "database_epoch": DATABASE_EPOCH,
+            },
+            "closing_inspection": _idle_inspection()
+            | {
+                "generation": GENERATION,
+                "database_epoch": DATABASE_EPOCH,
+                "handles": handles(),
+            },
+            "fault_target": target,
+            "persistent": False,
+            "host_actions": fault_actions(scene, target, "a"),
         }
         bundle = evidence.publish_scene_bundle(
             scene_dir,

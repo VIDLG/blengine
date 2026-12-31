@@ -39,6 +39,16 @@ flowchart LR
 
 ## Workbench UI & pinned machine surface
 
+`App`, `CommandConsole`, `ProbeConsole` and `ManualScan` use the [shared React Strict DOM UI](../../../frontends/workbench-ui/README.md)
+for session navigation, initialization snapshots, pinned status, command rows, outcomes and
+observation history. The host still owns JSI, owner reset and retirement, command admission and
+registration. A sample line never becomes a second Connect action. Safe areas, the keyboard-dismiss
+title, non-grouping accessible containers, `TextInput` and bounded scroll viewports stay native.
+
+Metro and Jest use the native RSD export. Use `await userEvent.press(button)` to exercise the
+native press sequence, including disabled controls. Tests check native `testID`, selection,
+compact labels and command order separately from the in-process registry.
+
 - **One run owner above navigation (`Tests → Current run → Evidence`)**: switching tabs only changes
   presentation; it never starts an owner, submits a command, cancels a wait, or clears evidence.
   Pending lifecycle transitions cannot overlap, and a nonterminal close failure retains the owner for

@@ -1,6 +1,6 @@
 {
   "name": "@blengine/react-native-bleng-host",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "private": true,
   "description": "Formal downstream React Native consumer for the BLEngine package",
   "scripts": {
@@ -15,7 +15,15 @@
     "react": "19.3.0",
     "react-native": "0.89.0",
     "react-native-safe-area-context": "5.11.1",
+    "react-strict-dom": "0.0.55",
     "@ubjs/core": "0.31.0-8"
+  },
+  "overrides": {
+    "react-strict-dom": {
+      "react-dom": "19.3.0",
+      "@stylexjs/babel-plugin": "0.19.2",
+      "@stylexjs/stylex": "0.19.2"
+    }
   },
   "devDependencies": {
     "@react-native-community/cli": "21.1.2",

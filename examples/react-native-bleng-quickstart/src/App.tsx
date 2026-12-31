@@ -15,7 +15,10 @@
  * here instead of bailing out on imperative code.
  */
 import React, { useEffect, useState } from 'react'
-import { Button, Platform, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { ScrollView, StyleSheet, Text } from 'react-native'
+import {
+  ActionButton, ActionRow, DeviceList, GattDetails, ScanOverview, ScanStatus,
+} from '../../../frontends/workbench-ui'
 
 import { createScreenController, initial } from './screen'
 import type { Screen } from './screen'
@@ -35,46 +38,49 @@ export default function App(): React.JSX.Element {
   return (
     <ScrollView contentContainerStyle={styles.page}>
       <Text style={styles.title}>BLEngine quickstart</Text>
-      <Text style={styles.line}>adapter: {screen.adapter}</Text>
-      {screen.error ? <Text style={styles.error}>{screen.error}</Text> : null}
+      <ScanStatus live>{`adapter: ${screen.adapter}`}</ScanStatus>
+      {screen.error ? <ScanStatus error live>{screen.error}</ScanStatus> : null}
 
-      <View style={styles.row}>
-        <Button
+      <ActionRow>
+        <ActionButton
           title={screen.scanning ? 'Stop scan' : 'Scan'}
           onPress={() => void (screen.scanning ? controller.stopScan() : controller.startScan())}
         />
-        <Button
+        <ActionButton
           title="Disconnect"
           onPress={() => void controller.disconnect()}
           disabled={screen.link !== 'connected'}
         />
-      </View>
+      </ActionRow>
 
-      <Text style={styles.line}>link: {screen.link}</Text>
-      {screen.devices.map((advertisement, sighting) => (
-        <Button
-          key={`${advertisement.peripheral.key}-${sighting}`}
-          title={`Connect ${advertisement.localName ?? '(unnamed)'} `
-            + `rssi=${advertisement.rssi ?? 'not reported'}`}
-          onPress={() => void controller.connect(advertisement)}
-          disabled={screen.link === 'connecting' || screen.link === 'connected'}
-        />
-      ))}
+      <ScanOverview
+        phase={{ value: screen.scanning ? 'scanning' : 'not scanning' }}
+        link={{ value: screen.link }}
+        resultCount={screen.devices.length}
+      />
+      <DeviceList
+        devices={screen.devices.map((advertisement, sighting) => ({
+          key: `${advertisement.peripheral.key}-${sighting}`,
+          name: advertisement.localName,
+          rssi: advertisement.rssi,
+          connectLabel: `Connect ${advertisement.localName ?? '(unnamed)'} `
+            + `rssi=${advertisement.rssi ?? 'not reported'}`,
+          onConnect: () => void controller.connect(advertisement),
+          disabled: screen.link === 'connecting' || screen.link === 'connected',
+        }))}
+      />
 
-      {screen.link === 'connected' ? (
-        <View style={styles.row}>
-          <Button title="Discover + read" onPress={() => void controller.discoverAndRead()} />
-          <Button title="Subscribe" onPress={() => void controller.subscribe()} />
-        </View>
-      ) : null}
-
-      {screen.value ? <Text style={styles.mono}>{screen.value}</Text> : null}
-      {screen.services.map(service => (
-        <Text key={service} style={styles.mono}>{service}</Text>
-      ))}
-      {screen.values > 0 ? (
-        <Text style={styles.line}>values received: {screen.values}</Text>
-      ) : null}
+      <GattDetails rows={screen.services} value={screen.value}>
+        {screen.link === 'connected' ? (
+          <ActionRow>
+            <ActionButton title="Discover + read" onPress={() => void controller.discoverAndRead()} />
+            <ActionButton title="Subscribe" onPress={() => void controller.subscribe()} />
+          </ActionRow>
+        ) : null}
+        {screen.values > 0 ? (
+          <ScanStatus>{`values received: ${screen.values}`}</ScanStatus>
+        ) : null}
+      </GattDetails>
     </ScrollView>
   )
 }
@@ -82,8 +88,5 @@ export default function App(): React.JSX.Element {
 const styles = StyleSheet.create({
   page: { padding: 16, gap: 8 },
   title: { fontSize: 20, fontWeight: '600' },
-  row: { flexDirection: 'row', gap: 12, marginVertical: 8 },
-  line: { fontSize: 14 },
-  mono: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 12 },
-  error: { fontSize: 14, color: '#b00020' },
+
 })

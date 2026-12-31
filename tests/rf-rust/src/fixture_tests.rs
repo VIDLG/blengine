@@ -49,6 +49,66 @@ printf '{"event":"finished"}\n'
 }
 
 #[test]
+fn reader_overflow_drains_child_and_poison_survives_pending_match_and_finish() {
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"
+i=0
+while [ "$i" -lt 20000 ]; do
+  printf '{"event":"ack","op":"burst"}\n'
+  i=$((i + 1))
+done
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut owner = NrfixOwner::from_child(child, Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while owner.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "child blocked on a full pipe");
+        thread::sleep(Duration::from_millis(10));
+    }
+    owner.pending_events.push_back(FixtureEvent::Finished);
+    for result in [owner.next_event(), owner.wait_for(|_| true)] {
+        assert!(
+            matches!(result, Err(FixtureError::Protocol(ref why)) if why.contains("overflow")),
+            "{result:?}"
+        );
+    }
+    assert!(matches!(owner.finish(), Err(FixtureError::Protocol(why)) if why.contains("overflow")));
+}
+
+#[test]
+fn unmatched_event_overflow_poison_is_not_a_sliding_window() {
+    let child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"
+while read line; do
+  i=0
+  while [ "$i" -lt 256 ]; do
+    printf '{"event":"ack","op":"other"}\n'
+    i=$((i + 1))
+  done
+  printf '{"event":"ack","op":"expected"}\n'
+done
+"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut owner = NrfixOwner::from_child(child, Duration::from_secs(2)).unwrap();
+    let result =
+        (0..64).try_for_each(|_| owner.send_and_ack(&FixtureCommand::QueryState {}, "expected"));
+    assert!(matches!(result, Err(FixtureError::Protocol(why)) if why.contains("overflow")));
+    assert!(matches!(owner.next_event(), Err(FixtureError::Protocol(_))));
+}
+
+#[test]
 fn wait_for_buffers_unmatched_events_for_subsequent_waiters() {
     let script = concat!(
         r#"printf '{"event":"link-updated","timestamp_us":1,"conn_id":1,"generation":1,"mtu":247,"conn_interval_1250us":12,"tx_phy":"2m","rx_phy":"2m"}\n'"#,

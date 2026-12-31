@@ -15,6 +15,10 @@ and remaining limits for one validation attempt or review checkpoint.
 
 ## How to use reports
 
+- [0.6.0 local candidate](2026-12/2026-12-31-0.6.0-candidate.md) · [six full session pins](2026-12/2026-12-31-0.6.0-candidate.json). New runs with the nrfix 0.4.0 host and Rust MCP replay.
+
+- [2026-12-31 workbench and DK RF candidate](2026-12/2026-12-31-workbench-rf.md) · [six full session pins](2026-12/2026-12-31-workbench-rf.json). Includes the original failures, the iOS continuity limit and MCP replay.
+
 - Use [`.plan/PLAN.md`](../../../.plan/PLAN.md) for normative requirements, phase gates, and acceptance conditions.
 - Use [`AGENTS.md`](../../../AGENTS.md) for the maintained evidence navigation and current working boundaries.
 - Use [`../README.md`](../README.md) for execution commands and test-layer ownership.

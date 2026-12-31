@@ -1,5 +1,8 @@
 import { NativeModules, Platform } from 'react-native'
-import { getHarnessNode, resetHarnessSurface } from './sceneHarnessRegistry'
+import {
+  awaitHarnessRetirement, closeErrorText, failHarnessRetirement, getHarnessNode,
+  harnessResetFailure, resetHarnessSurface,
+} from './sceneHarnessRegistry'
 import { DualProbe, validDualProbePlan } from './dualProbe'
 import { parseProbeTarget } from './probeTarget'
 import type { DualProbeTarget, ProbeTarget } from './probeTarget'
@@ -269,6 +272,13 @@ async function performHandoff(
   }
 }
 
+async function pressAndCheckRetirement(press: () => void, deadline: number): Promise<void> {
+  press()
+  if (!await awaitHarnessRetirement(deadline - monotonicMs())) {
+    throw new Error(harnessResetFailure())
+  }
+}
+
 export async function executeHarnessPlan(
   plan: HarnessPlan,
   bridge: SceneBridge,
@@ -292,20 +302,18 @@ export async function executeHarnessPlan(
   let inBackground = false
 
   await bridge.deletePath(HANDOFF_DIR)
-  if (options?.resetBeforeRun !== false) {
-    const resetOk = await resetHarnessSurface()
-    if (!resetOk) {
-      failure = 'harness surface reset failed or timed out before scene start'
-    }
-  }
+  const ready = options?.resetBeforeRun === false
+    ? await awaitHarnessRetirement()
+    : await resetHarnessSurface()
+  if (!ready) failure = `harness surface reset failed before scene start: ${harnessResetFailure()}`
 
   let probe: DualProbe | SystemProbe | undefined
   const system = plan.scene === 'ios-system-loss' || plan.steps.some(step => step.op === 'systemProbe')
-  if (system && !validSystemProbePlan(plan)) failure = 'invalid system probe plan'
-  if (system && platformOS !== 'ios' && platformOS !== 'test') failure = 'system probe requires iOS'
+  if (system && !validSystemProbePlan(plan)) failure ??= 'invalid system probe plan'
+  if (system && platformOS !== 'ios' && platformOS !== 'test') failure ??= 'system probe requires iOS'
   const dual = plan.scene === 'dual-att-progress' || plan.scene === 'dual-link-survival' ||
     plan.steps.some(step => step.op === 'dualProbe')
-  if (dual && !validDualProbePlan(plan)) failure = 'invalid dual probe plan'
+  if (dual && !validDualProbePlan(plan)) failure ??= 'invalid dual probe plan'
 
   let index = 0
   while (failure === null && index < plan.steps.length) {
@@ -477,7 +485,7 @@ export async function executeHarnessPlan(
             if (node?.press) {
               const isDisabled = node.disabled ? node.disabled() : false
               if (!isDisabled) {
-                node.press()
+                await pressAndCheckRetirement(node.press, deadline)
                 tapped = true
                 break
               }
@@ -683,7 +691,7 @@ export async function executeHarnessPlan(
             const button = getHarnessNode(id)
             if (button?.press && !(button.disabled ? button.disabled() : false)) {
               const beforeTap = advanceKey ? readAdvanceCounter(advanceKey) : 0
-              button.press()
+              await pressAndCheckRetirement(button.press, deadline)
               taps += 1
               // Wait briefly for the triggered action to settle or advance its counter.
               const settleDeadline = Math.min(deadline, monotonicMs() + (advanceKey ? 15_000 : 120))
@@ -795,10 +803,17 @@ export async function executeHarnessPlan(
         } : {}),
       })
       if (probe) {
+        // Probes own their own Central, outside the Workbench unmount path. In particular,
+        // cleanup can be a no-op after logical close even though the zero receipt failed.
+        if (step.phase === 'close') {
+          failHarnessRetirement(`probe retirement failed: ${closeErrorText(err)}`)
+        }
         try {
           await probe.cleanup()
         } catch (cleanupError) {
-          failure += `; cleanup: ${String(cleanupError)}`
+          const detail = closeErrorText(cleanupError)
+          failHarnessRetirement(`probe cleanup failed: ${detail}`)
+          failure += `; cleanup: ${detail}`
         }
       }
       break

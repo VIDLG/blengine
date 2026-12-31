@@ -5,7 +5,7 @@
  * Babel config would be a file nobody executes. Two properties are checked, both derived from the
  * config itself rather than from a list kept here:
  *
- * 1. every source under `src/` compiles with the example's own presets and plugins;
+ * 1. the app and shared workbench sources compile with the example's own native presets;
  * 2. every `.tsx` contains at least one component the compiler actually transformed — the emitted
  *    `compiler-runtime` import is the compiler's own marker. A silent bail-out (the compiler
  *    skipping code it cannot lower) therefore fails the gate rather than passing as "configured".
@@ -82,12 +82,23 @@ function sources(directory) {
     .flatMap(entry => {
       const full = path.join(directory, entry.name)
       if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : sources(full)
-      return SOURCE.test(entry.name) ? [full] : []
+      return SOURCE.test(entry.name) && !entry.name.endsWith('.d.ts') ? [full] : []
     })
     .sort()
 }
 
-const files = [path.join(example, 'index.js'), ...sources(path.join(example, 'src'))]
+// Metro compiles the source-only UI outside the sample's src tree. Check the
+// whole tree so splitting a component out cannot silently remove it from the gate.
+const shared = sources(path.resolve(example, '../../frontends/workbench-ui/src'))
+const files = [path.join(example, 'index.js'), ...sources(path.join(example, 'src')), ...shared]
+const nativePreset = config.presets?.some(entry =>
+  Array.isArray(entry) && entry[0] === 'module:react-strict-dom/babel-preset' && entry[1]?.platform === 'native',
+)
+if (!nativePreset) {
+  console.error('quickstart-compile: configure the React Strict DOM preset for native')
+  process.exit(1)
+}
+let nativeUI = false
 let failures = 0
 
 for (const file of files) {
@@ -108,6 +119,13 @@ for (const file of files) {
     failures += 1
     continue
   }
+  if (shared.includes(file)) {
+    if (result.code.includes('react-strict-dom/runtime')) {
+      console.error(`quickstart-compile: ${rel(file)} was transformed for the web`)
+      failures += 1
+    }
+    if (file.endsWith('.tsx') && /['"]react-strict-dom['"]/.test(result.code)) nativeUI = true
+  }
   if (!file.endsWith('.tsx')) continue
   if (result.code.includes(MARKER)) continue
   failures += 1
@@ -120,6 +138,10 @@ for (const file of files) {
   if (bailOuts.length === 0) console.error('  - no reason reported by the compiler')
 }
 
+if (!nativeUI) {
+  console.error('quickstart-compile: no shared component imports React Strict DOM')
+  failures += 1
+}
 if (failures > 0) process.exit(1)
 const compiled = [...outcomes.values()].reduce((total, one) => total + one.compiled, 0)
 if (!quiet) {

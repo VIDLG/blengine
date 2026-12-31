@@ -20,7 +20,7 @@ use crate::{
     lanes::ObservationRouter,
 };
 
-use super::{RuntimeLifecycle, messages::InboxItem};
+use super::{RuntimeLifecycle, is_high_rate_data_event, messages::InboxItem};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AssemblyError {
@@ -94,13 +94,6 @@ impl IngressPermits {
         pools.insert(subscription_id, Arc::clone(&created));
         created
     }
-}
-
-fn is_data(event: &BleEvent) -> bool {
-    matches!(
-        event,
-        BleEvent::AdvertisementObserved { .. } | BleEvent::NotificationReceived { .. }
-    )
 }
 
 /// One shared backend boundary for assembly and callback delivery.
@@ -215,7 +208,7 @@ impl BleEventSink for BackendPort {
             });
         }
         let Some(permit) = self.ingress_permits.try_acquire(&event) else {
-            if is_data(&event) {
+            if is_high_rate_data_event(&event) {
                 self.drop_data(&event);
                 return Ok(());
             }

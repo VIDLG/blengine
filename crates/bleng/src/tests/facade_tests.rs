@@ -929,6 +929,41 @@ fn typed_boundary_facade_drop_preserves_unclaimed_settlement_but_not_lifecycle()
     });
 }
 
+#[tokio::test]
+async fn preclaim_read_cancel_does_not_need_an_owner_worker_turn() {
+    use std::{sync::mpsc, task::Poll, time::Duration};
+
+    let (bleng, handle) = read_operation_fixture().await;
+    // Stop the worker before submission to rule out a race with backend claim.
+    // After claim the held-read scenario separately requires native cancellation.
+    let (entered, running) = tokio::sync::oneshot::channel();
+    let (release, gate) = mpsc::channel();
+    let worker = bleng.owner.handle().spawn(async move {
+        entered.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    running.await.unwrap();
+    let read = bleng
+        .begin_read_characteristic(1.into(), 2.into(), 30.into())
+        .unwrap();
+    let mut cancel = std::pin::pin!(read.cancel());
+    let first = std::future::poll_fn(|cx| Poll::Ready(cancel.as_mut().poll(cx))).await;
+    release.send(()).unwrap();
+    worker.await.unwrap();
+    assert!(
+        matches!(first, Poll::Ready(Ok(CancelOutcome::Requested))),
+        "{first:?}"
+    );
+    assert!(matches!(read.wait(2000).await, Err(BlengError::Cancelled)));
+    assert_eq!(
+        handle.commands().len(),
+        3,
+        "withdrawn read reached dispatch"
+    );
+    assert!(read.has_definitive_failure());
+    bleng.shutdown_checked().await.unwrap();
+}
+
 #[test]
 fn public_read_operation_wait_and_cancel_are_independent() {
     let caller = tokio::runtime::Builder::new_multi_thread()
@@ -1768,6 +1803,16 @@ fn assembly_and_cleanup_errors_preserve_canonical_errors() {
 
 #[test]
 fn aborted_wait_after_completion_preserves_ready_resource_for_next_wait() {
+    check_aborted_wait_recovery(runtime::RuntimePhase::Open);
+    check_aborted_wait_recovery(runtime::RuntimePhase::Closed);
+}
+
+#[test]
+fn aborted_wait_after_completion_rechecks_transport_fault() {
+    check_aborted_wait_recovery(runtime::RuntimePhase::Faulted);
+}
+
+fn check_aborted_wait_recovery(phase: runtime::RuntimePhase) {
     use bleng_core::{EventIngressStatus, ScanOptions, ScanSessionId, StartScanCommand};
     use std::{
         future::Future,
@@ -1863,11 +1908,27 @@ fn aborted_wait_after_completion_preserves_ready_resource_for_next_wait() {
         // back into `ResultSlot` rather than silently leaking the allocated scan session.
         drop(wait_fut);
 
-        let recovered = operation
-            .wait(2000)
-            .await
-            .expect("aborted wait must preserve an already-delivered ScanSessionId for recovery");
-        assert_eq!(recovered, ScanSessionId { value: 1 });
+        match phase {
+            runtime::RuntimePhase::Open => {}
+            runtime::RuntimePhase::Closed => {
+                bleng.shutdown().await.unwrap();
+            }
+            runtime::RuntimePhase::Faulted => bleng.owner.fault_read_runtime_for_test(),
+        }
+        if phase == runtime::RuntimePhase::Faulted {
+            let result = operation.wait(2000).await;
+            assert!(
+                matches!(result, Err(BlengError::TransportFault)),
+                "{result:?}"
+            );
+        } else {
+            let expired = operation.wait_until(tokio::time::Instant::now()).await;
+            assert!(matches!(expired, Err(BlengError::Timeout)), "{expired:?}");
+            let recovered = operation.wait(2000).await.expect(
+                "aborted wait must preserve an already-delivered ScanSessionId for recovery",
+            );
+            assert_eq!(recovered, ScanSessionId { value: 1 });
+        }
         assert!(matches!(
             operation.wait(2000).await,
             Err(BlengError::OperationResultConsumed)

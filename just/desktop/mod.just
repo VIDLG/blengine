@@ -26,6 +26,10 @@ check-apple:
 tool-test:
     @python -m tools.io.run_quiet --test .work/logs/desktop-tools.log -- python -m pytest -q tools/tests/desktop tools/tests/tauri tools/tests/scenes tools/tests/abi tools/tests/test_clean_work.py tools/tests/test_layout.py
 
+# Build one distribution-ready CLI with the dashboard embedded and MCP built in.
+cli-release: web
+    cargo build --locked --release -p bleng-desktop-cli --bin bleng-desktop {{ if os() == "macos" { "--features apple-backend" } else { "" } }}
+
 # Print desktop CLI capabilities and adapter snapshot against the fake backend.
 cli-doctor:
     cargo run -q -p bleng-desktop-cli --bin bleng-desktop -- doctor --backend fake

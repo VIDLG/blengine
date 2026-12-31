@@ -43,6 +43,8 @@ mod tests;
 const OWNER_WORKER_THREADS: usize = 1;
 /// Bounded caller submission command queue.
 const COMMAND_CHANNEL_CAPACITY: usize = 64;
+/// Cancellation must progress even when parked submissions occupy every command slot.
+const CANCELLATION_CHANNEL_CAPACITY: usize = 64;
 /// Bounded backend callback ingress for control events (terminals, state, results).
 const CONTROL_INGRESS_CAPACITY: usize = 512;
 /// Bounded backend callback ingress for expendable data (advertisements, notification values).
@@ -281,6 +283,7 @@ impl RuntimeOwner {
         let actor = ActorHandle {
             inbox_tx,
             cmd_permits,
+            cancel_permits: Arc::new(Semaphore::new(CANCELLATION_CHANNEL_CAPACITY)),
             ingress_permits,
             shutdown_token: shutdown_token.clone(),
         };
