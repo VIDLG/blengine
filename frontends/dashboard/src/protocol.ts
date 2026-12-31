@@ -41,7 +41,7 @@ export type {
  * literal here — held equal to `crates/bleng-wire/src/lib.rs` by a test, not by memory.
  * A request is only dispatch acceptance, never a result.
  */
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 export const MAX_REQUEST_ID_BYTES = 64;
 export const WS_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -155,11 +155,23 @@ function isOptionalPlatformErrorDetails(value: unknown): boolean {
   return (
     isPlainObject(value) &&
     isString(value.platform) &&
+    ["apple", "android", "windows", "linux", "test"].includes(value.platform) &&
     isNullableString(value.code) &&
     isNullableString(value.name) &&
     isNullableString(value.message) &&
     isNullableNumber(value.status) &&
     isNullableNumber(value.attCode)
+  );
+}
+
+function isOperationFailure(value: unknown): boolean {
+  return (
+    isPlainObject(value) &&
+    isString(value.domain) &&
+    ["input", "submission", "operation", "observation", "delivery", "lifecycle"].includes(value.domain) &&
+    isString(value.code) &&
+    isString(value.message) &&
+    isOptionalPlatformErrorDetails(value.platform)
   );
 }
 
@@ -217,8 +229,10 @@ export function isServerFrame(value: unknown): value is ServerFrame {
   switch (value.type) {
     case "hello":
       return (
-        isNumber(value.protocolVersion) &&
+        value.protocolVersion === PROTOCOL_VERSION &&
         isNumber(value.contractVersion) &&
+        isString(value.backend) &&
+        ["fake", "apple", "android", "custom"].includes(value.backend) &&
         isString(value.platform) &&
         isAdapterSnapshot(value.adapter) &&
         isString(value.clientId) &&
@@ -230,9 +244,10 @@ export function isServerFrame(value: unknown): value is ServerFrame {
       );
     case "adapter":
       return isAdapterSnapshot(value.adapter);
+    case "scanDone":
+      return isString(value.session) && (value.failure === undefined || isOperationFailure(value.failure));
     case "scanStarted":
     case "watching":
-    case "scanDone":
     case "stopRequested":
       return isString(value.session);
     case "busy":

@@ -163,6 +163,7 @@ describe("the typed Tauri surface", () => {
     expect(argsOf("initialize")).toEqual({});
     expect(frames[0]).toMatchObject({
       type: "hello",
+      backend: "custom",
       platform: "test",
       adapter: { state: "poweredOn", name: "FakeAdapter" },
       scan: { state: "idle" },
@@ -187,7 +188,7 @@ describe("the typed Tauri surface", () => {
       subscriptions: [{ subscription: "42", actualMode: "notification" }] });
     channel.send({ type: "status" });
     await vi.waitFor(() => expect(frames[1]?.type).toBe("hello"));
-    expect(frames[1]).toMatchObject({ subscriptions: [{ ...target, subscription: "42" }] });
+    expect(frames[1]).toMatchObject({ backend: "custom", subscriptions: [{ ...target, subscription: "42" }] });
     const disable = { type: "unsubscribe", connection: "1", session: "3", subscription: "42" } as const;
     channel.send(disable);
     await vi.waitFor(() => expect(frames[2]?.type).toBe("unsubscribed"));
@@ -217,12 +218,14 @@ describe("the typed Tauri surface", () => {
       domain: "operation", code: "ble.backend", message: "scanner failed",
       platform: { platform: "android", code: "3", status: 3, name: null, message: null, attCode: null },
     };
-    pulls.push({ kind: "ended", session: "5", reason: "failed", error: failure.message, failure });
+    pulls.push(
+      { kind: "ended", session: "4", reason: "failed", error: failure.message, failure },
+      { kind: "ended", session: "5", reason: "failed", error: failure.message, failure },
+    );
     const { channel, frames } = await send(scanStart);
     await vi.waitFor(() => expect(frames).toEqual([
       { type: "scanStarted", session: "5" },
-      { type: "scanDone", session: "5" },
-      { type: "error", category: "adapter", ...failure },
+      { type: "scanDone", session: "5", failure },
     ]));
     expect(frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
     channel.close();
@@ -278,7 +281,12 @@ describe("the typed Tauri surface", () => {
       message: "scan backlog exceeded",
     });
     await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toEqual({ session: "5" }));
-    await vi.waitFor(() => expect(overflowRun.frames.some((f) => f.type === "scanDone")).toBe(true));
+    await vi.waitFor(() => expect(overflowRun.frames).toEqual([
+      { type: "scanStarted", session: "5" },
+      { type: "scanDone", session: "5", failure: {
+        domain: "delivery", code: "delivery.advertisement_overflow", message: "scan backlog exceeded",
+      } },
+    ]));
     overflowRun.channel.close();
 
     // If begin_scan_stop rejects, pump stays alive so native end still clears scanning.
@@ -364,10 +372,14 @@ describe("the typed Tauri surface", () => {
 
     channel.send({ type: "scanStop" });
     await vi.waitFor(() => expect(argsOf("begin_scan_stop")).toBeDefined());
-    pull.reject({ domain: "delivery", code: "delivery.advertisement_overflow", message: "overflow" });
-    await vi.waitFor(() => expect(frames.some((f) => f.type === "error" && f.code === "delivery.advertisement_overflow")).toBe(true));
+    const failure = { domain: "delivery", code: "delivery.advertisement_overflow", message: "overflow" };
+    pull.reject(failure);
+    await settle();
     stopReply.reject({ domain: "operation", code: "no_scan", message: "already stopped" });
-    await vi.waitFor(() => expect(frames.some((f) => f.type === "scanDone")).toBe(true));
+    await vi.waitFor(() => expect(frames).toEqual([
+      { type: "scanStarted", session: "5" },
+      { type: "scanDone", session: "5", failure },
+    ]));
     expect(frames.reduce(apply, initialState())).toMatchObject({ scanning: false, scanSession: null });
     channel.close();
 
@@ -1801,7 +1813,7 @@ describe("the browser carrier", () => {
     socket.readyState = FakeSocket.OPEN;
     listeners.get("open")?.({});
     state = apply(state, {
-      ...startView, type: "hello", protocolVersion: PROTOCOL_VERSION, clientId: "test",
+      ...startView, type: "hello", protocolVersion: PROTOCOL_VERSION, backend: "fake", clientId: "test",
       connections: [], subscriptions: [],
     });
     expect(state.pending).toEqual([]);
@@ -1829,6 +1841,7 @@ describe("the browser carrier", () => {
         type: "hello",
         protocolVersion: PROTOCOL_VERSION,
         contractVersion: 1,
+        backend: "apple",
         platform: "apple",
         adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
         clientId: "c1",
@@ -1840,6 +1853,7 @@ describe("the browser carrier", () => {
         type: "hello",
         protocolVersion: PROTOCOL_VERSION,
         contractVersion: 1,
+        backend: "apple",
         platform: "apple",
         adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
         clientId: "c1",
@@ -1892,6 +1906,7 @@ describe("the browser carrier", () => {
       ...startView,
       type: "hello",
       protocolVersion: PROTOCOL_VERSION,
+      backend: "fake",
       clientId: "test",
       connections: ["__proto__"],
       subscriptions: [{ connection: "__proto__", session: "1", characteristic: "__proto__", subscription: "1" }],

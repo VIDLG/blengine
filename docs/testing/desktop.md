@@ -47,7 +47,7 @@ flowchart LR
 
 ## 2. Shared dashboard & browser E2E gates
 
-Upgrade the daemon, CLI and Dashboard together to internal wire v12. Older peers could ignore
+Upgrade the daemon, CLI and Dashboard together to internal wire v13. The hello and status frames now identify the backend separately from the platform. Older peers could ignore
 `requestId` or miss PHY commands and cancel the wrong connect. Mixed versions must fail at `hello` without downgrade.
 This does not change the public BLE ABI. During reconnect, a click before the socket opens must
 neither send a connect nor leave a pending attempt after `hello`.

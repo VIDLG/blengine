@@ -15,6 +15,8 @@ and remaining limits for one validation attempt or review checkpoint.
 
 ## How to use reports
 
+- [0.6.0 native MCP candidate](2027-01/2027-01-01-mcp-native.md): `ble_*`, wire v13, DSH on DK-A, and separate write/subscription verification.
+
 - [0.6.0 desktop product archive](2027-01/2027-01-01-desktop-cli.md): extracted CLI, DSH plugin, Rust client and scoped Apple BLE smoke.
 
 - [0.6.0 local candidate](2026-12/2026-12-31-0.6.0-candidate.md) · [six full session pins](2026-12/2026-12-31-0.6.0-candidate.json). New runs with the nrfix 0.4.0 host and Rust MCP replay.

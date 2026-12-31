@@ -15,6 +15,29 @@ from tools.packaging.release_assets import DESKTOP
 BINARY = DESKTOP.package
 LICENSE = Path(__file__).resolve().parents[2] / "LICENSE"
 
+# Check embedded names even when the tools are hidden by startup policy.
+_DEV_TOOLS = (
+    "test_list_scenes",
+    "fixture_list_profiles",
+    "evidence_list_runs",
+    "evidence_verify",
+    "evidence_compare",
+    "test_run",
+    "test_list_jobs",
+    "test_job_status",
+    "test_cancel_job",
+    # Reject candidates built before the developer tools moved out of bleng-mcp.
+    "lab_list_scenes",
+    "lab_list_profiles",
+    "lab_list_runs",
+    "lab_verify_evidence",
+    "lab_compare_runs",
+    "lab_run_offline",
+    "lab_list_jobs",
+    "lab_job_status",
+    "lab_cancel_job",
+)
+
 
 def _check_binary(data: bytes, version: str) -> None:
     # A thin 64-bit little-endian Mach-O executable. CPU alone also matches iOS.
@@ -51,8 +74,8 @@ def _check_binary(data: bytes, version: str) -> None:
         raise PackageError("expected a macOS CLI linked with CoreBluetooth")
     if version.encode() not in data:
         raise PackageError(f"CLI missing embedded version {version}")
-    if any(marker in data for marker in (b"lab_list_scenes", b"lab_run_offline")):
-        raise PackageError("CLI contains lab tools")
+    if any(name.encode() in data for name in _DEV_TOOLS):
+        raise PackageError("CLI contains developer MCP tools")
 
 
 def _probe(binary: Path, version: str) -> None:
@@ -84,7 +107,8 @@ def _probe(binary: Path, version: str) -> None:
     try:
         help_text = run(["--help"])
         if "--backend" not in help_text or any(
-            flag in help_text for flag in ("--lab-", "--offline-tests", "--evidence")
+            marker in help_text
+            for marker in ("--lab-", "--offline-tests", "--evidence", *_DEV_TOOLS)
         ):
             raise PackageError("expected MCP CLI without lab options")
         reply = run(
@@ -119,10 +143,20 @@ def _documents(metadata: dict, version: str) -> dict[str, bytes]:
     manifest = {"name": BINARY, "version": version, "kind": DESKTOP.kind, **metadata}
     readme = f"""# BLEngine {version} — macOS (Apple Silicon)
 
-Run `./bleng-desktop --help` from this directory. For MCP over stdio, configure
-an absolute path to `bleng-desktop` with arguments `mcp --backend fake` for an
-offline session. The Apple backend requires Bluetooth permission. This build
-does not include lab tools and is not distribution-signed or notarized.
+Run `./bleng-desktop --help` from this directory. For MCP over stdio, launch
+`./bleng-desktop mcp` (use an absolute path in your client). On macOS this uses
+the native Apple backend by default and exposes only `ble_info`, `ble_status`
+and `ble_close`. Start with `ble_info` for a check without Bluetooth I/O.
+`ble_status` can prompt for Bluetooth permission.
+
+- `--allow-scan` allows bounded scanning without connections.
+- `--allow-service UUID` allows service-filtered scanning, connection, discovery
+  and reads within that service.
+- With a service selected, add `--allow-write` for acknowledged writes or
+  `--allow-subscribe` for subscriptions. These permissions are independent.
+
+For an offline demo, explicitly use `mcp --backend fake`. This build does not
+include developer tools and is not distribution-signed or notarized.
 
 [CLI and MCP guide](https://github.com/VIDLG/blengine/blob/v{version}/apps/bleng-cli/README.md)
 """

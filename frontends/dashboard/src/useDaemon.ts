@@ -82,7 +82,7 @@ export interface PlatformAdoption {
 export interface DaemonState {
   phase: Phase;
   note: string;
-  host: { client: string; platform: string; contract: number } | null;
+  host: { client: string; backend: string; platform: string; contract: number } | null;
   adapter: { state: string; scanAuth: string; linkAuth: string; name: string | null } | null;
   scanning: boolean;
   scanSession: string | null;
@@ -301,6 +301,7 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         ...state,
         host: {
           client: frame.clientId,
+          backend: frame.backend,
           platform: frame.platform,
           contract: frame.contractVersion,
         },
@@ -370,6 +371,18 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
       if (state.scanSession !== null && state.scanSession !== frame.session) {
         return state;
       }
+      if (frame.failure) {
+        const { domain, code, message, platform } = frame.failure;
+        const identity = platformIdentity(platform);
+        const detail = identity === null ? message : `${message} [${identity}]`;
+        return {
+          ...state,
+          scanning: false,
+          scanSession: null,
+          note: `scan failed: ${detail}`,
+          log: pushLog(state, `scan failed: session ${frame.session} [${domain}/${code}]: ${detail}`),
+        };
+      }
       return {
         ...state,
         scanning: false,
@@ -378,6 +391,8 @@ export function apply(state: DaemonState, frame: TransportFrame): DaemonState {
         log: pushLog(state, `scan finished: session ${frame.session}`),
       };
     case "stopRequested":
+      // The session terminal can beat its command receipt.
+      if (state.scanSession !== frame.session) return state;
       return {
         ...state,
         note: "stop requested",

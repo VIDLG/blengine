@@ -65,6 +65,8 @@ function helloFrame(view: StartView, subscriptions: SubscriptionRecord[]): Serve
     type: "hello",
     protocolVersion: PROTOCOL_VERSION,
     contractVersion: view.contractVersion,
+    // StartView exposes platform, not the host's backend choice.
+    backend: "custom",
     platform: view.platform,
     adapter: view.adapter,
     clientId: CLIENT_ID,
@@ -76,6 +78,10 @@ function helloFrame(view: StartView, subscriptions: SubscriptionRecord[]): Serve
 
 function adapterFrame(adapter: AdapterView): ServerFrame {
   return { type: "adapter", adapter };
+}
+
+function scanDone(session: string, failure?: bleng.Failure): ServerFrame {
+  return { type: "scanDone", session, ...(failure ? { failure } : {}) };
 }
 
 function scanFrame(event: ScanEvent): ServerFrame {
@@ -98,7 +104,7 @@ function scanFrame(event: ScanEvent): ServerFrame {
         connectable: event.connectable ?? null,
       };
     case "ended":
-      return { type: "scanDone", session: event.session };
+      return scanDone(event.session, event.failure);
   }
 }
 
@@ -135,25 +141,25 @@ function endedFrame(end: ConnectionEndedView): ServerFrame {
  * the reducer renders it, so the ATT code a peer's refusal is proved by is never re-parsed out of
  * a sentence.
  */
-function failureFrame(error: unknown): Extract<ServerFrame, { type: "error" }> {
+function operationFailure(error: unknown): bleng.Failure {
   if (!bleng.isFailure(error)) {
     const detail = error as { message?: string } | null;
     return {
-      type: "error",
-      category: "adapter",
       domain: "lifecycle",
       code: "bleng.closed",
       message: detail?.message ?? "the plugin refused the request",
     };
   }
   return {
-    type: "error",
-    category: "adapter",
     domain: error.domain,
     code: error.code,
     message: error.message,
     ...(error.platform !== undefined ? { platform: error.platform } : {}),
   };
+}
+
+function failureFrame(error: unknown): Extract<ServerFrame, { type: "error" }> {
+  return { type: "error", category: "adapter", ...operationFailure(error) };
 }
 
 const MAX_EARLY_TIMEOUTS = 3;
@@ -238,7 +244,7 @@ interface ScanEntry {
   stopPromise: Promise<void> | null;
   doneEmitted: boolean;
   pumpExited: boolean;
-  pumpOverflowed: boolean;
+  pumpFailure?: bleng.Failure;
 }
 
 interface SubscriptionEntry {
@@ -777,7 +783,6 @@ export function tauriTransport(events: TransportEvents): Transport {
           stopPromise: null,
           doneEmitted: false,
           pumpExited: false,
-          pumpOverflowed: false,
         };
         scan = entry;
         const retireUnstarted = async (lane: bleng.ScanLane): Promise<void> => {
@@ -844,6 +849,7 @@ export function tauriTransport(events: TransportEvents): Transport {
           () => lane.nextEvent(SCAN_PULL_TIMEOUT_MS),
           (event) => {
             if (event.kind === "ended") {
+              if (event.session !== started.session) return null;
               markScanRetired(event.session);
               if (scan === entry) scan = null;
               if (entry.doneEmitted) return null;
@@ -851,14 +857,8 @@ export function tauriTransport(events: TransportEvents): Transport {
             }
             return scanFrame(event);
           },
-          (event) => event.kind === "ended",
-          (event) => {
-            if (scan === entry) scan = null;
-            // scanDone clears the session. The wire carries diagnostics in a separate frame.
-            if (event.kind === "ended" && event.failure) {
-              frame(failureFrame(event.failure));
-            }
-          },
+          (event) => event.kind === "ended" && event.session === started.session,
+          undefined,
           () => !disposed && scan === entry && !entry.doneEmitted,
           (error) => {
             entry.pumpExited = true;
@@ -866,15 +866,13 @@ export function tauriTransport(events: TransportEvents): Transport {
               bleng.isBlengError(error) &&
               error.domain === "delivery" &&
               error.code.endsWith("_overflow");
-            if (overflowed) {
-              entry.pumpOverflowed = true;
-            }
             if (entry.stopRequested) {
-              // `scanStop` is stopping/detaching this session; suppress expected pull errors.
+              // The stop owns the terminal; retain unexpected delivery failures on that session.
               const detachedByStop =
                 bleng.isFailure(error) &&
                 (error.code === "delivery.detached" || error.code === "no_scan");
-              return detachedByStop ? false : undefined;
+              if (!detachedByStop) entry.pumpFailure = operationFailure(error);
+              return false;
             }
             if (overflowed) {
               // Overflow detaches local observation while native scanning stays active; stop it so
@@ -885,8 +883,9 @@ export function tauriTransport(events: TransportEvents): Transport {
             if (wasCurrent) scan = null;
             if (wasCurrent && !entry.doneEmitted) {
               entry.doneEmitted = true;
-              frame({ type: "scanDone", session: started.session });
+              frame(scanDone(started.session, operationFailure(error)));
             }
+            return false;
           },
           SCAN_PULL_TIMEOUT_MS,
         );
@@ -1017,20 +1016,20 @@ export function tauriTransport(events: TransportEvents): Transport {
               if (wasCurrent) scan = null;
               if (wasCurrent && !entry.doneEmitted) {
                 entry.doneEmitted = true;
-                frame({ type: "scanDone", session: entry.session! });
+                frame(scanDone(entry.session!, entry.pumpFailure));
               }
             };
-            const handleActiveStopFailure = async () => {
+            const handleActiveStopFailure = async (error: unknown) => {
               if (entry.pumpExited) {
                 await lane.detach().catch(() => {});
                 const wasCurrent = scan === entry;
                 if (wasCurrent) scan = null;
-                if (entry.pumpOverflowed) {
+                if (entry.pumpFailure?.domain === "delivery" && entry.pumpFailure.code.endsWith("_overflow")) {
                   void stopNativeScan(entry.session!).catch(() => {});
                 }
                 if (wasCurrent && !entry.doneEmitted) {
                   entry.doneEmitted = true;
-                  frame({ type: "scanDone", session: entry.session! });
+                  frame(scanDone(entry.session!, entry.pumpFailure ?? operationFailure(error)));
                 }
               } else {
                 entry.stopRequested = false;
@@ -1047,7 +1046,7 @@ export function tauriTransport(events: TransportEvents): Transport {
                 await finishActiveStop();
                 return;
               }
-              await handleActiveStopFailure();
+              await handleActiveStopFailure(error);
               throw error;
             }
             try {
@@ -1062,12 +1061,14 @@ export function tauriTransport(events: TransportEvents): Transport {
                   await stopOp.cancel().catch(() => {});
                   let settled = false;
                   let retired = false;
+                  let stopError = error;
                   await drainTerminal(
                     () => stopOp.wait(),
                     () => {
                       settled = true;
                     },
                     (drainError) => {
+                      stopError = drainError;
                       retired = isScanRetiredError(drainError);
                     },
                   );
@@ -1078,18 +1079,18 @@ export function tauriTransport(events: TransportEvents): Transport {
                     if (wasCurrent) scan = null;
                     if (wasCurrent && !entry.doneEmitted) {
                       entry.doneEmitted = true;
-                      frame({ type: "scanDone", session: entry.session! });
+                      frame(scanDone(entry.session!, entry.pumpFailure));
                     } else if (!disposed && scan === null && observedScanSession === entry.session) {
-                      frame({ type: "scanDone", session: entry.session! });
+                      frame(scanDone(entry.session!, entry.pumpFailure));
                     }
                   } else {
-                    await handleActiveStopFailure();
+                    await handleActiveStopFailure(stopError);
                   }
                 })();
                 entry.stopPromise = drainTask;
                 throw error;
               }
-              await handleActiveStopFailure();
+              await handleActiveStopFailure(error);
               throw error;
             }
             await finishActiveStop();

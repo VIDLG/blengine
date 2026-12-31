@@ -27,7 +27,7 @@ callbacks, handles, and threading discipline its OS actually has.
 | Drive BLE from a **CLI or browser** | [Download and run the CLI](apps/bleng-cli/README.md#download-and-run) | `bleng-desktop` or `bleng-desktop serve` |
 | Query a running daemon from **Rust** | [Rust client](examples/rust-client/README.md) | `bleng-client` over a Unix socket |
 | Share **React Strict DOM** views across mobile and Web | [Workbench UI](frontends/workbench-ui/README.md) | RN quickstart, RN host and Dashboard |
-| Connect an **MCP client** | [Built-in MCP server](apps/bleng-cli/README.md#built-in-mcp-server) | [DeepSeek Harness](examples/deepseek-harness/README.md) · [Zed](examples/zed/README.md) |
+| Connect an **MCP client** | [MCP quickstart](examples/mcp/README.md) | [DeepSeek Harness](examples/mcp/deepseek-harness/README.md) · [Zed](examples/mcp/zed/README.md) |
 | **Start maintaining BLEngine** | [Design and ownership](docs/architecture/README.md) · [Trace a GATT read](docs/architecture/read-path.md) | [Changes and debugging](docs/architecture/maintenance.md) |
 | Understand or modify the **4-layer Rust core & backends** | [`crates/README.md`](crates/README.md) · [`backends/README.md`](backends/README.md) | `crates/bleng` + `backends/{apple,android}` |
 | Run **offline gates or physical-device 18-scene RF suites** | [`docs/testing/README.md`](docs/testing/README.md) · [`tests/consumers/README.md`](tests/consumers/README.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |
@@ -185,7 +185,7 @@ plus `release.json` and `SHA256SUMS`. Package IDs stay the same. Use the version
 | `BlengFfiNative-<v>.xcframework.zip` | SwiftPM fetches and verifies this shared binary for React Native iOS and Flutter iOS/macOS. |
 | `bleng-desktop-<v>-macos-arm64.tar.gz` | Standalone `bleng-desktop` for Apple Silicon Macs. No SDK installation, distribution signing or notarization. |
 
-**CLI:** Download the tarball and `SHA256SUMS` from the same release. [Verify with `shasum`, extract and run](apps/bleng-cli/README.md#download-and-run) `./bleng-desktop doctor --backend fake --json` without a radio. For MCP, launch `bleng-desktop mcp`, not `serve --stdio` (the daemon protocol). Standard builds have no lab flags.
+**CLI:** Download the tarball and `SHA256SUMS` from the same release. [Verify and extract](apps/bleng-cli/README.md#download-and-run) the single executable. For [MCP](apps/bleng-cli/README.md#built-in-mcp-server), launch `bleng-desktop mcp`, not `serve --stdio`. Apple is the default, with only `ble_info`, `ble_status` and `ble_close`. Start with `ble_info` for a no-I/O check. Add `--allow-scan` for passive scanning without connections, or select `--backend fake` explicitly for an offline demo. Standard builds have no lab flags.
 
 **Tauri** also requires the [Rust plugin](integrations/tauri-plugin-bleng/README.md) from the matching
 Git tag or checkout path. Enable `apple-backend` on Apple targets. Android links its backend

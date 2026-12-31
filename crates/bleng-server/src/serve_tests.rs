@@ -141,7 +141,7 @@ fn session_of(frame: &ServerFrame) -> String {
     match frame {
         ServerFrame::ScanStarted { session }
         | ServerFrame::Watching { session }
-        | ServerFrame::ScanDone { session }
+        | ServerFrame::ScanDone { session, .. }
         | ServerFrame::StopRequested { session } => session.clone(),
         other => panic!("expected a scan frame, got {other:?}"),
     }
@@ -161,7 +161,10 @@ async fn stdio_carrier_speaks_the_same_protocol() {
     use tokio::io::duplex;
 
     let daemon = Daemon::new(
-        fake(),
+        OwnerSource::backend(
+            Arc::new(bleng_backend_in_memory::FakeBackend::new()),
+            "private-recovery-label",
+        ),
         ServeOptions {
             grace: Duration::from_millis(200),
             queue_capacity: 16,
@@ -196,9 +199,18 @@ async fn stdio_carrier_speaks_the_same_protocol() {
         })
         .await
         .expect("hello");
-    match next_frame(&mut framed).await {
-        ServerFrame::Hello { platform, .. } => assert_eq!(platform.to_string(), "test"),
-        other => panic!("expected hello, got {other:?}"),
+    let hello = next_frame(&mut framed).await;
+    framed.send(ClientRequest::Status).await.expect("status");
+    for frame in [hello, next_frame(&mut framed).await] {
+        match frame {
+            ServerFrame::Hello {
+                backend, platform, ..
+            } => {
+                assert_eq!(backend, "custom");
+                assert_eq!(platform.to_string(), "test");
+            }
+            other => panic!("expected hello, got {other:?}"),
+        }
     }
 
     framed
@@ -1025,7 +1037,7 @@ async fn handshake_requires_hello_and_rejects_version() {
     }
 
     // v10 silently discards requestId, turning a targeted cancel into a different operation.
-    for protocol_version in [10, PROTOCOL_VERSION + 1] {
+    for protocol_version in [10, 12, PROTOCOL_VERSION + 1] {
         let mut bad = Conn::open(&socket).await;
         bad.send(&ClientRequest::Hello {
             protocol_version,
@@ -1054,12 +1066,15 @@ async fn uds_reports_capabilities_and_runs_one_scan() {
         ServerFrame::Hello {
             protocol_version,
             contract_version,
+            backend,
             platform,
             scan,
             ..
         } => {
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(contract_version, bleng_core::BLENG_CONTRACT_VERSION);
+            // A canonical-looking injection label still isn't a provider choice.
+            assert_eq!(backend, "custom");
             assert_eq!(platform.to_string(), "test");
             assert_eq!(scan, ScanState::Idle);
         }
@@ -1074,7 +1089,11 @@ async fn uds_reports_capabilities_and_runs_one_scan() {
     loop {
         match client.recv().await {
             ServerFrame::Event { .. } => saw_event = true,
-            ServerFrame::ScanDone { session: done } => {
+            ServerFrame::ScanDone {
+                session: done,
+                failure,
+            } => {
+                assert_eq!(failure, None);
                 assert_eq!(done, session);
                 break;
             }
@@ -1634,6 +1653,7 @@ struct ControllableFakeBackend {
     hold_scan_start: std::sync::atomic::AtomicBool,
     parked_scan_start: StdMutex<Option<bleng_core::StartScanCommand>>,
     scan_start_arrived: tokio::sync::Notify,
+    hold_scan_stop: StdMutex<Option<tokio::sync::oneshot::Sender<bleng_core::StopScanCommand>>>,
     invalidate_discovery: std::sync::atomic::AtomicBool,
     hold_connect: std::sync::atomic::AtomicBool,
     parked_connect: StdMutex<Option<bleng_core::ConnectCommand>>,
@@ -1659,6 +1679,7 @@ impl ControllableFakeBackend {
             hold_scan_start: std::sync::atomic::AtomicBool::new(false),
             parked_scan_start: StdMutex::new(None),
             scan_start_arrived: tokio::sync::Notify::new(),
+            hold_scan_stop: StdMutex::new(None),
             invalidate_discovery: Default::default(),
             hold_connect: std::sync::atomic::AtomicBool::new(false),
             parked_connect: StdMutex::new(None),
@@ -1846,6 +1867,13 @@ impl BleBackend for ControllableFakeBackend {
                 self.connect_arrived.notify_waiters();
                 Ok(())
             }
+            bleng_core::BleCommand::StopScan(cmd) => {
+                if let Some(tx) = self.hold_scan_stop.lock().unwrap().take() {
+                    tx.send(cmd).expect("stop receiver");
+                    return Ok(());
+                }
+                self.inner.dispatch(bleng_core::BleCommand::StopScan(cmd))
+            }
             bleng_core::BleCommand::StartScan(cmd)
                 if self
                     .hold_scan_start
@@ -1932,6 +1960,118 @@ impl BleBackend for ControllableFakeBackend {
         counts.extend(self.residual_resources.lock().unwrap().iter().cloned());
         counts
     }
+}
+
+#[tokio::test]
+async fn scan_done_preserves_native_and_unconfirmed_stop_failures_per_session() {
+    use bleng_core::{
+        BleErrorCategory, BleEvent, BleEventError, EventIngressStatus, ScanStopResult,
+    };
+
+    async fn next_done(client: &mut Conn) -> ServerFrame {
+        loop {
+            match client.recv().await {
+                ServerFrame::Event { .. } => continue,
+                frame => return frame,
+            }
+        }
+    }
+
+    let backend = ControllableFakeBackend::new();
+    let socket = socket_path("scan-failure");
+    let path = socket.clone();
+    let source = OwnerSource::backend(backend.clone(), "fake");
+    let server =
+        tokio::spawn(async move { serve_with(source, &path, ServeOptions::default()).await });
+    wait_for_socket(&socket).await;
+    let mut owner = Conn::open(&socket).await;
+    let mut watcher = Conn::open(&socket).await;
+    owner.hello(None).await;
+    watcher.hello(None).await;
+    let ingress = backend.ingress.lock().unwrap().clone().unwrap();
+    let error = BleEventError {
+        category: BleErrorCategory::Backend,
+        message: "scanner failed".into(),
+        platform_details: Some(Box::new(bleng_core::PlatformErrorDetails {
+            platform: bleng_core::Platform::Android,
+            code: Some("3".into()),
+            status: Some(3),
+            name: None,
+            message: None,
+            att_code: None,
+        })),
+    };
+    let fail_scan = |scan_id| {
+        assert_eq!(
+            ingress.push(BleEvent::ScanStopped {
+                scan_id,
+                result: ScanStopResult::Err {
+                    error: error.clone()
+                },
+            }),
+            EventIngressStatus::Delivered
+        );
+    };
+    let failure = OperationFailure::operation("ble.backend", &error.message)
+        .with_platform(error.platform_details.clone());
+    owner.send(&ClientRequest::scan(None)).await;
+    let session = session_of(&owner.recv().await);
+    watcher.send(&ClientRequest::ScanWatch).await;
+    assert_eq!(
+        watcher.recv().await,
+        ServerFrame::Watching {
+            session: session.clone()
+        }
+    );
+    let first = ScanSessionId {
+        value: session.parse().unwrap(),
+    };
+    fail_scan(first);
+    let done = ServerFrame::ScanDone {
+        session,
+        failure: Some(failure.clone()),
+    };
+    assert_eq!(next_done(&mut owner).await, done);
+    assert_eq!(next_done(&mut watcher).await, done);
+
+    // The timer has stopped pulling advertisements before either of these stops settles.
+    for native_end in [true, false] {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *backend.hold_scan_stop.lock().unwrap() = Some(tx);
+        owner.send(&ClientRequest::scan(Some(10))).await;
+        let session = session_of(&owner.recv().await);
+        fail_scan(first); // Late evidence for the old session must not finish this one.
+        let stop = tokio::time::timeout(Duration::from_secs(3), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stop.scan_session_id.value.to_string(), session);
+        let expected = if native_end {
+            fail_scan(stop.scan_session_id);
+            failure.clone()
+        } else {
+            assert_eq!(
+                ingress.push(BleEvent::CommandCompleted {
+                    command_id: stop.command_id,
+                    error: Some(error.clone()),
+                }),
+                EventIngressStatus::Delivered
+            );
+            OperationFailure::operation("bleng.operation.backend", &error.message)
+                .with_platform(error.platform_details.clone())
+        };
+        assert_eq!(
+            next_done(&mut owner).await,
+            ServerFrame::ScanDone {
+                session,
+                failure: Some(expected),
+            }
+        );
+    }
+    watcher.send(&ClientRequest::Status).await;
+    assert!(matches!(watcher.recv().await, ServerFrame::Hello { .. }));
+    server.abort();
+    let _ = std::fs::remove_file(&socket);
 }
 
 async fn expect_id_rejection(client: &mut Conn, code: &str) {
@@ -2923,7 +3063,7 @@ async fn reattach_before_hello_blocks_scan_events_done_and_send_to_lease() {
         ),
         LeaseSend::Unavailable
     ));
-    assert!(daemon.finish_scan(scan_session).is_empty());
+    assert!(daemon.finish_scan(scan_session, None).is_empty());
     assert!(
         matches!(rx2.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
         "no frames may be enqueued ahead of Hello after reattach()"
@@ -3687,6 +3827,7 @@ async fn probe_owner_preserves_received_hello_when_bye_drain_is_slow() {
             .send(ServerFrame::Hello {
                 protocol_version: PROTOCOL_VERSION,
                 contract_version: bleng_core::BLENG_CONTRACT_VERSION,
+                backend: "custom".to_owned(),
                 client_id: "slow-bye-peer".to_owned(),
                 platform: bleng_core::Platform::Test,
                 adapter: bleng_core::AdapterSnapshot {

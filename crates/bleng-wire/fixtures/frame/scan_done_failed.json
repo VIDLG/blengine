@@ -1,0 +1,17 @@
+{
+  "type": "scanDone",
+  "session": "7",
+  "failure": {
+    "domain": "operation",
+    "code": "ble.backend",
+    "message": "scanner failed",
+    "platform": {
+      "platform": "android",
+      "code": "3",
+      "name": null,
+      "message": null,
+      "status": 3,
+      "attCode": null
+    }
+  }
+}

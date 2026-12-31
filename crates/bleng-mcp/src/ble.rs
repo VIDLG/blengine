@@ -26,6 +26,8 @@ pub enum Source {
 pub(super) struct Info {
     pub source: &'static str,
     pub interactive: bool,
+    pub scan_enabled: bool,
+    pub subscribe_enabled: bool,
     pub service_uuid: Option<String>,
     pub write_enabled: bool,
     rf_evidence: bool,
@@ -64,16 +66,20 @@ impl Ble {
             #[cfg(unix)]
             Source::Daemon(_) => "daemon",
         };
-        let interactive = label == "fake" || service_uuid.is_some();
-        if args.allow_write && !interactive {
+        let simulated = matches!(source, Source::Local(BackendChoice::InMemory));
+        let interactive = simulated || service_uuid.is_some();
+        if (args.allow_write || args.allow_subscribe) && !interactive {
             return Err(McpError::Usage(
-                "--allow-write requires --allow-service outside fake".into(),
+                "--allow-write and --allow-subscribe require --allow-service outside local fake"
+                    .into(),
             ));
         }
         Ok(Self {
             info: Info {
                 source: label,
                 interactive,
+                scan_enabled: interactive || args.allow_scan,
+                subscribe_enabled: simulated || args.allow_subscribe,
                 service_uuid,
                 write_enabled: args.allow_write,
                 rf_evidence: false,
@@ -121,10 +127,12 @@ impl Ble {
         // A cold scan may need 10 s each for open, start, observation and stop.
         let reply = timeout(Duration::from_secs(45), async {
             if slot.lease.is_none() && open {
-                let lease = slot.lease.insert(Lease::open(self).await?);
-                lease.handshake().await?;
+                slot.lease = Some(Lease::open(self).await?);
             }
-            action(slot.lease.as_mut().ok_or_else(Fault::stale)?).await
+            let lease = slot.lease.as_mut().ok_or_else(Fault::stale)?;
+            let reply = action(lease).await;
+            lease.reconcile();
+            reply
         })
         .await
         .unwrap_or_else(|_| Err(Fault::transport()));
@@ -133,7 +141,9 @@ impl Ble {
         {
             lease.finish().await?;
         }
-        slot.sealed = false;
+        slot.sealed = reply
+            .as_ref()
+            .is_err_and(|error| error.code == "cleanup_unconfirmed");
         reply
     }
 

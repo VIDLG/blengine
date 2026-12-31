@@ -1,0 +1,44 @@
+{
+  "context_servers": {
+    "blengine": {
+      "command": "bleng-desktop",
+      "args": [
+        "mcp",
+        "--daemon-socket",
+        "REPLACE_WITH_ABSOLUTE_SOCKET_PATH",
+        "--allow-service",
+        "REPLACE_WITH_APPROVED_SERVICE_UUID"
+      ]
+    }
+  },
+  "agent": {
+    "profiles": {
+      "blengine": {
+        "name": "BLEngine · Daemon GATT",
+        "tools": {},
+        "enable_all_context_servers": false,
+        "context_servers": {
+          "blengine": {
+            "tools": {
+              "ble_info": true,
+              "ble_status": true,
+              "ble_scan": true,
+              "ble_list_devices": true,
+              "ble_connect": true,
+              "ble_wait": true,
+              "ble_cancel": true,
+              "ble_discover": true,
+              "ble_get_gatt": true,
+              "ble_read": true,
+              "ble_read_descriptor": true,
+              "ble_read_rssi": true,
+              "ble_link_info": true,
+              "ble_disconnect": true,
+              "ble_close": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

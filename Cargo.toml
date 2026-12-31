@@ -22,6 +22,7 @@ members = [
 
     # Product binary, consumer sample, dev-only testkit and direct Rust RF harness
     "apps/bleng-cli",
+    "tools/bleng-dev-mcp",
     "examples/rust-client",
     "testkits/bleng-testkit",
     "tests/rf-rust",
@@ -45,6 +46,7 @@ bleng-core = { path = "crates/bleng-core" }
 bleng-server = { path = "crates/bleng-server" }
 bleng-client = { path = "crates/bleng-client" }
 bleng-mcp = { path = "crates/bleng-mcp" }
+bleng-dev-mcp = { path = "tools/bleng-dev-mcp" }
 bleng-testkit = { path = "testkits/bleng-testkit" }
 bleng-wire = { path = "crates/bleng-wire" }
 

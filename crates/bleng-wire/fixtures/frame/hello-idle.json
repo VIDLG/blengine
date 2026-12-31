@@ -1,7 +1,8 @@
 {
   "type": "hello",
-  "protocolVersion": 12,
+  "protocolVersion": 13,
   "contractVersion": 1,
+  "backend": "fake",
   "platform": "test",
   "adapter": {
     "state": "unknown",

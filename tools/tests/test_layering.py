@@ -238,6 +238,14 @@ class LayeringTests(unittest.TestCase):
                     problems.append(
                         f"{where}: a testkit may depend on crates/, backends/in-memory and testkits/ only"
                     )
+                if resolved == "tools/bleng-dev-mcp" and not (
+                    owner.as_posix() == "apps/bleng-cli/Cargo.toml"
+                    and edge.optional
+                    and not enabled_by_default
+                ):
+                    problems.append(
+                        f"{where}: developer MCP is an opt-in CLI extension only"
+                    )
                 if tier == "examples" and resolved.startswith("tests/"):
                     problems.append(f"{where}: a sample may not depend on a test lane")
                 if tier == "tests/consumers" and resolved.startswith("examples/"):
@@ -280,12 +288,11 @@ class LayeringTests(unittest.TestCase):
                         problems.append(
                             f"{where}: L2 engine crate bleng must not depend upward on L3 crates"
                         )
-                    if owner.as_posix().startswith(
-                        "crates/bleng-mcp/"
-                    ) and resolved not in {"crates/bleng-client", "crates/bleng-wire"}:
-                        problems.append(
-                            f"{where}: MCP must use the typed client and wire only"
-                        )
+                    if (
+                        owner.as_posix().startswith("crates/bleng-mcp/")
+                        and resolved != "crates/bleng-client"
+                    ):
+                        problems.append(f"{where}: MCP must use only the typed client")
                     if owner.as_posix().startswith(
                         "crates/bleng-server/"
                     ) and resolved in {"crates/bleng-client", "crates/bleng-mcp"}:

@@ -71,7 +71,7 @@ enum Command {
     Status(StatusArgs),
     /// Share one BLE engine with local clients
     Serve(ServeArgs),
-    /// Serve a BLE session over Model Context Protocol stdio (fake by default)
+    /// Serve MCP over stdio (Apple diagnostics by default; grant device access explicitly)
     Mcp(mcp::McpArgs),
     #[cfg(unix)]
     #[command(flatten)]
@@ -377,13 +377,13 @@ async fn scan_once(
 
 /// Allowlist diagnostic fields: the full adapter snapshot includes a local name.
 fn diagnostic_json(
-    backend: Option<BackendChoice>,
+    backend: &str,
     platform: Platform,
     contract_version: u32,
     adapter: &AdapterSnapshot,
 ) -> serde_json::Value {
     serde_json::json!({
-        "backend": backend.map(BackendChoice::label),
+        "backend": backend,
         "platform": platform,
         "contractVersion": contract_version,
         "adapter": {
@@ -413,7 +413,7 @@ async fn cmd_doctor(args: DoctorArgs) -> Result<(), CliError> {
     let resources = bleng.shutdown_checked().await?;
     if args.json {
         let mut report = diagnostic_json(
-            Some(args.backend),
+            args.backend.label(),
             capabilities.platform,
             capabilities.contract_version,
             &snapshot,

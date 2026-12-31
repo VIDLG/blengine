@@ -15,7 +15,7 @@ checks the Cargo dependency boundaries, including dependencies between L3 librar
 | **L3a** | [`bleng-ffi`](bleng-ffi/README.md) | the sole foreign FFI image exporting strictly `bleng_core` (pure DTOs) + `bleng_ffi` (`Central` facade, `CentralFfiError`, `Central*` views, `Foreign*` records) plus native retention glue (`CentralLifetime` / `bleng_central_retain` / `bleng_central_retire`) | RN JS / Dart code, integrators, Apple/Android app shells |
 | **L3b** | [`bleng-wire`](bleng-wire/README.md) | **the** daemon wire protocol (`ClientRequest`/`ServerFrame`), JSON codec, wire-only enums, and the internal `@blengine/bleng-wire` TypeScript schema | BLE logic, Tauri plugin IPC |
 | **L3b** | [`bleng-server`](bleng-server/README.md) | the local daemon server: leases/grace/reattach, carriers (UDS, stdio, loopback HTTP+WS), per-client bounded queues, fan-out, and universal operation cancellation | BLE logic, a dashboard, a second dispatch |
-| **L3b** | [`bleng-client`](bleng-client/src/lib.rs) | `Channel` for a Unix socket or private transport and the `hello` handshake; `Session` for typed one-shot flows such as status, discovery and GATT | server lease policy, CLI parsing, MCP tools |
+| **L3b** | [`bleng-client`](bleng-client/src/lib.rs) | `Channel` for a Unix socket or private transport and the `hello` handshake; `Session` for typed commands, notification queues and GATT revocation | server lease policy, CLI parsing, MCP tools |
 | **L3b** | [`bleng-mcp`](bleng-mcp/src/lib.rs) | `rmcp` stdio tools, lease-scoped references, service and write permissions, operation tickets | a second transport implementation, a standalone binary or RF acceptance |
 
 [`apps/bleng-cli`](../apps/bleng-cli/README.md) assembles these libraries into one `bleng-desktop` executable (Cargo package `bleng-desktop-cli`). `mcp` speaks MCP, while `serve --stdio` speaks framed `bleng-wire`. Standard builds omit lab flags.
@@ -55,7 +55,6 @@ flowchart TD
     FFI --> ENG
     FFI --> CORE
     MCP --> CLIENT
-    MCP --> WIRE
     CLIENT --> SRV
     CLIENT --> WIRE
     CLIENT --> CORE

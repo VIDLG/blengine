@@ -1,5 +1,6 @@
 //! MCP declarations for the catalog, operator-mounted evidence and offline jobs.
 
+use bleng_mcp::{Empty, Reply, result};
 use rmcp::{
     handler::server::{common::schema_for_output, wrapper::Parameters},
     model::CallToolResult,
@@ -8,10 +9,9 @@ use rmcp::{
 use serde::Deserialize;
 
 use super::{
-    Empty, Reply, Server,
+    Server,
     lab::{self, Comparison, ProfileList, RunList, SceneList, Summary, Tier},
     process::{JobList, JobSnapshot, Suite},
-    result,
 };
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -49,14 +49,14 @@ struct Job {
     job_id: String,
 }
 
-#[tool_router(router = lab_router, vis = "pub(super)")]
+#[tool_router(router = catalog_router, vis = "pub(super)")]
 impl Server {
     #[tool(
         description = "List embedded RF scenes in execution order. Does not run any scene.",
         output_schema = schema_for_output::<Reply<SceneList>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    fn lab_list_scenes(&self, Parameters(query): Parameters<Scenes>) -> CallToolResult {
+    fn test_list_scenes(&self, Parameters(query): Parameters<Scenes>) -> CallToolResult {
         result(Ok(lab::scenes(query.tier)))
     }
 
@@ -65,16 +65,19 @@ impl Server {
         output_schema = schema_for_output::<Reply<ProfileList>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    fn lab_list_profiles(&self, _: Parameters<Empty>) -> CallToolResult {
+    fn fixture_list_profiles(&self, _: Parameters<Empty>) -> CallToolResult {
         result(Ok(lab::profiles()))
     }
+}
 
+#[tool_router(router = evidence_router, vis = "pub(super)")]
+impl Server {
     #[tool(
         description = "List approved evidence aliases without exposing paths.",
         output_schema = schema_for_output::<Reply<RunList>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    fn lab_list_runs(&self, _: Parameters<Empty>) -> CallToolResult {
+    fn evidence_list_runs(&self, _: Parameters<Empty>) -> CallToolResult {
         result(Ok(self.lab.runs()))
     }
 
@@ -83,7 +86,7 @@ impl Server {
         output_schema = schema_for_output::<Reply<Summary>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn lab_verify_evidence(&self, Parameters(run): Parameters<Run>) -> CallToolResult {
+    async fn evidence_verify(&self, Parameters(run): Parameters<Run>) -> CallToolResult {
         result(self.lab.verify(&run.alias).await)
     }
 
@@ -92,16 +95,19 @@ impl Server {
         output_schema = schema_for_output::<Reply<Comparison>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn lab_compare_runs(&self, Parameters(pair): Parameters<Compare>) -> CallToolResult {
+    async fn evidence_compare(&self, Parameters(pair): Parameters<Compare>) -> CallToolResult {
         result(self.lab.compare(&pair.before, &pair.after).await)
     }
+}
 
+#[tool_router(router = jobs_router, vis = "pub(super)")]
+impl Server {
     #[tool(
         description = "Start one offline suite. Retrying the same requestId and suite returns its job while retained. A job ID is not a pass.",
         output_schema = schema_for_output::<Reply<JobSnapshot>>(),
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    fn lab_run_offline(&self, Parameters(query): Parameters<Start>) -> CallToolResult {
+    fn test_run(&self, Parameters(query): Parameters<Start>) -> CallToolResult {
         result(
             self.jobs
                 .start(self.lab.root(), query.suite, query.request_id),
@@ -113,7 +119,7 @@ impl Server {
         output_schema = schema_for_output::<Reply<JobList>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    fn lab_list_jobs(&self, _: Parameters<Empty>) -> CallToolResult {
+    fn test_list_jobs(&self, _: Parameters<Empty>) -> CallToolResult {
         result(self.jobs.list())
     }
 
@@ -122,7 +128,7 @@ impl Server {
         output_schema = schema_for_output::<Reply<JobSnapshot>>(),
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    fn lab_job_status(&self, Parameters(query): Parameters<Job>) -> CallToolResult {
+    fn test_job_status(&self, Parameters(query): Parameters<Job>) -> CallToolResult {
         result(self.jobs.status(&query.job_id))
     }
 
@@ -131,7 +137,7 @@ impl Server {
         output_schema = schema_for_output::<Reply<JobSnapshot>>(),
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn lab_cancel_job(&self, Parameters(query): Parameters<Job>) -> CallToolResult {
+    async fn test_cancel_job(&self, Parameters(query): Parameters<Job>) -> CallToolResult {
         result(self.jobs.cancel(&query.job_id).await)
     }
 }

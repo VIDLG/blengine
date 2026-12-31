@@ -353,8 +353,9 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
           <div class="code-links">
             <a href="{REPO_URL}/blob/main/apps/bleng-cli/README.md">README.md</a>
             <a href="{REPO_URL}/blob/main/apps/bleng-cli/README.zh-CN.md">README.zh-CN.md</a>
-            <a href="{REPO_URL}/tree/main/examples/deepseek-harness">DSH</a>
-            <a href="{REPO_URL}/tree/main/examples/zed">Zed</a>
+            <a href="{REPO_URL}/tree/main/examples/mcp">MCP quickstart</a>
+            <a href="{REPO_URL}/tree/main/examples/mcp/deepseek-harness">DSH</a>
+            <a href="{REPO_URL}/tree/main/examples/mcp/zed">Zed</a>
             <button class="copy-btn" type="button">Copy</button>
           </div>
         </div>

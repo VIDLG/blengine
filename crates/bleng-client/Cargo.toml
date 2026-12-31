@@ -12,9 +12,8 @@ bleng-core = { workspace = true, features = ["wire"] }
 bleng-server.workspace = true
 bleng-wire.workspace = true
 futures-util.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "time"] }
+tokio = { workspace = true, features = ["net", "io-util", "time", "macros"] }
 tokio-util = { workspace = true, features = ["codec"] }
 
 [dev-dependencies]
 bleng-backend-in-memory.workspace = true
-tokio = { workspace = true, features = ["macros"] }

@@ -59,6 +59,10 @@ impl Channel {
         channel
     }
 
+    pub(crate) fn is_private(&self) -> bool {
+        self.host.is_some()
+    }
+
     pub async fn handshake(&mut self) -> Result<ServerFrame, ClientError> {
         self.send(ClientRequest::Hello {
             protocol_version: PROTOCOL_VERSION,
@@ -110,9 +114,8 @@ impl Channel {
         if let Some(host) = self.host {
             match timeout(Duration::from_secs(15), host).await {
                 Ok(Ok(Ok(()))) => Ok(()),
-                _ => Err(ClientError::Protocol(
-                    "private BLE owner cleanup unconfirmed".into(),
-                )),
+                Ok(Ok(Err(serve::ServeError::Provider(_)))) => Err(ClientError::BackendUnavailable),
+                _ => Err(ClientError::CleanupUnconfirmed),
             }
         } else {
             bye

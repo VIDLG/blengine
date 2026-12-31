@@ -8,16 +8,22 @@ use std::path::PathBuf;
 
 #[derive(clap::Args)]
 pub(super) struct McpArgs {
-    /// Local backend: fake (default) or apple (requires an Apple-enabled build).
+    /// Local backend: apple (default) or fake (explicit offline simulation).
     #[arg(long, value_parser = BackendChoice::parse)]
     backend: Option<BackendChoice>,
-    /// Use only this daemon. Without --allow-service, grant status access only.
+    /// Use only this existing daemon. Does not implicitly grant scan or device access.
     #[cfg(unix)]
     #[arg(long, conflicts_with = "backend", value_name = "SOCKET")]
     daemon_socket: Option<PathBuf>,
+    /// Permit a bounded scan without granting connections. A service grant implies scanning.
+    #[arg(long)]
+    allow_scan: bool,
     /// Permit scanning and connecting to peers advertising this service, and GATT access within it.
     #[arg(long, value_name = "UUID")]
     allow_service: Option<String>,
+    /// Permit subscription changes (CCCD); requires --allow-service outside local fake.
+    #[arg(long)]
+    allow_subscribe: bool,
     /// Expose acknowledged characteristic writes (also requires --allow-service outside fake).
     #[arg(long)]
     allow_write: bool,
@@ -40,21 +46,28 @@ pub(super) struct McpArgs {
 }
 
 pub(super) async fn run(args: McpArgs) -> Result<(), CliError> {
-    let source = Source::Local(args.backend.unwrap_or(BackendChoice::InMemory));
+    let source = Source::Local(args.backend.unwrap_or(BackendChoice::Apple));
     #[cfg(unix)]
     let source = args.daemon_socket.map(Source::Daemon).unwrap_or(source);
-    let config = Config::new(source, args.allow_service, args.allow_write);
+    let config = Config::new(source)
+        .allow_service(args.allow_service)
+        .allow_scan(args.allow_scan)
+        .allow_subscribe(args.allow_subscribe)
+        .allow_write(args.allow_write);
+    let shutdown = crate::signal::shutdown_signal();
     #[cfg(feature = "lab")]
-    let config = config.with_lab(
+    let server = bleng_dev_mcp::serve_stdio(
+        config,
+        shutdown,
         args.lab_catalog,
         args.lab_root,
         args.evidence,
         args.offline_tests,
     );
-    bleng_mcp::serve_stdio(config, crate::signal::shutdown_signal())
-        .await
-        .map_err(|error| match error {
-            McpError::Usage(message) => CliError::Usage(message),
-            McpError::Serve(message) => CliError::Serve(message),
-        })
+    #[cfg(not(feature = "lab"))]
+    let server = bleng_mcp::serve_stdio(config, shutdown);
+    server.await.map_err(|error| match error {
+        McpError::Usage(message) => CliError::Usage(message),
+        McpError::Serve(message) => CliError::Serve(message),
+    })
 }

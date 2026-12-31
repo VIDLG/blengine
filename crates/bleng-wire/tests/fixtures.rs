@@ -165,7 +165,14 @@ fn every_frame_fixture_parses_and_round_trips() {
         let frame: ServerFrame = serde_json::from_str(&text)
             .unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
         let rendered = bleng_wire::to_json(&frame);
-        assert_no_dropped_keys(&original, &value_of(&rendered, &name), &name);
+        let serialized = value_of(&rendered, &name);
+        if matches!(frame, ServerFrame::ScanDone { .. }) {
+            assert_eq!(
+                serialized, original,
+                "{name} must preserve failure presence"
+            );
+        }
+        assert_no_dropped_keys(&original, &serialized, &name);
         let again: ServerFrame = serde_json::from_str(&rendered)
             .unwrap_or_else(|error| panic!("{name} does not re-parse: {error}"));
         assert_eq!(frame, again, "{name} does not round-trip");

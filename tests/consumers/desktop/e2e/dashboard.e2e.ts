@@ -30,6 +30,7 @@ test("hello renders the host, the adapter and a scan result", async ({ page }) =
   await expect(page.getByRole("heading", { name: "BLEngine" })).toBeVisible();
   // The channel is a real WebSocket and the daemon answered `hello`.
   await expect(page.getByTestId("phase")).toHaveText("connected");
+  await expect(page.getByTestId("host-backend")).toHaveText("fake");
   await expect(page.getByTestId("host-platform")).toHaveText("test");
   await expect(page.getByTestId("adapter-name")).toHaveText("Fake Adapter");
 

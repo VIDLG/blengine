@@ -119,6 +119,7 @@ fn status_reports_a_running_daemon() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     for expected in [
+        "backend: fake",
         "platform: test",
         "adapter: poweredOn",
         "contract version: 9",
@@ -132,7 +133,7 @@ fn status_reports_a_running_daemon() {
     assert_eq!(
         diagnostic(&json),
         json!({
-            "backend": null,
+            "backend": "fake",
             "platform": "test",
             "contractVersion": bleng_core::BLENG_CONTRACT_VERSION,
             "adapter": fake_adapter(),

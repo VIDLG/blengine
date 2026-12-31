@@ -2,6 +2,6 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-The Python MCP prototype referenced in earlier candidate reports is retired. Replace `python -m tools.agent` with **`bleng-desktop mcp`**. The default server needs neither a Python environment nor the repository. Standard builds have no lab flags. For workspace verification or tests, build with `pixi run cargo build --locked -p bleng-desktop-cli --features lab`, then launch that binary with `mcp --lab-root DIR` and explicitly grant `--evidence ALIAS=DIR` or `--offline-tests` only for a trusted checkout.
+The Python prototype is retired. Replace `python -m tools.agent` with **`bleng-desktop mcp`** and update client allowlists to `ble_*`. The same desktop binary defaults to Apple, not a simulator. Start with `ble_info` (no I/O); use `--allow-scan` for passive scanning or `--backend fake` for an explicit offline demo. See the [DSH and Zed quickstart](../../examples/mcp/README.md).
 
-See [the Rust CLI, DSH configuration and migration notes](../../apps/bleng-cli/README.md#built-in-mcp-server). This page preserves historical links, not a second server.
+Standard builds have no lab flags. Developer tools live separately in `tools/bleng-dev-mcp`, not in a second server. See [building with `lab` and granting access](../../apps/bleng-cli/README.md#lab-tools-source-build-only). This page preserves historical links only.

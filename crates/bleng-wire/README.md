@@ -22,7 +22,7 @@ flowchart LR
 
 | Item | Meaning |
 |---|---|
-| `PROTOCOL_VERSION`, `MAX_REQUEST_FRAME_BYTES`, `MAX_RESPONSE_FRAME_BYTES` | wire revision (12), inbound request guard (64 KiB), and outbound response guard (4 MiB); the daemon compares the version **exactly** at `hello`, so any shape change bumps it |
+| `PROTOCOL_VERSION`, `MAX_REQUEST_FRAME_BYTES`, `MAX_RESPONSE_FRAME_BYTES` | wire revision (13, backend identity in hello/status), inbound request guard (64 KiB), and outbound response guard (4 MiB); the daemon compares the version **exactly** at `hello`, so any shape change bumps it |
 | `ClientRequest` | everything a front end may ask for (`hello`, `status`, `cancel`, `scanStart`, `scanStop`, `scanWatch`, `connect`, `disconnect`, `discoverGatt`, read/write characteristic and descriptor, `readRssi`, `queryMtu`, `requestMtu`, `queryPhy`, `requestPhy`, `setConnectionPriority`, `refreshGattCache`, `createBond`, `removeBond`, `queryDevices`, `adoptPeripheral`, `adoptPlatform`, `subscribe`, `unsubscribe`, `quit`) |
 | `ServerFrame` | everything a daemon answers with, one variant per answer kind |
 | `to_json`, `parse_request` | the one-JSON-object-per-message text form the WebSocket carrier uses; `parse_request` returns `serde_json`'s own error, because length-prefix framing belongs to `bleng-server` (`frame::JsonCodec`, `frame::FrameError`) |
@@ -33,7 +33,7 @@ flowchart LR
 | the wire-only vocabulary (`ScanState`, `ErrorCategory`, `AdoptSource`, `Subscription`) | closed sets that are the client protocol's, not a runtime fact |
 | `ts/` | generated TypeScript — **one** `index.ts` for the whole schema |
 
-Upgrade both peers together. Version 12 adds connection PHY query and preference negotiation
+Upgrade both peers together. Version 13 reports assembly provenance on hello/status and preserves a failed scan terminal as `scanDone.failure`. Version 12 adds connection PHY query and preference negotiation
 (`queryPhy`, `requestPhy`, and the `phy` frame). Version 11 adds targeted `requestId` cancellation,
 requires `subscription` on notification values and adds the unsolicited `gattInvalidated` frame. Its
 `connection` and `session` identify the exact topology to discard. The link can remain connected.

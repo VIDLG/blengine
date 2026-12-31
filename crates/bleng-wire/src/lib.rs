@@ -64,7 +64,7 @@ pub use bleng_core::{
 /// connection are always the same build. That is why any shape change bumps it — adding a frame
 /// or renaming a field included — instead of negotiating compatibility that no local carrier
 /// needs.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// A supplied connect or cancel requestId is a nonempty UTF-8 string.
 pub const MAX_REQUEST_ID_BYTES: usize = 64;
@@ -449,9 +449,10 @@ pub enum ServerFrame {
     Hello {
         protocol_version: u32,
         contract_version: u32,
-        /// The backend's **platform**, not the adapter's assembly choice (`fake`, `apple` in
-        /// `bleng::provider`): a fake backend still reports a real platform, and a log line that
-        /// says "apple" may be either one. Keeping the two vocabularies separate is deliberate.
+        /// Assembly provenance: `fake`, `apple`, `android`, or `custom` for injected or unknown
+        /// backends. Never a caller-supplied label or device identifier.
+        backend: String,
+        /// Platform reported by the backend, independent of how it was assembled.
         platform: Platform,
         /// The adapter this daemon is driving — the same [`AdapterSnapshot`] the `adapter` frame
         /// carries, so a client holds one shape for "what the radio is" and one handler for both.
@@ -487,6 +488,10 @@ pub enum ServerFrame {
     },
     ScanDone {
         session: String,
+        /// A failed scan, lost observation, or unconfirmed stop. Absent on a clean end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        failure: Option<OperationFailure>,
     },
     StopRequested {
         session: String,

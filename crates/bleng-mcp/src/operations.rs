@@ -6,21 +6,13 @@ use std::{
     time::Duration,
 };
 
-use bleng_wire::{
-    CancelOutcome, ClientRequest as Request, OperationKind, ServerFrame as Frame, WriteType,
-    base64_decode,
-};
+use bleng_client::{CancelOutcome, base64_decode};
 use rmcp::schemars;
 use serde::Serialize;
 use tokio::{sync::watch, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    Fault,
-    ble::Ble,
-    lease::{Lease, reference},
-    validate_request_id,
-};
+use super::{Fault, ble::Ble, lease::reference, validate_request_id};
 
 pub(super) const LIMIT: usize = 64;
 
@@ -170,14 +162,24 @@ impl Ble {
                     Box::pin(async move {
                         match command {
                             Command::Connect(device) => {
-                                lease.connect(device, id, cancel, response).await
+                                let connection_ref = lease
+                                    .connect(device, id, cancel, move |answer| {
+                                        response.send_replace(Some(
+                                            answer
+                                                .map(|outcome| Cancellation { outcome })
+                                                .map_err(Fault::from),
+                                        ));
+                                    })
+                                    .await?;
+                                Ok(Completion::Connected { connection_ref })
                             }
                             Command::Write(key, value) => {
-                                // No identity-fenced cancellation for writes in wire v12.
+                                // No identity-fenced cancellation for writes in the daemon protocol.
                                 response.send_replace(Some(Ok(Cancellation {
                                     outcome: CancelOutcome::NotCancellable,
                                 })));
-                                lease.write(key, value).await
+                                lease.write(key, value).await?;
+                                Ok(Completion::Written)
                             }
                         }
                     })
@@ -198,110 +200,5 @@ impl Ble {
             tx.send_replace(Some(result));
         });
         Ok(ticket)
-    }
-}
-
-impl Lease {
-    async fn connect(
-        &mut self,
-        device: String,
-        id: String,
-        cancel: CancellationToken,
-        ack: watch::Sender<Option<Result<Cancellation, Fault>>>,
-    ) -> Result<Completion, Fault> {
-        if self.links.len() >= 8 {
-            return Err(Fault::new("connection_limit", "Disconnect a peer first"));
-        }
-        let peripheral = self.devices.get(&device).ok_or_else(Fault::stale)?.clone();
-        let connection_ref = reference()?;
-        self.send(Request::Connect {
-            request_id: Some(id.clone()),
-            peripheral,
-            auto_connect: false,
-            timeout_ms: None,
-        })
-        .await?;
-        let mut sent = false;
-        let mut terminal = None;
-        loop {
-            // If completion overtook cancellation, drain BOTH replies before the
-            // next foreground call may reuse this stream.
-            let frame = tokio::select! {
-                () = cancel.cancelled(), if !sent => {
-                    sent = true;
-                    self.send(Request::Cancel {request_id: Some(id.clone()), operation: Some(OperationKind::Connect)}).await?;
-                    continue;
-                }
-                frame = self.frame() => frame?,
-            };
-            match frame {
-                None => continue,
-                Some(Frame::CancelResult {
-                    request_id: Some(key),
-                    outcome,
-                    ..
-                }) if sent && key == id => {
-                    ack.send_replace(Some(Ok(Cancellation { outcome })));
-                }
-                Some(
-                    frame @ Frame::Error {
-                        cancel_request_id: Some(_),
-                        ..
-                    },
-                ) if sent => {
-                    let error = Lease::checked(frame).unwrap_err();
-                    ack.send_replace(Some(Err(error)));
-                }
-                Some(Frame::Connected {
-                    request_id: Some(key),
-                    connection,
-                }) if key == id => {
-                    self.links.insert(connection_ref.clone(), connection);
-                    terminal = Some(Ok(Completion::Connected {
-                        connection_ref: connection_ref.clone(),
-                    }));
-                }
-                Some(frame @ Frame::Error { .. }) if matches!(&frame, Frame::Error {request_id: Some(key), ..} if key == &id) =>
-                {
-                    terminal = Some(Err(Lease::checked(frame).unwrap_err()));
-                }
-                _ => return Err(Fault::transport()),
-            }
-            if (!sent || ack.borrow().is_some())
-                && let Some(outcome) = terminal.take()
-            {
-                return outcome;
-            }
-        }
-    }
-
-    async fn write(&mut self, key: String, value: String) -> Result<Completion, Fault> {
-        let t = self.attributes.get(&key).ok_or_else(Fault::stale)?.clone();
-        self.send(Request::WriteCharacteristic {
-            connection: t.connection.clone(),
-            session: t.session.clone(),
-            characteristic: t.characteristic.clone(),
-            value,
-            write_type: WriteType::WithResponse,
-        })
-        .await?;
-        match self.next().await.map_err(|mut error| {
-            if !matches!(error.domain.as_str(), "input" | "submission") {
-                error.outcome_unknown = true;
-            }
-            error
-        })? {
-            Frame::Written {
-                connection,
-                session,
-                characteristic,
-            } if connection == t.connection
-                && session == t.session
-                && characteristic == t.characteristic =>
-            {
-                Ok(Completion::Written)
-            }
-            _ => Err(Fault::transport()),
-        }
     }
 }

@@ -21,20 +21,20 @@ archive='bleng-desktop-<v>-macos-arm64.tar.gz'
 awk -v file="$archive" '$2 == file {print $1 "  " file}' SHA256SUMS | shasum -a 256 -c - &&
   tar -xzf "$archive" &&
   cd "${archive%.tar.gz}" &&
-  ./bleng-desktop doctor --backend fake --json
+  ./bleng-desktop --help
 ```
 
-Expect `OK`, then a JSON report with `backend: fake` and zero cleanup counts. No radio is used.
-The directory also contains `README.md`, `LICENSE` and `manifest.json`. Run `./bleng-desktop --help`;
-use the executable's absolute path or put it on `PATH` for the commands below.
+Expect `OK`, then the CLI help. This does not open Bluetooth. The directory also contains
+`README.md`, `LICENSE` and `manifest.json`. Use the executable's absolute path or put it on `PATH`.
 
 | Goal | Command |
 |---|---|
+| [Use MCP from DeepSeek Harness or Zed](../../examples/mcp/README.md) | Have the client launch `bleng-desktop mcp --backend apple`. Check `ble_info` first. Add `--allow-scan` only for authorized scans. |
+| Use CoreBluetooth | `bleng-desktop doctor --backend apple --json` requires macOS Bluetooth permission. |
+| Check the executable offline | `bleng-desktop doctor --backend fake --json` should report `backend: fake` and zero cleanup counts. Fake results are never RF evidence. |
 | Scan offline without a daemon | `bleng-desktop scan --backend fake --timeout 5 --json` |
-| Open the embedded Dashboard | `bleng-desktop serve --backend fake --http 127.0.0.1:7654` — open the printed URL, keeping its token private. Stop with Ctrl-C. |
+| Open the embedded Dashboard offline | `bleng-desktop serve --backend fake --http 127.0.0.1:7654` — open the printed URL, keeping its token private. Stop with Ctrl-C. |
 | Query that daemon from another terminal | `bleng-desktop status --json` on its default socket, or use the [Rust client](../../examples/rust-client/README.md). |
-| Use MCP from [DeepSeek Harness](../../examples/deepseek-harness/README.md) or [Zed](../../examples/zed/README.md) | Have the client launch `bleng-desktop mcp --backend fake`. `serve --stdio` is for framed daemon clients, not MCP. |
-| Use CoreBluetooth | `bleng-desktop doctor --backend apple --json` requires macOS Bluetooth permission. Fake results are never RF evidence. |
 
 ## Ownership
 
@@ -72,8 +72,9 @@ flowchart LR
 | `crates/bleng-wire` | `bleng-wire` (internal) | The daemon client wire protocol (`ClientRequest` / `ServerFrame`) and `@blengine/bleng-wire`, shared by the daemon, the CLI and the dashboard |
 | `crates/bleng` | `bleng` (internal) | Unified Tokio-native engine, per-command reservations, bounded observation lanes, resource-zero cleanup, and optional `provider` (`BackendChoice`) |
 | `crates/bleng-server` | `bleng-server` (internal) | The daemon: protocol dispatch, leases/grace/reattach, carriers (UDS, stdio, loopback HTTP+WS), fan-out |
-| [`crates/bleng-client`](../../crates/bleng-client/src/lib.rs) | `bleng-client` | `Channel` handles Unix socket or private transport and the `hello` handshake. `Session` implements one-shot status, discovery and GATT flows. |
-| [`crates/bleng-mcp`](../../crates/bleng-mcp/src/lib.rs) | `bleng-mcp` | `rmcp` stdio tools, lease-scoped references, service and write authorization, and operation tickets. |
+| [`crates/bleng-client`](../../crates/bleng-client/src/lib.rs) | `bleng-client` | `Channel` handles Unix socket or private transport and the `hello` handshake. `Session` routes typed commands, notifications and GATT invalidations. |
+| [`crates/bleng-mcp`](../../crates/bleng-mcp/src/lib.rs) | `bleng-mcp` | Public `ble_*` tools over `rmcp` stdio, lease-scoped references, startup permissions and operation tickets. |
+| `tools/bleng-dev-mcp` | `bleng-dev-mcp` | Developer catalog, evidence and offline test tools, only with `lab`. |
 | `apps/bleng-cli` | `bleng-desktop-cli` (bin `bleng-desktop`) | Argument parsing, output, backend selection, `serve`, `mcp`, launchd declarations and Dashboard embedding. |
 | `apps/bleng-cli/tests` | — | Integration tests that spawn the real binary. |
 | `examples/tauri-quickstart` | `bleng-tauri-quickstart` (bin `bleng-tauri-quickstart`, standalone workspace) | The Tauri **usage quickstart**: one desktop window, no scene apparatus |
@@ -117,7 +118,7 @@ front end over stdio/UDS. The browser front end has an automated real-browser la
 |---|---|
 | a server carrier or lease/queue policy | `crates/bleng-server` |
 | client transport, handshake or one-shot flow | `crates/bleng-client` |
-| an MCP tool or capability scope | `crates/bleng-mcp` |
+| a public BLE tool or capability scope / a developer-only MCP tool | `crates/bleng-mcp` / `tools/bleng-dev-mcp` |
 | a protocol frame or wire field | `crates/bleng-wire` (+ daemon + UI types + `PROTOCOL_VERSION`) |
 | a BLE operation the desktop lane should expose | `crates/bleng` (+ `bleng-wire` + `bleng-server` + UI) |
 | a screen, control or rendering rule | `frontends/dashboard` |
@@ -210,8 +211,8 @@ pixi run just desktop::cli-doctor
 pixi run just desktop::cli-scan 3
 ```
 
-The default Cargo build links the fake backend. Pass `--backend fake` explicitly because
-`serve` defaults to `apple`. For CoreBluetooth on macOS, use the [Apple build](#backends).
+The default Cargo build links the fake backend. Pass `--backend fake` explicitly for offline use:
+`serve` and `mcp` both default to `apple`. For CoreBluetooth on macOS, use the [Apple build](#backends).
 
 ```sh
 cargo run -p bleng-desktop-cli --bin bleng-desktop -- doctor --backend fake
@@ -237,48 +238,35 @@ pixi run just desktop::cli-release
 
 The second command embeds the Dashboard and MCP in one optimized binary at `.work/cargo-target/release/bleng-desktop` with the default Pixi setup. It includes the Apple backend on macOS. This builds a local candidate, not a release archive. On macOS arm64, `pixi run just package::desktop-cli` stages it for [release export](../../docs/research/integrations/packaging.md). Default MCP use needs no checkout, Python, Pixi, Node, daemon, account or model key.
 
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) plugin entry (use an absolute executable path if the CLI is not on PATH):
-
-```yaml
-- id: mcp-blengine
-  name: '@deepseek-ai/dsh-mcp-client'
-  config:
-    serverName: blengine
-    transport: stdio
-    command: bleng-desktop
-    args: ['mcp']
-    toolCallTimeoutMs: 60000
-    reconnect:
-      enabled: false
-```
-
-For a DSH profile overlay put the entry under `insert`. Start with `mcp__blengine__bleng_info`. Zed and other stdio clients use the same executable and arguments. Arguments and results, including GATT bytes, may reach the model provider and incur charges. Treat bytes as untrusted data. Keep credentials in the client; shell access is unnecessary.
-
-
 ### BLE session
 
-One stdio process uses one source, with no fallback. `bleng_info` describes startup permissions without opening an owner. `bleng_status` reports adapter state and current `connectionRefs` and `subscriptionRefs`, not global resource-zero. A shared daemon can use a fake backend: its platform is not proof of radio use.
+Use the [DSH and Zed quickstart](../../examples/mcp/README.md) for client profiles and prompts. Choose one source per process. Bare `bleng-desktop mcp` selects Apple even when the build lacks Apple support. It never substitutes fake. MCP tool discovery and `ble_info` perform no Bluetooth or daemon I/O. They describe configuration, not availability.
 
-1. `bleng_scan {"durationMs":1000}` returns up to 32 distinct peers with opaque `deviceRef`, RSSI, advertised service UUIDs and connectability, not names, addresses or payloads. The next started scan replaces these references.
-2. `bleng_connect {"deviceRef":"…","requestId":"link-1"}` returns an `operationRef`. Pass it to `bleng_wait {"operationRef":"…","timeoutMs":12000}`. If `state` is `pending`, wait again. `bleng_cancel` targets only that connect; inspect the original terminal even after `requested`.
-3. Pass `connectionRef` to `bleng_discover`, then a `characteristicRef` to `bleng_read` or `bleng_subscribe`. Poll `bleng_receive` with `subscriptionRef` (`quiet` is not an end), then `bleng_unsubscribe`. Subscribing changes the CCCD. Values use `valueBase64`. A successful rediscovery or invalidation revokes old attributes. A delivery overflow closes the lease rather than skipping values.
-4. If enabled, `bleng_write` takes `characteristicRef`, `requestId` and `valueBase64` (≤512 decoded bytes). Wait for `written`. Writes with response only; cancellation is not available for writes. Recover a lost connect/write ticket with identical arguments and the same request ID. A timeout, dropped call or cancellation never guarantees rollback. Never repeat an uncertain write with a new ID.
-5. `bleng_disconnect` takes `connectionRef`. `bleng_close` releases the lease and clears all tickets. A subsequent status or scan starts fresh. EOF also retires the lease; a shared daemon stays up.
+`ble_info` returns `source`, `interactive`, `scanEnabled`, `serviceUuid`, `writeEnabled` and `subscribeEnabled`. `ble_status` can open a lease and trigger Bluetooth authorization. It reports the actual `backend`, adapter state and this lease's `connectionRefs` and `subscriptionRefs`, not global resource-zero. A daemon can use fake regardless of platform.
 
-One foreground exchange at a time; wait/cancel are independent. Limits per lease: 8 links, 128 characteristics per discovery, 16 subscriptions, 32 queued values per subscription, 64 connect/write tickets without eviction. Close before starting another batch. All tools advertise input/output schemas and annotations. Tool failures set `isError` and return `error.{domain,code,message,retryable,outcomeUnknown}`. No tool grants RF acceptance.
-
-| Operator startup options | What the client can do |
+| Startup options | Access |
 |---|---|
-| None or `--backend fake` | In-memory BLE session. No radio, characteristic writes or lab tools by default. |
-| `--backend apple` or `--daemon-socket PATH` (Unix) | Mutually exclusive. Only info/status/close unless scoped. Apple status can require Bluetooth authorization. |
-| `--allow-service UUID` | Grant interaction only with peers advertising this service and characteristics within that service. A service filter is **not** identity authentication. Use a controlled environment. |
-| `--allow-write` | Separately enable acknowledged characteristic writes. Requires a service scope outside local fake. |
+| None, `--backend apple` or `--daemon-socket PATH` | Only `ble_info`, `ble_status` and `ble_close`. Use either a local backend or a trusted Unix socket, never both. |
+| `--allow-scan` | Add bounded `ble_scan` and `ble_list_devices`, without names or connection permission. The OS controls radio scan mode. |
+| `--allow-service UUID` | Scan for peers advertising this service, connect, inspect the link, discover and read within the service. A filter does **not** authenticate a device. |
+| `--allow-subscribe` | Enable subscriptions (changes the CCCD). Requires a service scope outside explicit local fake. |
+| `--allow-write` | Separately enable acknowledged characteristic writes. Requires a service scope outside explicit local fake. |
+| `--backend fake` | Explicit offline demo. Allows interaction and subscriptions without a service or subscription flag. Writes still require `--allow-write`. This exception never applies through a daemon. |
+
+1. `ble_scan {"durationMs":1000}` returns up to 32 distinct peers with opaque `deviceRef`, RSSI, advertised services and connectability, not names, addresses or payloads. `ble_list_devices` returns only the last scan. Starting a new scan replaces these references.
+2. `ble_connect {"deviceRef":"…","requestId":"link-1"}` returns an `operationRef`. Pass it to `ble_wait {"operationRef":"…","timeoutMs":12000}`. If `state` is `pending`, wait again. `ble_cancel` targets only that connect; inspect the original terminal even after `requested`.
+3. On a live link use `ble_read_rssi` for signal strength and `ble_link_info` for MTU and PHY where available. Pass `connectionRef` to `ble_discover`. `ble_get_gatt` validates and returns the cached topology, including descriptor references, without rediscovering. Use a `characteristicRef` with `ble_read` or a `descriptorRef` with `ble_read_descriptor`. Successful rediscovery or invalidation revokes old attributes.
+4. If enabled, call `ble_subscribe` with `characteristicRef`. Poll `ble_receive` with `subscriptionRef` (`quiet` is not an end), then `ble_unsubscribe`. Values use `valueBase64`. A delivery overflow closes the lease rather than skipping values.
+5. If enabled, `ble_write` takes `characteristicRef`, `requestId` and `valueBase64` (≤512 decoded bytes). Wait for `written`. Writes with response only; writes cannot be cancelled. Recover a lost connect/write ticket with identical arguments and the same request ID. A timeout, dropped call or cancellation never guarantees rollback. Never repeat an uncertain write with a new ID.
+6. `ble_disconnect` takes `connectionRef`. `ble_close` releases the lease and clears all tickets. A subsequent status or scan starts fresh. EOF also retires the lease; a shared daemon stays up.
+
+One foreground exchange at a time; wait/cancel are independent. Limits per lease: 8 links, 128 characteristics and 256 descriptors per discovery, 16 subscriptions, 32 queued values per subscription, 64 connect/write tickets without eviction. Close before starting another batch. All tools advertise input/output schemas and annotations. Tool failures set `isError` and return `error.{domain,code,message,retryable,outcomeUnknown}`. No tool grants RF acceptance.
 
 ### Lab tools: source build only
 
 Standard builds, including the release archive, have **no lab flags**. From the repository root,
 build with `lab`, then point the MCP client at that build and grant only the options needed.
-The feature alone grants no lab tools. For example, to expose only the lab catalog:
+The developer tools are isolated in `tools/bleng-dev-mcp`. The feature alone grants none of them. To enable only the catalog among developer tools:
 
 ```sh
 pixi run cargo build --locked -p bleng-desktop-cli --features lab
@@ -287,9 +275,9 @@ pixi run cargo build --locked -p bleng-desktop-cli --features lab
 
 | Lab build startup options | Additional tools |
 |---|---|
-| `--lab-catalog` or `--lab-root DIR` | Optional laboratory automation: `lab_list_scenes` and `lab_list_profiles` read the embedded testing catalog, not live devices. |
-| `--lab-root DIR --evidence ALIAS=DIR` | Repeat `--evidence` to allow selected sealed attempts. `lab_list_runs`, `lab_verify_evidence` and `lab_compare_runs` use aliases, never caller-supplied paths. Each verification launches the existing verifier afresh (20 s budget); comparison covers scene order and coverage, not performance. `hostGate` remains `not_assessed`. |
-| `--lab-root DIR --offline-tests` | `lab_run_offline` accepts only `engine`, `conformance`, `fixture-contracts`. Supply a `requestId`; repeating it with the same suite returns the retained job. `lab_list_jobs` lists the last 32 jobs. Pass `jobId` to `lab_job_status` or `lab_cancel_job`. One active job, 180 s deadline. An MCP wait timeout is not proof of rollback. |
+| `--lab-catalog` or `--lab-root DIR` | `test_list_scenes` and `fixture_list_profiles` read the embedded testing catalog, not live devices. |
+| `--lab-root DIR --evidence ALIAS=DIR` | Repeat `--evidence` to allow selected sealed attempts. `evidence_list_runs`, `evidence_verify` and `evidence_compare` use aliases, never caller-supplied paths. Each verification launches the existing verifier afresh (20 s budget); comparison covers scene order and coverage, not performance. `hostGate` remains `not_assessed`. |
+| `--lab-root DIR --offline-tests` | `test_run` accepts only `engine`, `conformance`, `fixture-contracts`. Supply a `requestId`; repeating it with the same suite returns the retained job. `test_list_jobs` lists the last 32 jobs. Pass `jobId` to `test_job_status` or `test_cancel_job`. One active job, 180 s deadline. An MCP wait timeout is not proof of rollback. |
 
 `--lab-root` means an explicitly trusted BLEngine development checkout with its locked Pixi environment already installed. The optional commands execute that checkout's code, not a Python MCP server. Evidence needs the reviewed wheel. No MCP tool flashes, pairs or starts managed RF tests. [Managed mobile tests](../../docs/testing/mobile-scene-lanes.md) remain operator-run. To review an intentional catalog change, run `pixi run python -m tools.rf.desktop_catalog --write`, inspect the generated JSON diff and rerun `test::agent`.
 
@@ -309,13 +297,13 @@ contains the backend's resource counts under their original keys, all zero:
 ```
 
 `bleng-desktop status --socket /tmp/bleng-desktop.sock --json` uses the running daemon's
-`hello` and leaves the lease with `quit`. It never opens a local engine. `hello` reports
-`platform` but not the backend choice, so `backend` is `null`. `scanActive` is a boolean,
+`hello` and leaves the lease with `quit`. It never opens a local engine. Wire v13 reports
+`backend` separately from `platform`. `scanActive` is a boolean,
 not a session ID. With `bleng-desktop serve --backend fake --socket /tmp/bleng-desktop.sock`
 running in another shell and no active scan:
 
 ```json
-{"adapter":{"connectionAuthorization":"authorized","scanAuthorization":"authorized","state":"poweredOn"},"backend":null,"contractVersion":9,"platform":"test","scanActive":false}
+{"adapter":{"connectionAuthorization":"authorized","scanAuthorization":"authorized","state":"poweredOn"},"backend":"fake","contractVersion":9,"platform":"test","scanActive":false}
 ```
 
 `contractVersion` is the numeric BLE contract revision, not the daemon protocol version.
@@ -522,7 +510,7 @@ runs separately for one client.
 | Loopback HTTP + WebSocket | `--http <addr>` (e.g. `127.0.0.1:7654`, `127.0.0.1:0` for any port) | one JSON object per WebSocket message |
 
 The protocol lives in `crates/bleng-wire/src/lib.rs` (`ClientRequest`,
-`ServerFrame`, `PROTOCOL_VERSION = 12`) and is not the public BLE ABI. Upgrade the CLI,
+`ServerFrame`, `PROTOCOL_VERSION = 13`) and is not the public BLE ABI. Upgrade the CLI,
 daemon and Dashboard together. Never downgrade: v10 can ignore a targeted cancellation ID.
 
 The Unix socket file is forced to `0600`: connecting to a Unix socket needs write
@@ -542,7 +530,7 @@ it carries the token/Origin checks instead.
   `createBond{connection, pin?, timeoutMs?}`, `removeBond{connection}`,
   `queryDevices{kind, services?}`, `adoptPeripheral{key}`, `adoptPlatform{platformId}`,
   `subscribe{..., mode}`, `unsubscribe{connection, session, subscription}`, `quit`
-- server: `hello{protocolVersion, contractVersion, platform, adapter, clientId, scan, connections, subscriptions}`,
+- server: `hello{protocolVersion, contractVersion, backend, platform, adapter, clientId, scan, connections, subscriptions}`,
   `scanStarted{session}`, `watching{session}`, `busy{owner}`,
   `event{peripheral, rssi, name, services, manufacturerData, serviceData, connectable}`, `scanDone{session}`,
   `stopRequested{session}`, `connected{connection, requestId?}`, `disconnected{connection}`,

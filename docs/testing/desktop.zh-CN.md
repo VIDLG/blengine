@@ -40,7 +40,7 @@ flowchart LR
 
 ## 2. 共享 Dashboard 与浏览器 E2E 门禁
 
-守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v12。旧版本可能忽略 `requestId` 或缺少 PHY 命令并误取消其他连接。
+守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v13，握手和状态帧分别标注后端及平台。旧版本可能忽略 `requestId` 或缺少 PHY 命令并误取消其他连接。
 混用版本必须在 `hello` 握手时失败，不允许降级。公共 BLE ABI 不变。重连期间在套接字打开前点击连接，
 应既不发送请求，也不在 `hello` 后留下挂起的连接尝试。
 

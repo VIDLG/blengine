@@ -67,6 +67,20 @@ class DesktopCliTests(unittest.TestCase):
                 archive.extractfile(f"{ROOT}/LICENSE").read(),
                 (dist.PROJECT_ROOT / "LICENSE").read_bytes(),
             )
+            readme = archive.extractfile(f"{ROOT}/README.md").read().decode()
+            for text in (
+                "`./bleng-desktop mcp`",
+                "native Apple backend by default",
+                "`ble_info`",
+                "`ble_status`",
+                "`ble_close`",
+                "`--allow-scan`",
+                "`--allow-service UUID`",
+                "`--allow-write`",
+                "`--allow-subscribe`",
+                "`mcp --backend fake`",
+            ):
+                self.assertIn(text, readme)
             inner = json.load(archive.extractfile(f"{ROOT}/manifest.json"))
             self.assertEqual(inner["version"], VERSION)
             self.assertEqual(inner["binary_sha256"], entry["binary_sha256"])
@@ -89,7 +103,6 @@ class DesktopCliTests(unittest.TestCase):
             bad_platform,
             original.replace(b"CoreBluetooth", b"NoAppleDriver"),
             original.replace(b"1.2.3", b"0.0.1"),
-            original + b"lab_run_offline",
         ):
             with self.subTest(payload=payload[:12]):
                 self.binary.write_bytes(payload)
@@ -107,14 +120,45 @@ class DesktopCliTests(unittest.TestCase):
                 dist.package_desktop_cli(path, self.dist)
         self.run.assert_not_called()
 
+    def test_rejects_current_and_legacy_dev_tools_before_execution(self) -> None:
+        original = self.binary.read_bytes()
+        for marker in (
+            b"test_list_scenes",
+            b"fixture_list_profiles",
+            b"evidence_list_runs",
+            b"evidence_verify",
+            b"evidence_compare",
+            b"test_run",
+            b"test_list_jobs",
+            b"test_job_status",
+            b"test_cancel_job",
+            b"lab_list_scenes",
+            b"lab_list_profiles",
+            b"lab_list_runs",
+            b"lab_verify_evidence",
+            b"lab_compare_runs",
+            b"lab_run_offline",
+            b"lab_list_jobs",
+            b"lab_job_status",
+            b"lab_cancel_job",
+        ):
+            with self.subTest(marker=marker):
+                self.binary.write_bytes(original + marker)
+                with self.assertRaisesRegex(dist.PackageError, "developer MCP tools"):
+                    dist.package_desktop_cli(self.binary, self.dist)
+        self.run.assert_not_called()
+
     def test_probe_must_confirm_version_and_no_lab_before_replacing_package(
         self,
     ) -> None:
         dist.package_desktop_cli(self.binary, self.dist)
         first = (self.directory / ARCHIVE).read_bytes()
         self.binary.write_bytes(self.binary.read_bytes() + b"second")
+        valid_reply = self.probe(["mcp", "--backend", "fake"]).stdout
         for help_text, reply in (
-            ("--backend --lab-catalog", ""),
+            ("--backend --lab-catalog", valid_reply),
+            ("--backend test_list_scenes", valid_reply),
+            ("--backend lab_run_offline", valid_reply),
             (
                 "--backend",
                 '{"result":{"serverInfo":{"name":"bleng-desktop","version":"1.2.30"}}}',

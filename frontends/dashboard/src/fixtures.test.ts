@@ -130,6 +130,8 @@ describe("the frame fixtures", () => {
       "hello-idle.json",
       "mtu.json",
       "notification.json",
+      "scan_done.json",
+      "scan_done_failed.json",
       "scan_started.json",
     ]);
   });
@@ -141,9 +143,21 @@ describe("the frame fixtures", () => {
     if (frame.type === "hello") expect(frame.protocolVersion).toBe(PROTOCOL_VERSION);
   });
 
+  it("accepts only compatible hello frames with canonical backend provenance", () => {
+    const hello = fixture("frame", "hello-idle.json") as Record<string, unknown>;
+    for (const backend of ["fake", "apple", "android", "custom"]) {
+      expect(isServerFrame({ ...hello, backend })).toBe(true);
+    }
+    for (const backend of [undefined, null, 1, "", "in-memory", "private-recovery-label"]) {
+      expect(isServerFrame({ ...hello, backend })).toBe(false);
+    }
+    expect(isServerFrame({ ...hello, protocolVersion: PROTOCOL_VERSION - 1 })).toBe(false);
+  });
+
   it("hello-active is what a reattached lease sees", () => {
     const state = apply(initialState(), fixture("frame", "hello-active.json") as ServerFrame);
     expect(state.fatal).toBe(false);
+    expect(state.host?.backend).toBe("apple");
     expect(state.host?.platform).toBe("apple");
     expect(state.adapter?.state).toBe("poweredOn");
     expect(state.scanning).toBe(true);
@@ -156,7 +170,37 @@ describe("the frame fixtures", () => {
     expect(state.fatal).toBe(false);
     expect(state.scanning).toBe(false);
     expect(state.scanSession).toBeNull();
+    expect(state.host?.backend).toBe("fake");
     expect(state.host?.platform).toBe("test");
+  });
+
+  it("only ends the matching scan and keeps its failure separate from other requests", () => {
+    const active = apply(initialState(), fixture("frame", "hello-active.json") as ServerFrame);
+    const clean = apply(active, fixture("frame", "scan_done.json") as ServerFrame);
+    expect(clean).toMatchObject({ scanning: false, scanSession: null, note: "scan finished" });
+    const failed = fixture("frame", "scan_done_failed.json") as ServerFrame;
+    const platformAdopt = { phase: "pending", platformId: "peer", key: null, detail: null } as const;
+    const state = apply({ ...active, platformAdopt }, failed);
+    expect(state).toMatchObject({ scanning: false, scanSession: null, platformAdopt, fatal: false });
+    expect(state.note).toBe("scan failed: scanner failed [Android code 3]");
+    expect(state.log.at(-1)?.text).toContain("session 7 [operation/ble.backend]");
+    expect(apply(state, { type: "stopRequested", session: "7" })).toBe(state);
+    const newer = apply(active, { type: "scanStarted", session: "8" });
+    expect(apply(newer, failed)).toBe(newer);
+  });
+
+  it("rejects malformed scan failures before they reach the reducer", () => {
+    const done = fixture("frame", "scan_done_failed.json") as Extract<ServerFrame, { type: "scanDone" }>;
+    for (const failure of [
+      null, "error", {},
+      { ...done.failure, domain: "other" },
+      { ...done.failure, code: 1 },
+      { ...done.failure, message: null },
+      { ...done.failure, platform: {} },
+      { ...done.failure, platform: { ...done.failure?.platform, platform: "other" } },
+    ]) {
+      expect(isServerFrame({ ...done, failure })).toBe(false);
+    }
   });
 
   it("an adapter frame replaces the snapshot a window already shows", () => {

@@ -1,11 +1,15 @@
-//! Typed desktop client. `Session` drives sequential CLI exchanges; persistent
-//! clients use `Channel` directly so they can route asynchronous events.
+//! Typed, session-scoped desktop client for the CLI and persistent adapters.
 
 #![forbid(unsafe_code)]
 
 mod channel;
+mod events;
 pub use bleng::BackendChoice;
+pub use bleng_wire::{
+    BluetoothUuid, CancelOutcome, NotificationModeRequest, WriteType, base64_decode, base64_encode,
+};
 pub use channel::Channel;
+pub use events::{Advertisement, ScanReport};
 
 #[cfg(unix)]
 use std::path::Path;
@@ -13,9 +17,8 @@ use std::time::Duration;
 
 use bleng_wire::{
     AdapterSnapshot, BondState, ClientRequest, ConnectionPriority, DeviceQueryKind, DeviceRecord,
-    GattCharacteristic, GattService, MtuInfo, NotificationEndReason, NotificationModeRequest,
-    PhyInfo, PhyPreference, Platform, PlatformErrorDetails, ScanState, ServerFrame, WriteType,
-    base64_decode, base64_encode,
+    GattCharacteristic, GattService, MtuInfo, NotificationEndReason, PhyInfo, PhyPreference,
+    Platform, PlatformErrorDetails, ServerFrame,
 };
 
 /// How long one request/response exchange may take before the client gives up. The
@@ -24,12 +27,45 @@ use bleng_wire::{
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
+pub struct DaemonFailure {
+    pub category: bleng_wire::ErrorCategory,
+    pub failure: bleng_wire::OperationFailure,
+}
+
+impl std::fmt::Display for DaemonFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let error = &self.failure;
+        f.write_str(&with_platform(
+            format!("{}/{}: {}", self.category, error.code, error.message),
+            error.platform_details.as_ref(),
+        ))
+    }
+}
+
+impl DaemonFailure {
+    pub fn fatal(&self) -> bool {
+        matches!(
+            self.category,
+            bleng_wire::ErrorCategory::Protocol | bleng_wire::ErrorCategory::Identity
+        )
+    }
+    pub fn unsupported(&self) -> bool {
+        self.failure.code.ends_with(".not_supported")
+    }
+}
+
+#[derive(Debug)]
 pub enum ClientError {
     Io(std::io::Error),
     /// The daemon spoke something this client did not expect, or stopped early.
     Protocol(String),
     /// The daemon refused the request (for example a protocol-version mismatch).
-    Daemon(String),
+    Daemon(Box<DaemonFailure>),
+    ScanBusy,
+    DeliveryOverflow,
+    SubscriptionExpired,
+    CleanupUnconfirmed,
+    BackendUnavailable,
     /// Nothing arrived inside the caller's budget. A quiet subscription is not an error.
     Timeout,
 }
@@ -40,6 +76,11 @@ impl std::fmt::Display for ClientError {
             Self::Io(error) => write!(formatter, "{error}"),
             Self::Protocol(detail) => write!(formatter, "{detail}"),
             Self::Daemon(detail) => write!(formatter, "the daemon refused the request: {detail}"),
+            Self::ScanBusy => write!(formatter, "another lease owns the scan"),
+            Self::BackendUnavailable => write!(formatter, "requested BLE backend unavailable"),
+            Self::DeliveryOverflow => write!(formatter, "notification delivery budget exceeded"),
+            Self::SubscriptionExpired => write!(formatter, "subscription expired"),
+            Self::CleanupUnconfirmed => write!(formatter, "client cleanup unconfirmed"),
             Self::Timeout => write!(formatter, "timed out waiting for the daemon"),
         }
     }
@@ -81,11 +122,13 @@ mod tests;
 pub struct Session {
     channel: Channel,
     hello: HelloReport,
+    events: events::Inbox,
 }
 
 /// The daemon's `hello`, projected for a front end.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HelloReport {
+    pub backend: String,
     pub client_id: String,
     pub contract_version: u32,
     pub platform: Platform,
@@ -137,38 +180,36 @@ impl Session {
     /// Open one lease and read the daemon's hello.
     #[cfg(unix)]
     pub async fn open(socket: &Path) -> Result<Self, ClientError> {
-        let mut channel = Channel::connect(socket).await?;
-        let frame = tokio::time::timeout(EXCHANGE_TIMEOUT, channel.handshake())
+        Self::from_channel(Channel::connect(socket).await?, EXCHANGE_TIMEOUT).await
+    }
+
+    pub async fn from_channel(mut channel: Channel, budget: Duration) -> Result<Self, ClientError> {
+        let hello = tokio::time::timeout(budget, channel.handshake())
             .await
-            .map_err(|_| ClientError::Timeout)??;
-        let ServerFrame::Hello {
-            client_id,
-            contract_version,
-            platform,
-            adapter,
-            scan,
-            connections,
-            ..
-        } = frame
-        else {
-            return Err(ClientError::Protocol(format!(
-                "expected hello from the daemon, got {frame:?}"
-            )));
-        };
-        Ok(Self {
-            channel,
-            hello: HelloReport {
-                client_id,
-                contract_version,
-                platform,
-                adapter,
-                scan_session: match scan {
-                    ScanState::Idle => None,
-                    ScanState::Active { session } => Some(session),
-                },
-                connections,
+            .unwrap_or(Err(ClientError::Timeout))
+            .and_then(HelloReport::decode);
+        match hello {
+            Ok(hello) => Ok(Self {
+                channel,
+                hello,
+                events: events::Inbox::default(),
+            }),
+            // An explicit refusal precedes lease creation. A mismatched daemon
+            // closes immediately, so it cannot answer Quit with Bye.
+            Err(error @ ClientError::Daemon(_)) if !channel.is_private() => Err(error),
+            Err(error) => match channel.close(Duration::from_secs(4)).await {
+                Ok(()) => Err(error),
+                Err(ClientError::BackendUnavailable) => Err(ClientError::BackendUnavailable),
+                Err(_) => Err(ClientError::CleanupUnconfirmed),
             },
-        })
+        }
+    }
+
+    pub async fn close_checked(self) -> Result<(), ClientError> {
+        self.channel
+            .close(Duration::from_secs(4))
+            .await
+            .map_err(|_| ClientError::CleanupUnconfirmed)
     }
 
     pub fn hello(&self) -> &HelloReport {
@@ -185,13 +226,13 @@ impl Session {
     }
 
     async fn next_unfiltered(&mut self, timeout: Duration) -> Result<ServerFrame, ClientError> {
-        tokio::time::timeout(timeout, self.channel.receive())
+        tokio::time::timeout(timeout, self.next_response())
             .await
             .map_err(|_| ClientError::Timeout)?
     }
 
-    /// Send `request` and wait until `extract` maps the matching response, skipping unsolicited
-    /// observations.
+    /// Send `request` and wait until `extract` maps the matching response, routing unsolicited
+    /// observations into the bounded per-session inbox.
     pub async fn exchange<T>(
         &mut self,
         request: ClientRequest,
@@ -209,14 +250,9 @@ impl Session {
             }
             let frame = self.next(remaining).await?;
             match frame {
-                ServerFrame::Adapter { .. }
-                | ServerFrame::GattInvalidated { .. }
-                | ServerFrame::Notification { .. }
-                | ServerFrame::NotificationEnded { .. }
-                | ServerFrame::Event { .. }
+                ServerFrame::Event { .. }
                 | ServerFrame::ScanDone { .. }
-                | ServerFrame::StopRequested { .. }
-                | ServerFrame::ConnectionEnded { .. } => continue,
+                | ServerFrame::StopRequested { .. } => continue,
                 other => {
                     let debug_name = format!("{other:?}");
                     if let Some(value) = extract(other)? {
@@ -255,10 +291,10 @@ fn reject_error_frame(frame: ServerFrame) -> Result<ServerFrame, ClientError> {
     match frame {
         ServerFrame::Error {
             category, failure, ..
-        } => Err(ClientError::Daemon(with_platform(
-            format!("{}/{}: {}", category, failure.code, failure.message),
-            failure.platform_details.as_ref(),
-        ))),
+        } => Err(ClientError::Daemon(Box::new(DaemonFailure {
+            category,
+            failure,
+        }))),
         other => Ok(other),
     }
 }
@@ -426,7 +462,7 @@ pub async fn connect_peer(
     } else {
         timeout
     };
-    session
+    let connection = session
         .exchange(
             ClientRequest::Connect {
                 request_id: None,
@@ -436,11 +472,16 @@ pub async fn connect_peer(
             },
             exchange_timeout,
             |frame| match frame {
-                ServerFrame::Connected { connection, .. } => Ok(Some(connection)),
+                ServerFrame::Connected {
+                    connection,
+                    request_id: None,
+                } => Ok(Some(connection)),
                 _ => Ok(None),
             },
         )
-        .await
+        .await?;
+    session.hello.connections.push(connection.clone());
+    Ok(connection)
 }
 
 /// Discover the GATT database of one connection.
@@ -449,7 +490,7 @@ pub async fn discover_gatt(
     connection: &str,
     timeout: Duration,
 ) -> Result<GattView, ClientError> {
-    session
+    let view = session
         .exchange(
             ClientRequest::DiscoverGatt {
                 connection: connection.to_owned(),
@@ -459,15 +500,17 @@ pub async fn discover_gatt(
                 ServerFrame::Gatt {
                     session: gatt_session,
                     services,
-                    ..
-                } => Ok(Some(GattView {
+                    connection: id,
+                } if id == connection => Ok(Some(GattView {
                     session: gatt_session,
                     services,
                 })),
                 _ => Ok(None),
             },
         )
-        .await
+        .await?;
+    session.events.discovered(connection, &view.session);
+    Ok(view)
 }
 
 /// Find one characteristic by UUID (16-bit short form or full text), optionally
@@ -569,9 +612,17 @@ pub async fn disconnect_peer(
                 connection: connection.to_owned(),
             },
             timeout,
-            |frame| Ok(matches!(frame, ServerFrame::Disconnected { .. }).then_some(())),
+            |frame| {
+                Ok(
+                    matches!(frame, ServerFrame::Disconnected { connection: id } if id==connection)
+                        .then_some(()),
+                )
+            },
         )
-        .await
+        .await?;
+    session.events.revoke_gatt(connection);
+    session.hello.connections.retain(|id| id != connection);
+    Ok(())
 }
 
 /// Ask the backend for one device inventory; `companion` may be a typed refusal.
@@ -608,7 +659,14 @@ pub async fn read_characteristic(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::Read { value, .. } => decode_value(&value).map(Some),
+                ServerFrame::Read {
+                    connection,
+                    session,
+                    characteristic,
+                    value,
+                } if target.matches(&connection, &session, &characteristic) => {
+                    decode_value(&value).map(Some)
+                }
                 _ => Ok(None),
             },
         )
@@ -633,7 +691,7 @@ pub async fn write_characteristic(
                 write_type,
             },
             timeout,
-            |frame| Ok(matches!(frame, ServerFrame::Written { .. }).then_some(())),
+            |frame| Ok(matches!(frame, ServerFrame::Written { connection, session, characteristic } if target.matches(&connection, &session, &characteristic)).then_some(())),
         )
         .await
 }
@@ -646,62 +704,17 @@ pub async fn subscribe(
     timeout: Duration,
 ) -> Result<String, ClientError> {
     session
-        .exchange(
-            ClientRequest::Subscribe {
-                connection: target.connection.to_owned(),
-                session: target.gatt_session.to_owned(),
-                characteristic: target.characteristic.to_owned(),
-                mode,
-            },
-            timeout,
-            |frame| match frame {
-                ServerFrame::Subscribed { subscription, .. } => Ok(Some(subscription)),
-                _ => Ok(None),
-            },
-        )
+        .subscribe_with_mode(target, mode, timeout)
         .await
+        .map(|(id, _)| id)
 }
 
-/// Next event on a subscription; `Ended` is reported, not swallowed.
+/// Next event on any subscription, including values queued during another exchange.
 pub async fn next_subscription_event(
     session: &mut Session,
     timeout: Duration,
 ) -> Result<SubscriptionEvent, ClientError> {
-    let deadline = tokio::time::Instant::now()
-        .checked_add(timeout)
-        .ok_or_else(|| ClientError::Protocol("timeout duration out of range".to_owned()))?;
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err(ClientError::Timeout);
-        }
-        match session.next(remaining).await? {
-            ServerFrame::Adapter { .. }
-            | ServerFrame::GattInvalidated { .. }
-            | ServerFrame::Event { .. }
-            | ServerFrame::ScanDone { .. }
-            | ServerFrame::StopRequested { .. }
-            | ServerFrame::ConnectionEnded { .. } => continue,
-            ServerFrame::Notification {
-                characteristic,
-                value,
-                ..
-            } => {
-                return Ok(SubscriptionEvent::Notification {
-                    characteristic,
-                    value: decode_value(&value)?,
-                });
-            }
-            ServerFrame::NotificationEnded { reason, .. } => {
-                return Ok(SubscriptionEvent::Ended { reason });
-            }
-            other => {
-                return Err(ClientError::Protocol(format!(
-                    "unexpected frame on a subscription: {other:?}"
-                )));
-            }
-        }
-    }
+    session.receive_notification(None, timeout).await
 }
 
 /// Best-effort unsubscribe before the lease ends.
@@ -720,9 +733,11 @@ pub async fn unsubscribe(
                 subscription: subscription.to_owned(),
             },
             timeout,
-            |frame| Ok(matches!(frame, ServerFrame::Unsubscribed { .. }).then_some(())),
+            |frame| Ok(matches!(frame, ServerFrame::Unsubscribed { subscription: id } if id==subscription).then_some(())),
         )
-        .await
+        .await?;
+    session.events.remove_subscription(subscription);
+    Ok(())
 }
 
 fn decode_value(value: &str) -> Result<Vec<u8>, ClientError> {
@@ -772,7 +787,15 @@ pub async fn read_descriptor(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::DescriptorRead { value, .. } => decode_value(&value).map(Some),
+                ServerFrame::DescriptorRead {
+                    connection,
+                    session,
+                    characteristic,
+                    descriptor: id,
+                    value,
+                } if id == descriptor && target.matches(&connection, &session, &characteristic) => {
+                    decode_value(&value).map(Some)
+                }
                 _ => Ok(None),
             },
         )
@@ -815,7 +838,10 @@ pub async fn read_rssi(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::Rssi { rssi, .. } => Ok(Some(rssi)),
+                ServerFrame::Rssi {
+                    connection: id,
+                    rssi,
+                } if id == connection => Ok(Some(rssi)),
                 _ => Ok(None),
             },
         )
@@ -835,7 +861,10 @@ pub async fn query_mtu(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::Mtu { info, .. } => Ok(Some(info)),
+                ServerFrame::Mtu {
+                    connection: id,
+                    info,
+                } if id == connection => Ok(Some(info)),
                 _ => Ok(None),
             },
         )
@@ -857,7 +886,10 @@ pub async fn request_mtu(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::Mtu { info, .. } => Ok(Some(info)),
+                ServerFrame::Mtu {
+                    connection: id,
+                    info,
+                } if id == connection => Ok(Some(info)),
                 _ => Ok(None),
             },
         )
@@ -877,7 +909,10 @@ pub async fn query_phy(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::Phy { info, .. } => Ok(Some(info)),
+                ServerFrame::Phy {
+                    connection: id,
+                    info,
+                } if id == connection => Ok(Some(info)),
                 _ => Ok(None),
             },
         )
@@ -899,7 +934,10 @@ pub async fn request_phy(
             },
             timeout,
             |frame| match frame {
-                ServerFrame::Phy { info, .. } => Ok(Some(info)),
+                ServerFrame::Phy {
+                    connection: id,
+                    info,
+                } if id == connection => Ok(Some(info)),
                 _ => Ok(None),
             },
         )
@@ -940,9 +978,11 @@ pub async fn refresh_gatt_cache(
                 connection: connection.to_owned(),
             },
             timeout,
-            |frame| Ok(matches!(frame, ServerFrame::GattCacheRefreshed { .. }).then_some(())),
+            |frame| Ok(matches!(frame, ServerFrame::GattCacheRefreshed { connection: id } if id == connection).then_some(())),
         )
-        .await
+        .await?;
+    session.events.revoke_gatt(connection);
+    Ok(())
 }
 
 /// Create a bond; the terminal `BondState` is the platform's report.

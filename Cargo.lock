@@ -287,12 +287,27 @@ dependencies = [
  "bleng",
  "bleng-client",
  "bleng-core",
+ "bleng-dev-mcp",
  "bleng-mcp",
  "bleng-server",
  "bleng-wire",
  "clap",
  "futures-util",
  "rustix",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "bleng-dev-mcp"
+version = "0.6.0"
+dependencies = [
+ "bleng-mcp",
+ "getrandom 0.4.3",
+ "rmcp",
+ "rustix",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -316,11 +331,9 @@ name = "bleng-mcp"
 version = "0.6.0"
 dependencies = [
  "bleng-client",
- "bleng-wire",
  "futures-util",
  "getrandom 0.4.3",
  "rmcp",
- "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

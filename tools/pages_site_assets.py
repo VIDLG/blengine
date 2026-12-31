@@ -580,12 +580,11 @@ if (event.kind === 'advertisement') {
 await bleng.close()"""
 
 CLI_SNIPPET = """\
-# One macOS arm64 executable. Start offline, without opening Bluetooth.
+# One macOS arm64 executable. Configure the MCP client to launch ONE command:
+bleng-desktop mcp --backend apple                # Start with ble_info (no I/O)
+bleng-desktop mcp --backend apple --allow-scan   # Passive scans only, no links
+bleng-desktop mcp --backend fake                 # Explicit offline demo
+
+# Separate offline CLI and browser Dashboard examples:
 bleng-desktop doctor --backend fake --json
-bleng-desktop scan --backend fake --timeout 1
-
-# Configure your MCP client to launch this command over stdio:
-bleng-desktop mcp --backend fake
-
-# Or start the shared local daemon and browser Dashboard:
 bleng-desktop serve --backend fake --http 127.0.0.1:7654"""

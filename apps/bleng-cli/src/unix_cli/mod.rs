@@ -64,9 +64,8 @@ pub(crate) async fn cmd_status(socket: PathBuf, json: bool) -> Result<(), CliErr
         _ => CliError::Serve(format!("{error} (is `bleng-desktop serve` running?)")),
     })?;
     if json {
-        // Hello identifies the platform, not the daemon's backend choice.
         let mut summary = diagnostic_json(
-            None,
+            &report.backend,
             report.platform,
             report.contract_version,
             &report.adapter,
@@ -76,6 +75,7 @@ pub(crate) async fn cmd_status(socket: PathBuf, json: bool) -> Result<(), CliErr
         return Ok(());
     }
     println!("client id: {}", report.client_id);
+    println!("backend: {}", report.backend);
     println!("platform: {}", report.platform);
     println!("adapter: {}", report.adapter.state);
     println!("contract version: {}", report.contract_version);

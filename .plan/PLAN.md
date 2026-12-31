@@ -532,14 +532,16 @@ pub trait BleEventSink: Send + Sync {
 [`apps/bleng-cli`](../apps/bleng-cli/README.zh-CN.md) 是长期维护的桌面应用。Cargo 包 `bleng-desktop-cli` 只构建一个 `bleng-desktop` 二进制，提供单次命令、`serve`、`mcp` 和 macOS `agent`。`frontends/dashboard` 是该应用与 Tauri 工作台共享的 React + TypeScript 前端，不能直接控制 BLE。
 
 - `crates/bleng-wire` 定义 `ClientRequest`、`ServerFrame`、版本和无损数据；`crates/bleng-server` 负责服务端承载、租约、分发、取消和清理，不携带 UI 或独立二进制。
-- `crates/bleng-client` 的 `Channel` 负责 Socket 或私有传输与 `hello` 握手，`Session` 负责单次查询、发现和 GATT 流程。[Rust 客户端示例](../examples/rust-client/README.zh-CN.md)只查询已有守护进程。
-- `crates/bleng-mcp` 是基于 `rmcp` 的工具适配器，管理租约内的能力引用、服务范围和写入授权。接入示例见 [DeepSeek Harness](../examples/deepseek-harness/README.zh-CN.md) 和 [Zed](../examples/zed/README.zh-CN.md)。
+- `crates/bleng-client` 的 `Channel` 负责 Socket 或私有传输与 `hello` 握手，`Session` 统一处理单次与持久会话的命令、通知队列和 GATT 失效。[Rust 客户端示例](../examples/rust-client/README.zh-CN.md)只查询已有守护进程。
+- `crates/bleng-mcp` 是基于 `rmcp` 的公开 `ble_*` 工具适配器，管理租约内的能力引用、操作票据和启动授权。接入见 [DeepSeek Harness 与 Zed 快速入门](../examples/mcp/README.zh-CN.md)。
 
 Tauri v2 用 `init(BackendChoice)` 在 Rust 内装配 `Bleng`，不经 daemon、wire、UniFFI 或 Node/napi。macOS/iOS 共用 Apple backend；Android 由插件的 `android/` 子工程注册平台入口并在打开前交付 Context。插件提供 typed command、pull/batch、显式 detach 和权限声明。扫描以 `reason: "failed"` 结束时，[终态事件](../integrations/tauri-plugin-bleng/src/views.rs)携带结构化 `failure`，原 `error` 字符串保留为 `failure.message` 的诊断别名。资源按窗口/session 隔离，`shutdown` 需额外管理权限。关闭实例不可复用。Tauri Rust 宿主可在 `shutdown` 完成后调用 `reopen`，通过同一 `ResourceScope` 创建新 owner。该 scope 只延续扫描、连接、GATT 会话和订阅的 ID 序列，外设句柄仍限原 backend。`examples/tauri-quickstart` 只带自己的最小 UI；`tests/consumers/tauri-bleng` 是自动化工作台。平台分别取证。
 
-**共享界面与 Agent 边界（2026-12-31）：** `frontends/workbench-ui` 以 React Strict DOM 共享 RN、浏览器和 Tauri 的展示组件，纯状态投影归 `frontends/scene-contract`。运行时仍由各宿主持有。Web 使用既有同源 daemon，并不因共享组件而具备浏览器直连 BLE 的能力。`bleng-desktop mcp` 在同一 CLI 内以 Rust 提供 MCP stdio，供 DeepSeek Harness 等客户端使用，不另发服务端或 Python 包，也不改变 `serve --stdio` 的线协议。MCP 是一等 BLE 入口，默认只提供会话级 fake BLE 工具，无 Python、Pixi 或源码树依赖。每个进程只用一个来源；本地后端与现有 daemon 复用同一 `bleng-server` 租约和 `bleng-wire`，不混用或自动回退。非 fake 交互由操作员指定服务范围，特征写另行授权。引用只在所属租约有效；连接与写入按请求去重，等待、取消回执与终态分离。
+**共享界面与 Agent 边界：** `frontends/workbench-ui` 以 React Strict DOM 共享 RN、浏览器和 Tauri 的展示组件，纯状态投影归 `frontends/scene-contract`。运行时仍由各宿主持有。Web 使用既有同源 daemon，并不因共享组件而具备浏览器直连 BLE 的能力。`bleng-desktop mcp` 在同一 CLI 内以 Rust 提供 MCP stdio，区别于 `serve --stdio`，不另发服务端或 Python 包，不依赖 Pixi 或源码树。每个进程只用一个来源，本地后端和既有 daemon 复用 `bleng-server` 租约与 `bleng-wire`，不混用或自动回退。
 
-**实验室能力：** 标准构建及 §1.6 正式归档没有实验室参数。须先用 `pixi run cargo build --locked -p bleng-desktop-cli --features lab` 构建，再在 `mcp` 启动时显式传入 `--lab-catalog` 或 `--lab-root DIR`。只有指定可信开发仓库并用 `--evidence ALIAS=DIR` 或 `--offline-tests` 单独授权，才委托原有 RF 验证器或 Just 配方。夹具控制、清理和 RF 验收仍归受管流程，不由模型裁决。
+**MCP 启动授权：** 默认选择 `apple`，即使构建未包含 Apple 后端也不隐式模拟。工具发现和 `ble_info` 不做后端 I/O。Apple 与 `--daemon-socket PATH` 默认只开放 `ble_info`、`ble_status`（含 `backend`）和 `ble_close`。`--allow-scan` 仅增加有界扫描与上次结果查询，不返回名称、不能连接。`--allow-service UUID` 授权按服务扫描、连接、链路查询、发现和读取。订阅和特征写分别需要 `--allow-subscribe` 和 `--allow-write`，两者均须限定服务；仅显式 `--backend fake` 的本地离线演示可免服务范围且默认允许订阅，写仍须授权。引用只在所属租约有效；连接与写入按请求去重，等待、取消回执与终态分离。
+
+**实验室能力：** `test_*`、`fixture_list_profiles` 和 `evidence_*` 工具隔离在 `tools/bleng-dev-mcp`。标准构建及 §1.6 正式归档没有实验室参数。须先用 `pixi run cargo build --locked -p bleng-desktop-cli --features lab` 构建，再在 `mcp` 启动时显式传入 `--lab-catalog` 或 `--lab-root DIR`。只有指定可信开发仓库并用 `--evidence ALIAS=DIR` 或 `--offline-tests` 单独授权，才委托原有 RF 验证器或 Just 配方。夹具控制、清理和 RF 验收仍归受管流程，不由模型裁决。
 
 #### 5.7.1 本地 daemon / server 模式（浏览器 / 编辑器插件客户端）
 
@@ -550,7 +552,7 @@ Tauri v2 用 `init(BackendChoice)` 在 Rust 内装配 `Bleng`，不经 daemon、
 - 单一 typed client protocol，多 carrier：stdio（编辑器）、UDS（本机客户端）、loopback HTTP+WS（浏览器，浏览器不能开 raw socket）。最安全的浏览器模式是 daemon 自己托管前端页面（进程内同源，避免任意网页连 loopback）。
 - 保留两阶段语义：request 成功 = dispatch accepted，BLE 结果 = 异步事件；禁止用 HTTP 200 表示 BLE 成功。
 - DTO 无损：u64 ID 用十进制字符串/大数，bytes 用 base64，typed error 保留 discriminant。
-- 版本与租约握手使用 `Hello`。客户端声明协议版本，daemon 返回协议与契约版本、平台、适配器快照、client ID、扫描状态及租约持有的连接和订阅。
+- 线协议 v13 的版本与租约握手使用 `Hello`。客户端声明协议版本，daemon 返回协议与契约版本、后端、平台、适配器快照、client ID、扫描状态及租约持有的连接和订阅。
 
 **多客户端：**
 
@@ -830,7 +832,7 @@ public contract不定义`CommandRecord`、`CommandTarget`或`ProjectedCommandPha
 
 - `BackendError`只用于constructor capabilities/bind assembly、platform factory的physical-adapter resource arbitration、config、dispose和FFI lifecycle这类同步失败；同一physical adapter已有active owner时返回`ResourceBusy`，不把资源竞争伪装成BLE command结果。backend dispose/cleanup失败使用`BackendCleanup`；即使返回该错误，BackendGate也已关闭且必须继续完成其余best-effort cleanup。
 - `CommandDispatchError`只用于accepted线性化点前的提交拒绝：BackendGate已关闭、request无法通过基础wire/shape校验、backend lifecycle为`InvalidState`，或dispatcher无法原子接管该command。它不表达扫描、连接、GATT等operation的最终结果。各variant不重复携带`CommandKind`：被调用的方法与caller在调用前登记的command record是operation的唯一权威；detached diagnostic需要operation时由调用侧structured tracing补充。
-- permission denied、adapter off/unavailable、already scanning、unknown/stale BLE handle、connection/GATT status等属于operation/domain结果；一旦command已被接受，其terminal failure必须通过event `CommandCompleted { error: Some(error) }`表达，不能再降格为dispatch `Err`。没有command的passive scan/connection failure使用相应result-like data enum的`Err { error }` case，不为error复制`CommandKind`。
+- permission denied、adapter off/unavailable、already scanning、unknown/stale BLE handle、connection/GATT status等属于operation/domain结果；一旦command已被接受，其terminal failure必须通过event `CommandCompleted { error: Some(error) }`表达，不能再降格为dispatch `Err`。没有command的scan/connection failure使用相应result-like data enum的`Err { error }` case，不为error复制`CommandKind`。
 - command method返回`Result<(), CommandDispatchError>`。`Ok(())`是“已投递/已接受”的acknowledgement，不是operation completion；completion通常由backend在native callback/async result/D-Bus reply中产生，没有native callback时才使用逐项定义的backend-local completion point。即使completion同步发生在method返回前，它仍走event ingress。不能删除该同步边界并让所有调用固定返回成功：closed/invalid wire/未进入backend/FFI invocation failure没有合法completion可发，也会让caller无法区分“从未接管”与“已接管但callback缺失”。
 - `BleEventError`是唯一event failure DTO，承载稳定category/message和可选`platform_details`诊断，只直接或间接嵌套于`BleEvent`。单独的`Option<BleEventError>`、result-like data enum与`NotificationState`通过互斥case表达terminal/result/state，不再使用discriminator + `Option<error>`或额外operation-error包装。
 - `BackendError { error }`只报告无法归入具体command、scan、connection或其他domain状态变化的被动backend fault。能用具体domain event表达时必须优先使用具体event；它不是日志通道。downstream rejection和invalid ingress event分别通过`EventIngressStatus::DownstreamFailed`与`InvalidEvent`返回，绝不能递归生成`BackendError`。

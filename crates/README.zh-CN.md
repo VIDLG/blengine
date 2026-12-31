@@ -14,7 +14,7 @@
 | **L3a** | [`bleng-ffi`](bleng-ffi/README.zh-CN.md) | 全仓唯一的跨语言 Stable UniFFI 原生镜像，严格导出 `bleng_core`（纯值 DTO）与 `bleng_ffi`（`Central` 门面、`CentralFfiError`、各能力视图与记录），以及平台原生生命周期保留接口（Android `CentralLifetime` JNI 与 Apple `bleng_central_retain` / `bleng_central_retire` C ABI） | React Native JS 代码、Flutter Dart 代码或各端宿主 App 壳工程 |
 | **L3b** | [`bleng-wire`](bleng-wire/README.zh-CN.md) | 桌面守护进程线协议（`ClientRequest` / `ServerFrame`）、JSON 编解码、线协议专用枚举及检入版本库的 `@blengine/bleng-wire` 内部 TypeScript 定义 | BLE 业务语义、Tauri 插件进程内命令 |
 | **L3b** | [`bleng-server`](bleng-server/README.zh-CN.md) | 本地多客户端守护进程服务：客户端租约（lease）、断线宽限重连（grace/reattach）、传输承载（UDS / stdio / 本地 HTTP+WS）、每客户端有界发送队列、事件扇出与单客户端操作取消 | BLE 状态机、前端 UI 页面资源（由调用方注入） |
-| **L3b** | [`bleng-client`](bleng-client/src/lib.rs) | `Channel` 封装 Unix Socket 或私有传输及 `hello` 握手；`Session` 封装状态查询、发现与 GATT 等单次操作流程 | 服务端租约策略、CLI 参数解析、MCP 工具 |
+| **L3b** | [`bleng-client`](bleng-client/src/lib.rs) | `Channel` 封装 Unix Socket 或私有传输及 `hello` 握手；`Session` 统一处理类型化命令、通知队列和 GATT 失效 | 服务端租约策略、CLI 参数解析、MCP 工具 |
 | **L3b** | [`bleng-mcp`](bleng-mcp/src/lib.rs) | `rmcp` stdio 工具、租约内有效的引用、服务范围与写入授权、操作票据 | 重复实现传输、独立二进制或 RF 验收 |
 
 [`apps/bleng-cli`](../apps/bleng-cli/README.zh-CN.md)（Cargo 包 `bleng-desktop-cli`）将上述库装配为唯一的 `bleng-desktop` 可执行程序。`mcp` 使用 MCP，`serve --stdio` 使用带长度前缀的 `bleng-wire`。标准构建不含实验室参数。
@@ -57,7 +57,6 @@ flowchart TD
     FFI --> ENG
     FFI --> CORE
     MCP --> CLIENT
-    MCP --> WIRE
     CLIENT --> SRV
     CLIENT --> WIRE
     CLIENT --> CORE

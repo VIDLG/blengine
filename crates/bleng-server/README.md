@@ -10,7 +10,7 @@ one local client. It ships no binary and embeds no UI.
 `serve --stdio` exchanges length-prefixed `bleng-wire` frames, **not MCP**.
 
 On the client side, [`bleng-client`](../bleng-client/src/lib.rs) owns `Channel` (Unix socket or
-private transport and the `hello` handshake) and `Session` (one-shot command flows).
+private transport and the `hello` handshake) and `Session` (typed exchanges, notification queues and revocation).
 [`bleng-mcp`](../bleng-mcp/src/lib.rs) uses that client for `bleng-desktop mcp`: its `rmcp` tools
 expose lease-scoped references and enforce service and write permissions. Closing a client lease
 does not shut down a shared daemon.

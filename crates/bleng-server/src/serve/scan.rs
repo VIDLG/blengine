@@ -4,6 +4,7 @@
 //! scan. Overflow and grace expiry stop the owner's scan instead of letting two run.
 
 use super::*;
+use bleng_core::{FailureDomain, ScanStopResult};
 
 pub(super) struct ScanClient<'a> {
     pub(super) slot: &'a OperationSlot,
@@ -317,7 +318,7 @@ impl Daemon {
         let deadline = millis.and_then(|value| {
             tokio::time::Instant::now().checked_add(Duration::from_millis(value))
         });
-        let mut stopped = false;
+        let mut terminal = None;
         loop {
             if self.is_shutting_down() || stop_requested.load(std::sync::atomic::Ordering::Acquire)
             {
@@ -364,17 +365,17 @@ impl Daemon {
                     }
                 }
                 Ok(ScanEvent::Started { .. }) => {}
-                Ok(ScanEvent::Stopped { .. }) => {
-                    stopped = true;
+                end => {
+                    terminal = Some(end);
                     break;
                 }
-                Err(_) => break,
             }
         }
-        if !stopped && !self.is_shutting_down() {
+        let mut stop_error = None;
+        if !handoff.delivery.is_native_ended() && !self.is_shutting_down() {
             stopping.store(true, std::sync::atomic::Ordering::Release);
-            // Ensure the physical scan has actually ended before publishing `ScanDone` and
-            // clearing `state.scan`. If a concurrent `ScanStop` holds the stop slot (`ScanBusy`),
+            // Seek native confirmation before publishing `ScanDone`. If a concurrent
+            // `ScanStop` holds the stop slot (`ScanBusy`),
             // wait on `wait_native_ended()` (which works even after `ScanDelivery` overflow) and
             // retry `begin_stop_scan` if the concurrent stop failed without ending the scan.
             let drain_deadline =
@@ -401,8 +402,9 @@ impl Daemon {
                     }
                     Err(err) => Err(err),
                 };
-                match stop_result {
-                    Ok(()) => {
+                stop_error = stop_result.err();
+                match &stop_error {
+                    None => {
                         if !handoff.delivery.is_native_ended() {
                             let wait = remaining.min(Duration::from_millis(50));
                             tokio::select! {
@@ -413,7 +415,14 @@ impl Daemon {
                             }
                         }
                     }
-                    Err(BlengError::Busy { .. } | BlengError::ResourceExhausted { .. }) => {
+                    Some(
+                        BlengError::Closed | BlengError::WorkerStopped | BlengError::TransportFault,
+                    ) => break,
+                    Some(error) => {
+                        let retry = matches!(
+                            error,
+                            BlengError::Busy { .. } | BlengError::ResourceExhausted { .. }
+                        );
                         let retry_wait = remaining.min(Duration::from_millis(50));
                         tokio::select! {
                             biased;
@@ -421,25 +430,43 @@ impl Daemon {
                             () = handoff.delivery.wait_native_ended() => break,
                             () = tokio::time::sleep(retry_wait) => {}
                         }
-                    }
-                    Err(
-                        BlengError::Closed | BlengError::WorkerStopped | BlengError::TransportFault,
-                    ) => {
-                        break;
-                    }
-                    Err(_) => {
-                        let retry_wait = remaining.min(Duration::from_millis(50));
-                        tokio::select! {
-                            biased;
-                            () = self.wait_shutdown() => break,
-                            () = handoff.delivery.wait_native_ended() => break,
-                            () = tokio::time::sleep(retry_wait) => break,
+                        if !retry {
+                            break;
                         }
                     }
                 }
             }
         }
-        let overflowed = self.finish_scan(session);
+        // A deadline or teardown trigger can win the select before the terminal is pulled.
+        // The ended lane retains it behind at most one bounded backlog of advertisements.
+        while terminal.is_none() && handoff.delivery.is_ended() {
+            match handoff.delivery.next_event().await {
+                Ok(ScanEvent::Advertisement { .. }) => continue,
+                end => terminal = Some(end),
+            }
+        }
+        let failure = match terminal {
+            Some(Ok(ScanEvent::Stopped { scan_id, result })) if scan_id == session => {
+                match result {
+                    ScanStopResult::Ok { .. } => None,
+                    ScanStopResult::Err { error } => Some(bleng::failure::ble_failure(
+                        FailureDomain::Operation,
+                        "ble",
+                        error,
+                    )),
+                }
+            }
+            Some(Err(error)) => Some(error.into()),
+            _ => {
+                let unconfirmed = if self.is_shutting_down() {
+                    BlengError::Closed
+                } else {
+                    BlengError::Timeout
+                };
+                Some(stop_error.unwrap_or(unconfirmed).into())
+            }
+        };
+        let overflowed = self.finish_scan(session, failure);
         let _ = done_tx.send(true);
         if !self.is_shutting_down() {
             self.handle_overflow(overflowed).await;
@@ -528,6 +555,7 @@ impl Daemon {
     pub(super) fn complete_scan_locked(
         state: &mut super::DaemonState,
         session: ScanSessionId,
+        failure: Option<OperationFailure>,
     ) -> Vec<(String, u64)> {
         let is_current = state
             .scan
@@ -539,6 +567,7 @@ impl Daemon {
         state.scan = None;
         let frame = ServerFrame::ScanDone {
             session: session.value.to_string(),
+            failure,
         };
         let mut overflowed = Vec::new();
         for (id, lease) in &mut state.leases {
@@ -553,8 +582,12 @@ impl Daemon {
         overflowed
     }
 
-    pub(super) fn finish_scan(self: &Arc<Self>, session: ScanSessionId) -> Vec<(String, u64)> {
+    pub(super) fn finish_scan(
+        self: &Arc<Self>,
+        session: ScanSessionId,
+        failure: Option<OperationFailure>,
+    ) -> Vec<(String, u64)> {
         let mut state = self.lock_state();
-        Self::complete_scan_locked(&mut state, session)
+        Self::complete_scan_locked(&mut state, session, failure)
     }
 }

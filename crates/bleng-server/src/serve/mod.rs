@@ -169,7 +169,7 @@ impl OwnerSource {
         Self::Backend(backend, label)
     }
 
-    /// The label this daemon reports and records in its recovery identity.
+    /// Recovery identity only. An injected label is not evidence of assembly provenance.
     pub fn label(&self) -> &'static str {
         match self {
             Self::Production(choice) => choice.label(),
@@ -177,10 +177,10 @@ impl OwnerSource {
         }
     }
 
-    async fn assemble(self) -> Result<(Arc<Bleng>, BackendCapabilities), ServeError> {
-        let backend = match self {
-            Self::Production(choice) => bleng::provider::backend(choice)?,
-            Self::Backend(backend, _) => backend,
+    async fn assemble(self) -> Result<(Arc<Bleng>, BackendCapabilities, &'static str), ServeError> {
+        let (backend, provenance) = match self {
+            Self::Production(choice) => (bleng::provider::backend(choice)?, choice.label()),
+            Self::Backend(backend, _) => (backend, "custom"),
         };
         let (bleng, _) = Bleng::open(backend, Duration::from_secs(10)).await?;
         let Some(capabilities) = bleng.capabilities() else {
@@ -189,7 +189,7 @@ impl OwnerSource {
             });
             return with_shutdown(Err(error), bleng.shutdown_checked().await);
         };
-        Ok((bleng, capabilities))
+        Ok((bleng, capabilities, provenance))
     }
 }
 
@@ -367,6 +367,7 @@ struct DaemonState {
 
 pub(crate) struct Daemon {
     bleng: Arc<Bleng>,
+    backend: &'static str,
     capabilities: BackendCapabilities,
     state: StdMutex<DaemonState>,
     options: ServeOptions,
@@ -463,8 +464,7 @@ impl Daemon {
         source: OwnerSource,
         options: ServeOptions,
     ) -> Result<Arc<Self>, ServeError> {
-        let backend_label = source.label();
-        let (bleng, capabilities) = source.assemble().await?;
+        let (bleng, capabilities, backend) = source.assemble().await?;
         let observation = match bleng.observe_adapter() {
             Ok(observation) => observation,
             Err(error) => {
@@ -477,6 +477,7 @@ impl Daemon {
         let adapter = bleng.adapter_snapshot();
         let daemon = Arc::new(Self {
             bleng,
+            backend,
             capabilities,
             state: StdMutex::new(DaemonState {
                 adapter: Some(adapter),
@@ -491,7 +492,7 @@ impl Daemon {
         daemon.log(
             "daemon.start",
             &format!(
-                "backend={backend_label} grace_ms={} queue={}",
+                "backend={backend} grace_ms={} queue={}",
                 options.grace.as_millis(),
                 options.queue_capacity
             ),

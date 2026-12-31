@@ -25,7 +25,7 @@ function render(view: DaemonState): string {
   );
 }
 
-const HOST = { client: "c1", platform: "test", contract: 1 };
+const HOST = { client: "c1", backend: "fake", platform: "test", contract: 1 };
 const ADAPTER = {
   state: "poweredOn",
   scanAuth: "authorized",
@@ -37,6 +37,7 @@ describe("the dashboard surface", () => {
   it("renders the phase, host and adapter facts it was given", () => {
     const html = render(state({ phase: "connected", host: HOST, adapter: ADAPTER }));
     expect(html).toContain('data-testid="phase"');
+    expect(html).toContain('data-testid="host-backend"');
     expect(html).toContain('data-testid="host-platform"');
     expect(html).toContain(">test<");
     expect(html).toContain('data-testid="adapter-state"');

@@ -42,6 +42,7 @@ describe("daemon frames fold into UI state", () => {
         type: "hello",
         protocolVersion: PROTOCOL_VERSION,
         contractVersion: 7,
+        backend: "fake",
         platform: "test",
         adapter: {
           state: "poweredOn",
@@ -56,7 +57,7 @@ describe("daemon frames fold into UI state", () => {
       },
     ]);
 
-    expect(state.host).toEqual({ client: "c1", platform: "test", contract: 7 });
+    expect(state.host).toEqual({ client: "c1", backend: "fake", platform: "test", contract: 7 });
     expect(state.adapter?.state).toBe("poweredOn");
     expect(state.adapter?.name).toBe("Fake Desktop Adapter");
     expect(state.scanning).toBe(true);
@@ -226,7 +227,7 @@ describe("daemon frames fold into UI state", () => {
   it("handles retained invalidation and subscription termination in either order on reattach", () => {
     const target = { connection: "4", session: "5", characteristic: "2", subscription: "6" };
     const hello: ServerFrame = {
-      type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, platform: "test",
+      type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, backend: "fake", platform: "test",
       adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
       clientId: "c1", scan: { state: "idle" }, connections: ["4"], subscriptions: [target],
     };
@@ -272,7 +273,7 @@ describe("daemon frames fold into UI state", () => {
   it("honors a restored session without letting stale snapshots undo a newer session or its invalidation", () => {
     const record = { connection: "4", session: "10", characteristic: "2", subscription: "11" };
     const hello: Extract<ServerFrame, { type: "hello" }> = {
-      type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, platform: "test",
+      type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, backend: "fake", platform: "test",
       adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
       clientId: "c1", scan: { state: "idle" }, connections: ["4"], subscriptions: [record],
     };
@@ -299,6 +300,7 @@ describe("daemon frames fold into UI state", () => {
         type: "hello",
         protocolVersion: PROTOCOL_VERSION,
         contractVersion: 7,
+        backend: "fake",
         platform: "test",
         adapter: {
           state: "poweredOn",
@@ -319,7 +321,7 @@ describe("daemon frames fold into UI state", () => {
     expect(view(state, "4").subscriptions).toEqual({ "2": "6" });
     expect(view(state, "4").gattSession).toBe("5");
     const refreshed = apply(state, {
-      type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, platform: "test",
+      type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, backend: "fake", platform: "test",
       adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
       clientId: "c1", scan: { state: "idle" }, connections: ["4"], subscriptions: [],
     });
@@ -531,7 +533,7 @@ describe("daemon frames fold into UI state", () => {
 
 describe("transport loss and lease reattachment", () => {
   const hello: Extract<ServerFrame, { type: "hello" }> = {
-    type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, platform: "test",
+    type: "hello", protocolVersion: PROTOCOL_VERSION, contractVersion: 7, backend: "fake", platform: "test",
     adapter: { state: "poweredOn", scanAuthorization: "authorized", connectionAuthorization: "authorized", name: null },
     clientId: "c1", scan: { state: "idle" }, connections: ["4"], subscriptions: [],
   };

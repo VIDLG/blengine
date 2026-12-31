@@ -2,22 +2,23 @@
   "context_servers": {
     "blengine": {
       "command": "bleng-desktop",
-      "args": ["mcp", "--backend", "apple", "--allow-service", "REPLACE_WITH_APPROVED_SERVICE_UUID"]
+      "args": ["mcp", "--backend", "apple", "--allow-scan"]
     }
   },
   "agent": {
     "profiles": {
       "blengine": {
-        "name": "BLEngine · Apple scan",
+        "name": "BLEngine · Apple scan only",
         "tools": {},
         "enable_all_context_servers": false,
         "context_servers": {
           "blengine": {
             "tools": {
-              "bleng_info": true,
-              "bleng_status": true,
-              "bleng_scan": true,
-              "bleng_close": true
+              "ble_info": true,
+              "ble_status": true,
+              "ble_scan": true,
+              "ble_list_devices": true,
+              "ble_close": true
             }
           }
         }

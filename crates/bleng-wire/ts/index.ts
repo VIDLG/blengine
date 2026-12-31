@@ -2,7 +2,7 @@
 // Do not edit it by hand: regenerate with `pixi run cargo test -p bleng-wire -- --ignored`.
 
 export * from "@blengine/bleng-core";
-import type { AdapterSnapshot, BlePhy, BluetoothUuid, BondState, CancelOutcome, ConnectionEndReason, ConnectionPriority, DeviceQueryKind, DeviceRecord, FailureDomain, GattService, NotificationEndReason, NotificationMode, NotificationModeRequest, OperationKind, PhyPreference, Platform, PlatformErrorDetails, ScanFilters, ScanState, WriteType } from "@blengine/bleng-core";
+import type { AdapterSnapshot, BlePhy, BluetoothUuid, BondState, CancelOutcome, ConnectionEndReason, ConnectionPriority, DeviceQueryKind, DeviceRecord, FailureDomain, GattService, NotificationEndReason, NotificationMode, NotificationModeRequest, OperationFailure, OperationKind, PhyPreference, Platform, PlatformErrorDetails, ScanFilters, ScanState, WriteType } from "@blengine/bleng-core";
 
 
 /**
@@ -70,9 +70,12 @@ export type ErrorCategory = "protocol" | "identity" | "request" | "host" | "adap
  */
 export type ServerFrame = { "type": "hello", protocolVersion: number, contractVersion: number,
 /**
- * The backend's **platform**, not the adapter's assembly choice (`fake`, `apple` in
- * `bleng::provider`): a fake backend still reports a real platform, and a log line that
- * says "apple" may be either one. Keeping the two vocabularies separate is deliberate.
+ * Assembly provenance: `fake`, `apple`, `android`, or `custom` for injected or unknown
+ * backends. Never a caller-supplied label or device identifier.
+ */
+backend: string,
+/**
+ * Platform reported by the backend, independent of how it was assembled.
  */
 platform: Platform,
 /**
@@ -88,7 +91,11 @@ connections: Array<string>,
  * Subscriptions this lease still owns; the GATT topology itself is not
  * restorable and must be re-discovered.
  */
-subscriptions: Array<Subscription>, } | { "type": "scanStarted", session: string, } | { "type": "watching", session: string, } | { "type": "busy", owner: string, } | { "type": "event", peripheral: string, rssi: number | null, name: string | null, services: Array<string>, manufacturerData: Array<WireManufacturerData>, serviceData: Array<WireServiceData>, connectable: boolean | null, } | { "type": "scanDone", session: string, } | { "type": "stopRequested", session: string, } | { "type": "connected", requestId?: string | null, connection: string, } | { "type": "disconnected", connection: string, } | { "type": "connectionEnded", connection: string, reason: ConnectionEndReason, message: string | null, } | { "type": "gatt", connection: string, session: string, services: Array<GattService>, } | { "type": "gattInvalidated", connection: string, session: string, } | { "type": "read", connection: string, session: string, characteristic: string, value: string, } | { "type": "written", connection: string, session: string, characteristic: string, } | { "type": "descriptorRead", connection: string, session: string, characteristic: string, descriptor: string, value: string, } | { "type": "descriptorWritten", connection: string, session: string, characteristic: string, descriptor: string, } | { "type": "rssi", connection: string, rssi: number, } | { "type": "mtu", connection: string, mtu: number | null, maximumWriteWithResponse: number | null, maximumWriteWithoutResponse: number | null, } | { "type": "phy", connection: string, txPhy: BlePhy, rxPhy: BlePhy, } | { "type": "prioritySet", connection: string, priority: ConnectionPriority, } | { "type": "gattCacheRefreshed", connection: string, } | { "type": "bondState", connection: string, state: BondState, } | { "type": "devices", kind: DeviceQueryKind, devices: Array<DeviceRecord>, } | { "type": "peripheralAdopted", peripheral: string, source: AdoptSource, } | { "type": "adapter",
+subscriptions: Array<Subscription>, } | { "type": "scanStarted", session: string, } | { "type": "watching", session: string, } | { "type": "busy", owner: string, } | { "type": "event", peripheral: string, rssi: number | null, name: string | null, services: Array<string>, manufacturerData: Array<WireManufacturerData>, serviceData: Array<WireServiceData>, connectable: boolean | null, } | { "type": "scanDone", session: string,
+/**
+ * A failed scan, lost observation, or unconfirmed stop. Absent on a clean end.
+ */
+failure?: OperationFailure, } | { "type": "stopRequested", session: string, } | { "type": "connected", requestId?: string | null, connection: string, } | { "type": "disconnected", connection: string, } | { "type": "connectionEnded", connection: string, reason: ConnectionEndReason, message: string | null, } | { "type": "gatt", connection: string, session: string, services: Array<GattService>, } | { "type": "gattInvalidated", connection: string, session: string, } | { "type": "read", connection: string, session: string, characteristic: string, value: string, } | { "type": "written", connection: string, session: string, characteristic: string, } | { "type": "descriptorRead", connection: string, session: string, characteristic: string, descriptor: string, value: string, } | { "type": "descriptorWritten", connection: string, session: string, characteristic: string, descriptor: string, } | { "type": "rssi", connection: string, rssi: number, } | { "type": "mtu", connection: string, mtu: number | null, maximumWriteWithResponse: number | null, maximumWriteWithoutResponse: number | null, } | { "type": "phy", connection: string, txPhy: BlePhy, rxPhy: BlePhy, } | { "type": "prioritySet", connection: string, priority: ConnectionPriority, } | { "type": "gattCacheRefreshed", connection: string, } | { "type": "bondState", connection: string, state: BondState, } | { "type": "devices", kind: DeviceQueryKind, devices: Array<DeviceRecord>, } | { "type": "peripheralAdopted", peripheral: string, source: AdoptSource, } | { "type": "adapter",
 /**
  * One adapter snapshot: the same struct `hello` carries and a host returns from
  * `initialize`.

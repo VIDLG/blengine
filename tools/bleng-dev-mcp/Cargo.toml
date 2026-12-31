@@ -1,0 +1,19 @@
+[package]
+name = "bleng-dev-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Opt-in BLEngine MCP tools for catalogs, evidence and offline tests"
+
+[dependencies]
+bleng-mcp.workspace = true
+getrandom.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "sync", "time"] }
+tokio-util.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true

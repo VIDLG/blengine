@@ -650,6 +650,7 @@ impl Daemon {
         permit.send(ServerFrame::Hello {
             protocol_version: PROTOCOL_VERSION,
             contract_version: self.capabilities.contract_version,
+            backend: self.backend.to_owned(),
             platform: self.capabilities.platform,
             adapter,
             client_id: client.to_owned(),

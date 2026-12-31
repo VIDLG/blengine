@@ -13,7 +13,7 @@ from tools.rf.check_profiles import (
     load_profile,
 )
 
-OUTPUT = PROJECT_ROOT / "crates/bleng-mcp/src/catalog.json"
+OUTPUT = PROJECT_ROOT / "tools/bleng-dev-mcp/src/catalog.json"
 
 
 def snapshot() -> str:
@@ -48,7 +48,7 @@ def main() -> None:
         OUTPUT.write_text(source, encoding="utf-8", newline="\n")
     elif OUTPUT.read_text(encoding="utf-8") != source:
         parser.error(
-            "stale CLI catalog: review `python -m tools.rf.desktop_catalog --write`"
+            "stale dev MCP catalog: review `python -m tools.rf.desktop_catalog --write`"
         )
 
 

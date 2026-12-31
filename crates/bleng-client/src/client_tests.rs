@@ -34,13 +34,230 @@ async fn wait_for_socket(path: &Path) {
     panic!("socket never appeared at {}", path.display());
 }
 
+const BUDGET: Duration = Duration::from_secs(2);
+
+async fn scripted_client() -> (
+    Session,
+    Framed<tokio::io::DuplexStream, bleng_server::frame::ServerCodec>,
+) {
+    let (stream, peer) = tokio::io::duplex(65536);
+    let mut peer = Framed::new(peer, bleng_server::frame::ServerCodec::new());
+    peer.send(ServerFrame::Hello {
+        protocol_version: bleng_wire::PROTOCOL_VERSION,
+        backend: "custom".into(),
+        contract_version: bleng_core::BLENG_CONTRACT_VERSION,
+        client_id: "test-owner".into(),
+        platform: Platform::Test,
+        adapter: AdapterSnapshot::default(),
+        scan: bleng_wire::ScanState::Idle,
+        connections: vec![],
+        subscriptions: vec![],
+    })
+    .await
+    .unwrap();
+    let session = Session::from_channel(Channel::from_stream(stream), BUDGET)
+        .await
+        .unwrap();
+    (session, peer)
+}
+
+#[tokio::test]
+async fn prelease_refusal_survives_eof_without_bye() {
+    let (stream, peer) = tokio::io::duplex(4096);
+    let mut peer = Framed::new(peer, bleng_server::frame::ServerCodec::new());
+    let actor = tokio::spawn(async move {
+        assert!(matches!(
+            peer.next().await.unwrap().unwrap(),
+            ClientRequest::Hello { .. }
+        ));
+        peer.send(ServerFrame::protocol_error("incompatible wire version"))
+            .await
+            .unwrap();
+    });
+    let result = Session::from_channel(Channel::from_stream(stream), BUDGET).await;
+    assert!(
+        matches!(result,Err(ClientError::Daemon(detail)) if detail.fatal() && detail.failure.code=="protocol")
+    );
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_scan_never_returns_a_partial_success() {
+    let (mut session, mut peer) = scripted_client().await;
+    peer.send(ServerFrame::ScanStarted {
+        session: "1".into(),
+    })
+    .await
+    .unwrap();
+    peer.send(ServerFrame::Event {
+        peripheral: "9".into(),
+        rssi: Some(-42),
+        name: None,
+        services: vec![],
+        manufacturer_data: vec![],
+        service_data: vec![],
+        connectable: None,
+    })
+    .await
+    .unwrap();
+    peer.send(ServerFrame::ScanDone {
+        session: "1".into(),
+        failure: Some(OperationFailure::new(
+            FailureDomain::Delivery,
+            "delivery.overflow",
+            "lost",
+        )),
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(session.scan(100,None).await,Err(ClientError::Daemon(detail)) if detail.failure.code=="delivery.overflow")
+    );
+}
+
+#[tokio::test]
+async fn refresh_and_async_invalidation_revoke_gatt_without_losing_lane_end() {
+    for refresh in [false, true] {
+        let (mut session, mut peer) = scripted_client().await;
+        let target = CharacteristicTarget {
+            connection: "1",
+            gatt_session: "2",
+            characteristic: "3",
+        };
+        peer.send(ServerFrame::Gatt {
+            connection: "1".into(),
+            session: "2".into(),
+            services: vec![],
+        })
+        .await
+        .unwrap();
+        discover_gatt(&mut session, "1", BUDGET).await.unwrap();
+        assert!(session.has_gatt("1", "2"));
+        peer.send(ServerFrame::Subscribed {
+            connection: "1".into(),
+            session: "2".into(),
+            characteristic: "3".into(),
+            subscription: "4".into(),
+            actual_mode: None,
+        })
+        .await
+        .unwrap();
+        subscribe(
+            &mut session,
+            target,
+            NotificationModeRequest::PlatformDefault,
+            BUDGET,
+        )
+        .await
+        .unwrap();
+        let value = ServerFrame::Notification {
+            connection: "1".into(),
+            session: "2".into(),
+            characteristic: "3".into(),
+            subscription: "4".into(),
+            value: "AQ==".into(),
+        };
+        peer.send(value.clone()).await.unwrap();
+        if refresh {
+            peer.send(ServerFrame::GattCacheRefreshed {
+                connection: "1".into(),
+            })
+            .await
+            .unwrap();
+            refresh_gatt_cache(&mut session, "1", BUDGET).await.unwrap();
+        } else {
+            peer.send(ServerFrame::GattInvalidated {
+                connection: "1".into(),
+                session: "2".into(),
+            })
+            .await
+            .unwrap();
+            peer.send(ServerFrame::Rssi {
+                connection: "1".into(),
+                rssi: -41,
+            })
+            .await
+            .unwrap();
+            assert_eq!(read_rssi(&mut session, "1", BUDGET).await.unwrap(), -41);
+        }
+        assert!(!session.has_gatt("1", "2"));
+        peer.send(value).await.unwrap();
+        peer.send(ServerFrame::NotificationEnded {
+            subscription: "4".into(),
+            reason: NotificationEndReason::GattInvalidated,
+        })
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            assert!(
+                matches!(session.receive_notification(Some("4"),BUDGET).await,Ok(SubscriptionEvent::Notification{value,..}) if value==[1])
+            );
+        }
+        assert!(matches!(
+            session.receive_notification(Some("4"), BUDGET).await,
+            Ok(SubscriptionEvent::Ended {
+                reason: NotificationEndReason::GattInvalidated
+            })
+        ));
+        assert!(!session.has_subscription("4"));
+    }
+}
+
+#[tokio::test]
+async fn notification_overflow_is_sticky_and_never_returns_a_partial_queue() {
+    let (mut session, mut peer) = scripted_client().await;
+    let target = CharacteristicTarget {
+        connection: "1",
+        gatt_session: "2",
+        characteristic: "3",
+    };
+    peer.send(ServerFrame::Subscribed {
+        connection: "1".into(),
+        session: "2".into(),
+        characteristic: "3".into(),
+        subscription: "4".into(),
+        actual_mode: None,
+    })
+    .await
+    .unwrap();
+    subscribe(
+        &mut session,
+        target,
+        NotificationModeRequest::PlatformDefault,
+        BUDGET,
+    )
+    .await
+    .unwrap();
+    for _ in 0..33 {
+        peer.send(ServerFrame::Notification {
+            connection: "1".into(),
+            session: "2".into(),
+            characteristic: "3".into(),
+            subscription: "4".into(),
+            value: "AQ==".into(),
+        })
+        .await
+        .unwrap();
+    }
+    assert!(matches!(
+        read_rssi(&mut session, "1", BUDGET).await,
+        Err(ClientError::DeliveryOverflow)
+    ));
+    assert!(matches!(
+        session.receive_notification(Some("4"), BUDGET).await,
+        Err(ClientError::DeliveryOverflow)
+    ));
+}
+
 #[tokio::test]
 async fn gatt_invalidation_does_not_consume_a_reply_or_a_subscription_terminal() {
     let (client, server) = UnixStream::pair().unwrap();
     let mut writer = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
         channel: Channel::from_stream(client),
+        events: Default::default(),
         hello: HelloReport {
+            backend: "custom".into(),
             client_id: "owner".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
             platform: Platform::Apple,
@@ -112,6 +329,7 @@ async fn status_reports_a_running_daemon() {
     wait_for_socket(&socket).await;
 
     let report = status(&socket).await.expect("status");
+    assert_eq!(report.backend, "custom");
     assert_eq!(report.platform.to_string(), "test");
     assert_eq!(report.adapter.state.to_string(), "poweredOn");
     assert_eq!(report.contract_version, bleng_core::BLENG_CONTRACT_VERSION);
@@ -377,7 +595,7 @@ fn an_error_frame_renders_the_platform_identity_the_engine_uses() {
     };
     match reject_error_frame(frame).expect_err("an error frame is a refusal") {
         ClientError::Daemon(detail) => assert_eq!(
-            detail,
+            detail.to_string(),
             "adapter/bleng.operation.gatt: write failed [Apple CBATTErrorDomain/14, att 14]"
         ),
         other => panic!("expected a daemon refusal, got {other}"),
@@ -415,7 +633,9 @@ async fn resolve_peer_watching_another_scan_does_not_send_scan_stop() {
     let mut daemon_side = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
         channel: Channel::from_stream(client),
+        events: Default::default(),
         hello: HelloReport {
+            backend: "custom".into(),
             client_id: "watcher".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
             platform: Platform::Apple,
@@ -492,7 +712,9 @@ async fn resolve_peer_retries_scan_start_when_watch_hits_no_active_scan() {
     let mut daemon_side = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
         channel: Channel::from_stream(client),
+        events: Default::default(),
         hello: HelloReport {
+            backend: "custom".into(),
             client_id: "retry".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
             platform: Platform::Apple,
@@ -566,6 +788,7 @@ async fn resolve_peer_retries_scan_start_when_watch_hits_no_active_scan() {
         daemon_side
             .send(ServerFrame::ScanDone {
                 session: "2".into(),
+                failure: None,
             })
             .await
             .unwrap();
@@ -613,7 +836,9 @@ async fn session_close_awaits_bye_before_dropping_socket() {
 
     let session = Session {
         channel: Channel::from_stream(client_end),
+        events: Default::default(),
         hello: HelloReport {
+            backend: "custom".into(),
             client_id: "c1".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
             platform: Platform::Apple,

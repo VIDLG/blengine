@@ -21,7 +21,7 @@ BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协
 | 通过 **CLI 或本地浏览器** 调试蓝牙 | [下载并运行 CLI](apps/bleng-cli/README.zh-CN.md#下载与运行) | `bleng-desktop` 或 `bleng-desktop serve` |
 | 用 **Rust** 查询已有守护进程 | [Rust 客户端](examples/rust-client/README.zh-CN.md) | `bleng-client` 通过 Unix Socket 接入 |
 | 在移动端与 Web 共用 **React Strict DOM** 组件 | [共享工作台界面](frontends/workbench-ui/README.zh-CN.md) | RN 示例、正式宿主与 Dashboard |
-| 接入 **MCP 客户端** | [CLI 内置 MCP 服务](apps/bleng-cli/README.zh-CN.md#内置-mcp-服务) | [DeepSeek Harness](examples/deepseek-harness/README.zh-CN.md) · [Zed](examples/zed/README.zh-CN.md) |
+| 接入 **MCP 客户端** | [MCP 快速入门](examples/mcp/README.zh-CN.md) | [DeepSeek Harness](examples/mcp/deepseek-harness/README.zh-CN.md) · [Zed](examples/mcp/zed/README.zh-CN.md) |
 | **第一次接手维护** | [架构与设计取舍](docs/architecture/README.zh-CN.md) · [跟踪一次 GATT 读取](docs/architecture/read-path.zh-CN.md) | [修改与排障](docs/architecture/maintenance.zh-CN.md) |
 | 深入理解或修改 **四层纯 Rust 核心引擎与平台后端** | [`crates/README.zh-CN.md`](crates/README.zh-CN.md) · [`backends/README.zh-CN.md`](backends/README.zh-CN.md) | `crates/bleng` + `backends/{apple,android}` |
 | 运行 **离线自动化门禁或 18 场景真机射频（RF）套件** | [`docs/testing/README.zh-CN.md`](docs/testing/README.zh-CN.md) · [`tests/consumers/README.zh-CN.md`](tests/consumers/README.zh-CN.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |
@@ -165,7 +165,7 @@ sequenceDiagram
 | `BlengFfiNative-<v>.xcframework.zip` | SwiftPM 为 React Native iOS 及 Flutter iOS、macOS 下载并校验同一份原生二进制。 |
 | `bleng-desktop-<v>-macos-arm64.tar.gz` | 供 Apple Silicon Mac 使用的独立 `bleng-desktop`，无需安装 SDK，未做分发签名或公证。 |
 
-**CLI**：从同一次发布下载该归档和 `SHA256SUMS`。[用 `shasum` 校验并解压](apps/bleng-cli/README.zh-CN.md#下载与运行)后，运行 `./bleng-desktop doctor --backend fake --json` 做离线检查。MCP 客户端应启动 `bleng-desktop mcp`，而非使用守护进程协议的 `serve --stdio`。标准构建不含实验室参数。
+**CLI**：从同一次发布下载该归档和 `SHA256SUMS`，[校验并解压](apps/bleng-cli/README.zh-CN.md#下载与运行)单个可执行文件。[MCP 客户端](apps/bleng-cli/README.zh-CN.md#内置-mcp-服务)启动 `bleng-desktop mcp`，而非 `serve --stdio`。默认选择 Apple，只提供 `ble_info`、`ble_status` 和 `ble_close`。先用 `ble_info` 做无 I/O 检查。加 `--allow-scan` 可被动扫描但不能连接；离线演示需显式指定 `--backend fake`。标准构建不含实验室参数。
 
 **Tauri** 还需从同版本 Git 标签或对应源码路径引入 [Rust 插件](integrations/tauri-plugin-bleng/README.zh-CN.md)。Apple 目标启用 `apple-backend`，Android 目标自动链接后端。宿主需注册插件并授予所需的 Tauri ACL 权限。Tauri 不使用移动端 UniFFI 二进制，也无需单独安装 `@blengine/bleng-core`。
 

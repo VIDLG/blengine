@@ -71,6 +71,7 @@ OWNED_RUST_CRATES = frozenset(
         "bleng-desktop-cli",
         "bleng-client",
         "bleng-mcp",
+        "bleng-dev-mcp",
         "bleng-rust-client-example",
         "bleng-ffi",
         "bleng-rf-rust",

@@ -4,7 +4,7 @@
 
 `bleng-server` 封装了一个**本地蓝牙守护进程**所需的全部会话与传输能力：单一 `Bleng` 引擎实例、统一的 [`bleng-wire`](../bleng-wire/README.zh-CN.md) 协议分发，以及面向多个本地并发客户端的租约与队列治理。本 crate 是纯库，不产出二进制，也不内嵌前端资源。[`apps/bleng-cli`](../../apps/bleng-cli/README.zh-CN.md)（包名 `bleng-desktop-cli`）构建唯一的 `bleng-desktop`，由其 `serve` 子命令注入 Dashboard 并运行本服务。`serve --stdio` 传输带长度前缀的 `bleng-wire` 帧，**不是 MCP**。
 
-客户端库 [`bleng-client`](../bleng-client/src/lib.rs) 的 `Channel` 负责 Unix Socket 或私有传输及 `hello` 握手，`Session` 封装单次命令流程。[`bleng-mcp`](../bleng-mcp/src/lib.rs) 通过该客户端为 `bleng-desktop mcp` 提供 `rmcp` 工具，限制引用的租约范围，并落实服务范围与写入授权。关闭客户端租约不会关闭共享守护进程。
+客户端库 [`bleng-client`](../bleng-client/src/lib.rs) 的 `Channel` 负责 Unix Socket 或私有传输及 `hello` 握手，`Session` 封装单次与持久会话、通知队列和 GATT 失效。[`bleng-mcp`](../bleng-mcp/src/lib.rs) 通过该客户端为 `bleng-desktop mcp` 提供 `rmcp` 工具，限制引用的租约范围，并落实服务范围与写入授权。关闭客户端租约不会关闭共享守护进程。
 
 ## 支持的三种本地传输承载（Carriers）
 

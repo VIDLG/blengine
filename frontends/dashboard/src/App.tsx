@@ -203,6 +203,14 @@ function HostSection(props: { state: DaemonState }) {
               <Text type="code">{state.host.client}</Text>
             </dd>
             <dt>
+              <Text color="secondary">backend</Text>
+            </dt>
+            <dd>
+              <Text type="code" data-testid="host-backend">
+                {state.host.backend}
+              </Text>
+            </dd>
+            <dt>
               <Text color="secondary">platform</Text>
             </dt>
             <dd>

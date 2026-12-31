@@ -2,6 +2,7 @@
 
 use std::{collections::VecDeque, path::Path, process::Stdio, sync::Mutex, time::Duration};
 
+use bleng_mcp::{Fault, validate_request_id};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 use tokio::{
@@ -11,8 +12,6 @@ use tokio::{
     time::timeout,
 };
 use tokio_util::sync::CancellationToken;
-
-use super::Fault;
 
 const HISTORY_LIMIT: usize = 32;
 
@@ -244,7 +243,7 @@ impl Jobs {
         request_id: String,
         launch: impl FnOnce(CancellationToken, watch::Sender<State>) -> Result<(), Fault>,
     ) -> Result<JobSnapshot, Fault> {
-        super::validate_request_id(&request_id)?;
+        validate_request_id(&request_id)?;
         // Check retries, launch and publish under one lock. Failed launches do not
         // consume a request ID or evict a retained result.
         let mut history = self.history()?;
@@ -339,7 +338,7 @@ async fn retries_and_cancellation_are_scoped_to_the_retained_job() {
     let (stop, tx) = owner.unwrap();
     let retry = |suite, id: &str| jobs.submit(suite, id.into(), |_, _| panic!("unexpected launch"));
     let code = |answer| {
-        super::result::<JobSnapshot>(answer)
+        bleng_mcp::result::<JobSnapshot>(answer)
             .structured_content
             .unwrap()["error"]["code"]
             .clone()
@@ -418,7 +417,7 @@ fn invalid_request_ids_and_lost_owners_fail_closed() {
             panic!("invalid ID admitted")
         });
         assert_eq!(
-            super::result(answer).structured_content.unwrap()["error"]["code"],
+            bleng_mcp::result(answer).structured_content.unwrap()["error"]["code"],
             "invalid_request_id"
         );
     }
@@ -431,7 +430,7 @@ fn invalid_request_ids_and_lost_owners_fail_closed() {
         panic!("lost owner ignored")
     });
     assert_eq!(
-        super::result(blocked).structured_content.unwrap()["error"]["code"],
+        bleng_mcp::result(blocked).structured_content.unwrap()["error"]["code"],
         "cleanup_unconfirmed"
     );
 }
