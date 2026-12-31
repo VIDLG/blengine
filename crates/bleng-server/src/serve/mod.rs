@@ -99,7 +99,7 @@ pub(crate) use transport::CloseFlag;
 use transport::{AbortTaskOnDrop, write_framed, write_ws, ws_requests};
 pub use transport::{
     HttpOptions, serve_config, serve_config_with_dashboard, serve_config_with_ready,
-    serve_config_with_ready_and_shutdown, serve_stdio,
+    serve_config_with_ready_and_shutdown, serve_stdio, serve_stream,
 };
 #[cfg(unix)]
 pub use unix::{

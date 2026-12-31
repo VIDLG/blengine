@@ -230,16 +230,33 @@ The second command embeds the Dashboard and MCP in one optimized binary at `.wor
       enabled: false
 ```
 
-For a DSH profile overlay put the entry under `insert`. Try `mcp__blengine__lab_list_scenes` with `tier: quick` or `mcp__blengine__bleng_status`. Other MCP clients use the same command and argument. A model provider may receive arguments and results and bill for them. Keep credentials in the client. Do not grant a general shell just to run these tools.
+For a DSH profile overlay put the entry under `insert`. Start with `mcp__blengine__bleng_info`. Zed and other stdio clients use the same executable and arguments. Arguments and results, including GATT bytes, may reach the model provider and incur charges. Treat bytes as untrusted data. Keep credentials in the client; shell access is unnecessary.
+
+On Apple Silicon, the [Release workflow](https://github.com/VIDLG/blengine/actions/workflows/release.yml) also keeps `bleng-desktop-<version>-macos-arm64` as a **30-day Actions build artifact**, not an SDK release attachment. Download from the matching tag run, unzip, run `shasum -a 256 -c SHA256SUMS` and extract `bleng-desktop-macos-arm64.tar.gz`. It is not distribution-signed or notarized. Follow host security policy or build locally.
+
+### BLE session
+
+One stdio process uses one source, with no fallback. `bleng_info` describes startup permissions without opening an owner. `bleng_status` reports adapter state and current `connectionRefs` and `subscriptionRefs`, not global resource-zero. A shared daemon can use a fake backend: its platform is not proof of radio use.
+
+1. `bleng_scan {"durationMs":1000}` returns up to 32 distinct peers with opaque `deviceRef`, RSSI, advertised service UUIDs and connectability, not names, addresses or payloads. The next started scan replaces these references.
+2. `bleng_connect {"deviceRef":"…","requestId":"link-1"}` returns an `operationRef`. Pass it to `bleng_wait {"operationRef":"…","timeoutMs":12000}`. If `state` is `pending`, wait again. `bleng_cancel` targets only that connect; inspect the original terminal even after `requested`.
+3. Pass `connectionRef` to `bleng_discover`, then a `characteristicRef` to `bleng_read` or `bleng_subscribe`. Poll `bleng_receive` with `subscriptionRef` (`quiet` is not an end), then `bleng_unsubscribe`. Subscribing changes the CCCD. Values use `valueBase64`. A successful rediscovery or invalidation revokes old attributes. A delivery overflow closes the lease rather than skipping values.
+4. If enabled, `bleng_write` takes `characteristicRef`, `requestId` and `valueBase64` (≤512 decoded bytes). Wait for `written`. Writes with response only; cancellation is not available for writes. Recover a lost connect/write ticket with identical arguments and the same request ID. A timeout, dropped call or cancellation never guarantees rollback. Never repeat an uncertain write with a new ID.
+5. `bleng_disconnect` takes `connectionRef`. `bleng_close` releases the lease and clears all tickets. A subsequent status or scan starts fresh. EOF also retires the lease; a shared daemon stays up.
+
+One foreground exchange at a time; wait/cancel are independent. Limits per lease: 8 links, 128 characteristics per discovery, 16 subscriptions, 32 queued values per subscription, 64 connect/write tickets without eviction. Close before starting another batch. All tools advertise input/output schemas and annotations. Tool failures set `isError` and return `error.{domain,code,message,retryable,outcomeUnknown}`. No tool grants RF acceptance.
 
 | Operator startup options | What the client can do |
 |---|---|
-| None | `bleng_status` checks a fake owner including shutdown. `bleng_scan` always runs a one-second fake scan and returns at most 32 summaries, not names, IDs or payloads. `lab_list_scenes` and `lab_list_profiles` read the embedded snapshot, not a device. |
-| `--daemon-socket PATH` (Unix) | Only status uses this existing daemon. No fallback, new radio owner, peer access or daemon shutdown. |
+| None or `--backend fake` | In-memory BLE session. No radio, characteristic writes or lab tools by default. |
+| `--backend apple` or `--daemon-socket PATH` (Unix) | Mutually exclusive. Only info/status/close unless scoped. Apple status can require Bluetooth authorization. |
+| `--allow-service UUID` | Grant interaction only with peers advertising this service and characteristics within that service. A service filter is **not** identity authentication. Use a controlled environment. |
+| `--allow-write` | Separately enable acknowledged characteristic writes. Requires a service scope outside local fake. |
+| `--lab-catalog` or `--lab-root DIR` | Optional laboratory automation: `lab_list_scenes` and `lab_list_profiles` read the embedded testing catalog, not live devices. |
 | `--lab-root DIR --evidence ALIAS=DIR` | Repeat `--evidence` to allow selected sealed attempts. `lab_list_runs`, `lab_verify_evidence` and `lab_compare_runs` use aliases, never caller-supplied paths. Each verification launches the existing verifier afresh (20 s budget); comparison covers scene order and coverage, not performance. `hostGate` remains `not_assessed`. |
-| `--lab-root DIR --offline-tests` | `lab_run_offline` accepts only `engine`, `conformance`, `fixture-contracts`. Use the returned `jobId` as `job_id` for `lab_job_status` or `lab_cancel_job`. One active job, last result only, 180 s deadline. An MCP wait timeout is not proof of rollback. |
+| `--lab-root DIR --offline-tests` | `lab_run_offline` accepts only `engine`, `conformance`, `fixture-contracts`. Supply a `requestId`; repeating it with the same suite returns the retained job. `lab_list_jobs` lists the last 32 jobs. Pass `jobId` to `lab_job_status` or `lab_cancel_job`. One active job, 180 s deadline. An MCP wait timeout is not proof of rollback. |
 
-`--lab-root` means an explicitly trusted BLEngine development checkout with its locked Pixi environment already installed. The optional commands execute that checkout's code, not a Python MCP server. Evidence needs the reviewed wheel. No MCP tool flashes, pairs, writes or starts live RF tests. [Managed mobile tests](../../docs/testing/mobile-scene-lanes.md) remain operator-run. To review an intentional catalog change, run `pixi run python -m tools.rf.desktop_catalog --write`, inspect the generated JSON diff and rerun `test::agent`.
+`--lab-root` means an explicitly trusted BLEngine development checkout with its locked Pixi environment already installed. The optional commands execute that checkout's code, not a Python MCP server. Evidence needs the reviewed wheel. No MCP tool flashes, pairs or starts managed RF tests. [Managed mobile tests](../../docs/testing/mobile-scene-lanes.md) remain operator-run. To review an intentional catalog change, run `pixi run python -m tools.rf.desktop_catalog --write`, inspect the generated JSON diff and rerun `test::agent`.
 
 ## JSON diagnostics for tools
 

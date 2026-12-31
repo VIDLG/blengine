@@ -71,7 +71,7 @@ enum Command {
     Status(StatusArgs),
     /// Share one BLE engine with local clients
     Serve(ServeArgs),
-    /// Serve local diagnostics over Model Context Protocol stdio (no radio by default)
+    /// Serve a BLE session over Model Context Protocol stdio (fake by default)
     Mcp(mcp::McpArgs),
     #[cfg(unix)]
     #[command(flatten)]
@@ -165,11 +165,21 @@ struct ServeArgs {
     once: bool,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     // Usage errors are clap's: they exit 2 with the generated help.
     let cli = Cli::parse();
-    match run(cli.command).await {
+    let mcp = matches!(cli.command, Command::Mcp(_));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("start Tokio runtime");
+    let result = runtime.block_on(run(cli.command));
+    if mcp {
+        // After checked MCP cleanup, a blocking stdin read on macOS can still
+        // wait indefinitely for a parent that sent SIGTERM but kept stdin open.
+        runtime.shutdown_timeout(Duration::from_secs(1));
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Usage(message)) => {
             eprintln!("bleng-desktop: {message}");

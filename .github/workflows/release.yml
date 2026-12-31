@@ -143,6 +143,25 @@ jobs:
           pixi run -e apple-ci just package::verify
           pixi run -e apple-ci just package::apple-smoke
 
+      # A downloadable build for MCP clients, separate from the five SDK assets.
+      - name: Build and exercise the standalone macOS CLI over MCP stdio
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          pixi run --locked -e apple-ci just desktop::web-deps
+          pixi run --locked -e apple-ci just desktop::cli-release
+          pixi run --locked -e apple-ci cargo test --locked --release -p bleng-desktop-cli --features apple-backend --test cli_mcp
+          mkdir -p cli-artifact
+          tar -czf cli-artifact/bleng-desktop-macos-arm64.tar.gz LICENSE -C .work/cargo-target/release bleng-desktop
+          (cd cli-artifact && shasum -a 256 bleng-desktop-macos-arm64.tar.gz > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bleng-desktop-${{ needs.validate.outputs.version }}-macos-arm64
+          path: cli-artifact/
+          if-no-files-found: error
+          retention-days: 30
+
       - uses: actions/upload-artifact@v7
         with:
           name: dist-apple

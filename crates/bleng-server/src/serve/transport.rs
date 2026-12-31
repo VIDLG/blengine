@@ -394,9 +394,22 @@ where
 /// stdout carries frames only, so every diagnostic goes to stderr. The process
 /// stays the responsible process for TCC, unlike a helper library in the editor.
 pub async fn serve_stdio(source: OwnerSource, options: ServeOptions) -> Result<(), ServeError> {
+    let stream = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+    serve_stream(source, options, stream).await
+}
+
+/// Serve a private, single-client carrier (e.g. an in-process duplex pipe).
+/// Returning success includes the same checked owner shutdown as stdio.
+pub async fn serve_stream<T>(
+    source: OwnerSource,
+    options: ServeOptions,
+    stream: T,
+) -> Result<(), ServeError>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
     let daemon = Daemon::new(source, options).await?;
     let mut daemon_guard = DaemonDropGuard::new(Arc::clone(&daemon));
-    let stream = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
     let result = Arc::clone(&daemon).serve_stream(stream).await;
     daemon_guard.disarm();
     daemon.finish_serving(result).await

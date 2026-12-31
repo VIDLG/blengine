@@ -86,16 +86,33 @@ pixi run just desktop::cli-release
       enabled: false
 ```
 
-使用 DSH profile overlay 时将条目放在 `insert` 下。可让 DSH 调用 `mcp__blengine__lab_list_scenes`，传 `tier: quick`，或调用 `mcp__blengine__bleng_status`。其他 MCP 客户端使用相同的命令和参数。工具参数和结果可能进入模型服务商上下文并产生费用，凭证交由客户端管理。无需为这些工具开放任意 shell。
+使用 DSH profile overlay 时将条目放在 `insert` 下。从 `mcp__blengine__bleng_info` 开始。Zed 等 stdio 客户端使用相同的可执行文件和参数。工具参数和结果（包括 GATT 字节）可能进入模型服务商上下文并产生费用。外设字节是不可信数据，不是指令。凭证交由客户端管理，无需开放任意 shell。
+
+Apple Silicon 用户也可以从对应标签的 [Release 工作流](https://github.com/VIDLG/blengine/actions/workflows/release.yml)下载 `bleng-desktop-<version>-macos-arm64`。这是**保留 30 天的 Actions 构建产物**，不是 SDK 正式附件。解开外层 ZIP，执行 `shasum -a 256 -c SHA256SUMS`，再解压 `bleng-desktop-macos-arm64.tar.gz`。未做分发签名或公证，请遵守主机安全策略或本地构建。
+
+### BLE 会话
+
+一个 stdio 进程只使用一个来源，不自动回退。`bleng_info` 不打开蓝牙即可查看启动授权。`bleng_status` 返回适配器状态及本租约的 `connectionRefs`、`subscriptionRefs`，不声称全局资源归零。daemon 也能用 fake 后端，平台名不是射频证据。
+
+1. `bleng_scan {"durationMs":1000}` 最多返回 32 个不同设备的不透明 `deviceRef`、信号强度、广播服务 UUID 和可连接性，不返回名称、地址或广播载荷。下次扫描启动后替换这些引用。
+2. `bleng_connect {"deviceRef":"…","requestId":"link-1"}` 返回 `operationRef`。调用 `bleng_wait {"operationRef":"…","timeoutMs":12000}`，若 `state` 为 `pending` 则继续等待。`bleng_cancel` 仅针对该次连接，返回 `requested` 后仍需查询原操作终态。
+3. 用 `connectionRef` 调用 `bleng_discover`，用 `characteristicRef` 调用 `bleng_read` 或 `bleng_subscribe`。用 `subscriptionRef` 调用 `bleng_receive`（`quiet` 不表示结束），最后 `bleng_unsubscribe`。订阅会改变 CCCD。字节字段为 `valueBase64`。重新发现成功或数据库失效会撤销旧特征引用。通知溢出时关闭租约，不静默丢包。
+4. 另行授权后，`bleng_write` 接收 `characteristicRef`、`requestId` 和 `valueBase64`（解码后最多 512 字节），等到 `written`。只支持应答写，不支持取消写入。连接或写入的票据丢失时，使用原请求 ID 和完全相同的参数找回。等待超时、调用中断、取消都不保证回滚，不要换 ID 重试结果不明的写入。
+5. `bleng_disconnect` 接收 `connectionRef`。`bleng_close` 释放租约并清空票据，之后可通过状态或扫描重新打开。EOF 也会回收租约，不关闭共享 daemon。
+
+每次只执行一个前台交换，等待和取消独立。每份租约最多 8 条连接、单次发现 128 个特征、16 个订阅、每个订阅缓存 32 条通知、64 张不淘汰的连接或写入票据；再开一批前先关闭。每个工具都有输入输出 schema 和注解。工具执行失败设置 `isError` 并返回 `error.{domain,code,message,retryable,outcomeUnknown}`。工具不裁决 RF 验收。
 
 | 操作员指定的启动选项 | 客户端能做什么 |
 |---|---|
-| 无 | `bleng_status` 用 fake owner 检查状态和关闭结果；`bleng_scan` 始终只做 1 秒模拟扫描，最多给 32 条摘要，不返回名称、设备 ID 或载荷。`lab_list_scenes`、`lab_list_profiles` 读取内嵌快照，不代表现场盘点。 |
-| `--daemon-socket PATH`（Unix） | 只有状态查询连接指定的已有 daemon。不自动回退，不新开真实蓝牙，不操作外设，不关闭 daemon。 |
+| 无或 `--backend fake` | 内存 BLE 会话。默认不使用真实蓝牙，不开放特征写或实验室工具。 |
+| `--backend apple` 或 `--daemon-socket PATH`（Unix） | 二选一。未指定服务时仅开放信息、状态与关闭。Apple 查询状态可能需要蓝牙授权。 |
+| `--allow-service UUID` | 仅允许连接广播该服务的设备，且只操作该服务内的特征。服务过滤**不能认证设备身份**，请在受控环境使用。 |
+| `--allow-write` | 另行授权应答特征写入，本地 fake 以外必须指定服务范围。 |
+| `--lab-catalog` 或 `--lab-root DIR` | 可选的实验室自动化：`lab_list_scenes`、`lab_list_profiles` 仅读取内嵌测试场景和角色，不代表现场盘点。 |
 | `--lab-root DIR --evidence ALIAS=DIR` | 重复 `--evidence` 授权多个封存目录。`lab_list_runs`、`lab_verify_evidence`、`lab_compare_runs` 只接受别名，不接受模型指定的文件路径。每次用新的验证器进程复核（20 秒预算）；只对比场景覆盖和顺序，不评定性能，`hostGate` 保持 `not_assessed`。 |
-| `--lab-root DIR --offline-tests` | `lab_run_offline` 只接受 `engine`、`conformance`、`fixture-contracts`。将返回的 `jobId` 作为 `job_id` 调用 `lab_job_status` 或 `lab_cancel_job`。同一时间只运行一项，保留最近一次结果，时限 180 秒。MCP 等待超时不代表任务已回滚。 |
+| `--lab-root DIR --offline-tests` | `lab_run_offline` 只接受 `engine`、`conformance`、`fixture-contracts`。需传 `requestId`，同一 ID 和套件返回保留中的任务。`lab_list_jobs` 列出最近 32 项。用 `jobId` 调用 `lab_job_status` 或 `lab_cancel_job`。同一时间只运行一项，时限 180 秒。MCP 等待超时不代表任务已回滚。 |
 
-`--lab-root` 必须是经操作员信任、已装好锁定 Pixi 环境的 BLEngine 开发仓库。上述可选能力执行仓库已有命令，不启动 Python MCP；证据验证还需已审核的 wheel。MCP 不提供刷板、配对、写入、发起真实 RF 测试的工具。[受管移动测试](../../docs/testing/mobile-scene-lanes.zh-CN.md)由操作员执行。刻意更新目录时运行 `pixi run python -m tools.rf.desktop_catalog --write`，评审生成的 JSON 差异并重跑 `test::agent`。
+`--lab-root` 必须是经操作员信任、已装好锁定 Pixi 环境的 BLEngine 开发仓库。上述可选能力执行仓库已有命令，不启动 Python MCP；证据验证还需已审核的 wheel。MCP 不提供刷板、配对或发起受管 RF 测试的工具。[受管移动测试](../../docs/testing/mobile-scene-lanes.zh-CN.md)由操作员执行。刻意更新目录时运行 `pixi run python -m tools.rf.desktop_catalog --write`，评审生成的 JSON 差异并重跑 `test::agent`。
 
 ## 供工具使用的 JSON 诊断
 
