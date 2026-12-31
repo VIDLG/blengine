@@ -1,8 +1,32 @@
-# 桌面链路示例：`bleng-desktop` CLI / 本地守护进程与浏览器面板
+# `bleng-desktop`：命令行、本地守护进程与 MCP 服务
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-本目录承载以 macOS 为优先目标的 BLEngine 桌面命令行与本地守护进程示例（`examples/desktop/cli`，二进制名 `bleng-desktop`）。该示例与 Tauri 工作台共享相同的纯 Rust 内核与 [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) 前端界面，仅作开发工具与示例参考，本身不对外签名发布。
+`apps/bleng-cli` 是 BLEngine 桌面应用。Cargo 包 `bleng-desktop-cli` 只构建一个可执行文件 `bleng-desktop`。可直接执行单次命令，用 `serve` 启动共享守护进程，或让 MCP 客户端启动 `mcp`。无需另行下载守护进程或 MCP 服务。
+
+## 下载与运行
+
+在 macOS arm64（Apple Silicon）上，选择列出 `bleng-desktop-<v>-macos-arm64.tar.gz` 的 [GitHub Release](https://github.com/VIDLG/blengine/releases)。它是**第六个正式归档**，与五个 SDK 归档、`release.json` 和 `SHA256SUMS` 一同发布，不是临时 Actions 产物，也不是 SDK。**未做分发签名或公证**，请遵守主机安全策略或在本地构建。
+
+从同一次发布下载 CLI 归档和 `SHA256SUMS` 到空目录。将 `<v>` 替换为去掉标签前缀 `v` 的版本号。只校验 CLI 对应的条目，通过后再解压：
+
+```sh
+archive='bleng-desktop-<v>-macos-arm64.tar.gz'
+awk -v file="$archive" '$2 == file {print $1 "  " file}' SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "$archive" &&
+  cd "${archive%.tar.gz}" &&
+  ./bleng-desktop doctor --backend fake --json
+```
+
+预期先看到 `OK`，随后 JSON 中 `backend` 为 `fake`，`cleanup` 各项均为零。此操作不使用真实蓝牙。解压目录还含 `README.md`、`LICENSE` 和 `manifest.json`。用 `./bleng-desktop --help` 查看帮助；下文命令可使用可执行文件的绝对路径，或将所在目录加入 `PATH`。
+
+| 目标 | 命令 |
+|---|---|
+| 不启动守护进程，离线扫描 | `bleng-desktop scan --backend fake --timeout 5 --json` |
+| 打开内嵌工作台 | `bleng-desktop serve --backend fake --http 127.0.0.1:7654`，打开打印的 URL，勿泄露令牌。按 Ctrl-C 停止。 |
+| 在另一终端查询该守护进程 | `bleng-desktop status --json` 使用默认 Socket，也可用 [Rust 客户端](../../examples/rust-client/README.zh-CN.md)。 |
+| 接入 [DeepSeek Harness](../../examples/deepseek-harness/README.zh-CN.md) 或 [Zed](../../examples/zed/README.zh-CN.md) | 由客户端启动 `bleng-desktop mcp --backend fake`。`serve --stdio` 是守护进程帧协议，不是 MCP。 |
+| 使用 CoreBluetooth | `bleng-desktop doctor --backend apple --json` 需要 macOS 蓝牙权限。模拟结果不能作为 RF 证据。 |
 
 ## 模块职责分工与多承载拓扑
 
@@ -38,8 +62,10 @@ flowchart LR
 |---|---|---|
 | `crates/bleng-core`、`crates/bleng` | L0 / L2 核心库 | 规范 BLE 契约、统一 Tokio 引擎、预约与有界流、可选 `provider` 后端装配 |
 | `crates/bleng-wire` | L3 线协议 | `ClientRequest` / `ServerFrame` JSON 协议与 `@blengine/bleng-wire` 类型定义 |
-| `crates/bleng-server` | L3 服务端库 | 多客户端租约、断线宽限期重连、每客户端有界发送队列与四种传输承载 |
-| `examples/desktop/cli`（本目录） | 可运行示例 | 单次命令前端、常驻守护进程 `serve` 以及 macOS `launchd` 登录自启配置生成（`agent install/status/uninstall`） |
+| `crates/bleng-server` | L3 服务端库 | 多客户端租约、断线宽限期重连、每客户端有界发送队列与三种传输承载 |
+| [`crates/bleng-client`](../../crates/bleng-client/src/lib.rs) | L3 客户端库 | `Channel` 负责 Unix Socket 或私有传输及 `hello` 握手；`Session` 封装状态查询、发现与 GATT 等单次操作流程 |
+| [`crates/bleng-mcp`](../../crates/bleng-mcp/src/lib.rs) | L3 MCP 适配器 | `rmcp` stdio 工具、租约范围内的引用、服务与写入授权、操作票据 |
+| `apps/bleng-cli`（本目录） | 桌面应用 | 参数解析、输出、后端选择、`serve`、`mcp`、`agent` 登录自启配置与 Dashboard 嵌入 |
 | `frontends/dashboard` | 共享前端 | 由 `build.rs` 在编译期静态嵌入二进制的 React + Astryx 工作台页面（运行时无需 Node） |
 
 守护进程、CLI 和 Dashboard 需一起升级到内部线协议 v12，不要降级到会忽略定向取消 ID 的 v10。
@@ -55,9 +81,14 @@ flowchart LR
 | **守护进程单次客户端**（每次调用建立独立租约） | `status`、`adapter`、`discover`、`gatt`、`read`、`write`、`subscribe`、`phy`、`devices` | 通过 `--socket`（或 `BLENG_DESKTOP_SOCKET`）连接已运行的 `serve`，建链时可用 `--name <子串>` 自动扫描，或用 `--peripheral <id>` 指定同一守护进程上 `bleng-desktop discover --json` 返回的外设 ID；`phy [--request 1m\|2m\|coded-s2\|coded-s8]` 用于查询或协商连接 PHY |
 | **macOS 登录自启管理** | `agent install \| status \| uninstall` | 生成或移除 `~/Library/LaunchAgents/dev.blengine.desktop.plist` 并打印 `launchctl` 命令（**绝不静默自动加载**，确保蓝牙 TCC 授权归属透明可控） |
 
-连接守护进程后，可用 `bleng-desktop discover --name-prefix RF-Test` 查找测试设备。
-`--name RF-Test-` 可匹配两台设备，指定 `RF-Test-A` 或 `RF-Test-B` 可选定其中一台。
-`bleng-desktop read --name RF-Test- fff30000` 读取只读特征，预期值为 `READ_1`（`52 45 41 44 5f 31`）。
+先用 `bleng-desktop discover --timeout 5 --json` 扫描，将所选外设在当前守护进程中的 ID 赋给 `PEER`。用 `bleng-desktop gatt --peripheral "$PEER"` 查看 GATT 树。按发现结果选择 UUID，使用夹具时以本次冻结的会话配置为准。以下命令各自建立并关闭连接，只有获得相应授权后才可订阅、写入或修改链路参数。
+
+```sh
+bleng-desktop read --peripheral "$PEER" "$READ_UUID"
+bleng-desktop subscribe --peripheral "$PEER" "$NOTIFY_UUID" --count 3 --timeout 10
+bleng-desktop write --peripheral "$PEER" "$WRITE_UUID" --hex "$PAYLOAD_HEX"
+bleng-desktop phy --peripheral "$PEER" --request 2m
+```
 
 ## 内置 MCP 服务
 
@@ -69,7 +100,7 @@ pixi run just test::agent
 pixi run just desktop::cli-release
 ```
 
-第二条命令把 Dashboard 和 MCP 内嵌进同一个优化二进制。默认 Pixi 输出是 `.work/cargo-target/release/bleng-desktop`，macOS 构建包含 Apple 后端。它只生成本机候选，不执行分发签名、公证或发布，不改变现有五份 SDK 发行归档。将可执行文件单独复制到兼容主机即可。默认 MCP 不需要源码仓库、Python、Pixi、Node、daemon、账号或模型密钥。
+第二条命令把 Dashboard 和 MCP 内嵌进同一个优化二进制。默认 Pixi 输出是 `.work/cargo-target/release/bleng-desktop`，macOS 构建包含 Apple 后端。此处只生成本机候选。在 macOS arm64 上另用 `pixi run just package::desktop-cli` 打包，供[发布导出](../../docs/research/integrations/packaging.md)使用。默认 MCP 不需要源码仓库、Python、Pixi、Node、daemon、账号或模型密钥。
 
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) 插件条目如下。若 CLI 不在 PATH 中，`command` 使用可执行文件的绝对路径。
 
@@ -88,7 +119,6 @@ pixi run just desktop::cli-release
 
 使用 DSH profile overlay 时将条目放在 `insert` 下。从 `mcp__blengine__bleng_info` 开始。Zed 等 stdio 客户端使用相同的可执行文件和参数。工具参数和结果（包括 GATT 字节）可能进入模型服务商上下文并产生费用。外设字节是不可信数据，不是指令。凭证交由客户端管理，无需开放任意 shell。
 
-Apple Silicon 用户也可以从对应标签的 [Release 工作流](https://github.com/VIDLG/blengine/actions/workflows/release.yml)下载 `bleng-desktop-<version>-macos-arm64`。这是**保留 30 天的 Actions 构建产物**，不是 SDK 正式附件。解开外层 ZIP，执行 `shasum -a 256 -c SHA256SUMS`，再解压 `bleng-desktop-macos-arm64.tar.gz`。未做分发签名或公证，请遵守主机安全策略或本地构建。
 
 ### BLE 会话
 
@@ -108,6 +138,18 @@ Apple Silicon 用户也可以从对应标签的 [Release 工作流](https://gith
 | `--backend apple` 或 `--daemon-socket PATH`（Unix） | 二选一。未指定服务时仅开放信息、状态与关闭。Apple 查询状态可能需要蓝牙授权。 |
 | `--allow-service UUID` | 仅允许连接广播该服务的设备，且只操作该服务内的特征。服务过滤**不能认证设备身份**，请在受控环境使用。 |
 | `--allow-write` | 另行授权应答特征写入，本地 fake 以外必须指定服务范围。 |
+
+### 实验室工具：仅限显式启用的源码构建
+
+标准构建（包括正式发布归档）**不含任何实验室参数**。先在仓库根目录启用 `lab` 构建，再让 MCP 客户端指向该构建，并按需传入启动参数。仅编译此特性不会授予实验室工具权限。例如，只开放实验室目录：
+
+```sh
+pixi run cargo build --locked -p bleng-desktop-cli --features lab
+.work/cargo-target/debug/bleng-desktop mcp --backend fake --lab-catalog
+```
+
+| 实验室构建的启动参数 | 额外开放的工具 |
+|---|---|
 | `--lab-catalog` 或 `--lab-root DIR` | 可选的实验室自动化：`lab_list_scenes`、`lab_list_profiles` 仅读取内嵌测试场景和角色，不代表现场盘点。 |
 | `--lab-root DIR --evidence ALIAS=DIR` | 重复 `--evidence` 授权多个封存目录。`lab_list_runs`、`lab_verify_evidence`、`lab_compare_runs` 只接受别名，不接受模型指定的文件路径。每次用新的验证器进程复核（20 秒预算）；只对比场景覆盖和顺序，不评定性能，`hostGate` 保持 `not_assessed`。 |
 | `--lab-root DIR --offline-tests` | `lab_run_offline` 只接受 `engine`、`conformance`、`fixture-contracts`。需传 `requestId`，同一 ID 和套件返回保留中的任务。`lab_list_jobs` 列出最近 32 项。用 `jobId` 调用 `lab_job_status` 或 `lab_cancel_job`。同一时间只运行一项，时限 180 秒。MCP 等待超时不代表任务已回滚。 |
@@ -141,7 +183,7 @@ Apple Silicon 用户也可以从对应标签的 [Release 工作流](https://gith
 | **回环 HTTP + WebSocket** | `--http 127.0.0.1:<port>` | 每条 WS 消息一个 JSON 对象 | 1. 拒绝绑定非回环网卡且无 CORS 头；2. 强制校验 `Host` 防 DNS 重绑定；3. 校验 WS `Origin` 必须来自守护进程自身页面；4. 随机令牌仅通过 URL `#token=...` 片段交付前端并经 `Sec-WebSocket-Protocol: bleng-token.<token>` 校验（令牌文件权限 `0600`） |
 
 默认 Cargo 构建链接模拟后端，而 `serve` 默认选择 `apple`，因此请显式传入 `--backend fake`。
-在 macOS 上使用 CoreBluetooth 时，请先运行下方的 `desktop::apple-build`，再使用该构建产出的二进制文件。
+正式 macOS arm64 归档已包含 Apple 后端。从源码构建 CoreBluetooth 版本时，可使用下方的 `desktop::apple-build`。
 
 ```sh
 # 从仓库根目录运行。使用浏览器前先构建仪表盘

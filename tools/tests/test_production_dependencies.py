@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # Tests, reports, and Just/CI validation commands may use spikes. These roots are production
 # source/dependency surfaces and must remain consumable without the exploratory tree.
 PYTHON_ROOTS = (
+    ROOT / "apps",
     ROOT / "tools",
     ROOT / "examples",
     ROOT / "frontends",
@@ -19,6 +20,7 @@ PYTHON_ROOTS = (
     ROOT / "tests/consumers",
 )
 RUST_ROOTS = (
+    ROOT / "apps",
     ROOT / "backends",
     ROOT / "crates",
     ROOT / "examples",

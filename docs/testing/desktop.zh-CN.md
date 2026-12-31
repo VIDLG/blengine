@@ -2,7 +2,7 @@
 
 [English](desktop.md) · [简体中文](desktop.zh-CN.md)
 
-本文汇总桌面 CLI/守护进程（`examples/desktop/cli`）、共享 Web 调试面板（`frontends/dashboard`）、Tauri 2 插件（`integrations/tauri-plugin-bleng`）、Tauri 最小示例（`examples/tauri-quickstart`）以及 Tauri 自动化工作台（`tests/consumers/tauri-bleng`）的构建与验证命令。
+本文汇总桌面 CLI/守护进程（`apps/bleng-cli`）、共享 Web 调试面板（`frontends/dashboard`）、Tauri 2 插件（`integrations/tauri-plugin-bleng`）、Tauri 最小示例（`examples/tauri-quickstart`）以及 Tauri 自动化工作台（`tests/consumers/tauri-bleng`）的构建与验证命令。
 
 ## 组件分工、二进制与环境变量速查
 
@@ -19,12 +19,13 @@ flowchart LR
 
 | 组件表面 | 目录路径 | 二进制 / 应用标识符 | 嵌入的前端资源 |
 |---|---|---|---|
-| **桌面 CLI 与守护进程** | [`examples/desktop/cli`](../../examples/desktop/README.zh-CN.md) | `bleng-desktop`（`launchd`: `dev.blengine.desktop`） | [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) |
+| **桌面 CLI 与守护进程** | [`apps/bleng-cli`](../../apps/bleng-cli/README.zh-CN.md) | `bleng-desktop`（`launchd`: `dev.blengine.desktop`） | [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) |
 | **浏览器消费者 E2E** | [`tests/consumers/desktop`](../../tests/consumers/desktop/README.zh-CN.md) | Playwright Chrome 测试套件 | 连接 `bleng-desktop serve` |
 | **Tauri 2 插件与前端包** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.zh-CN.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` | 无（纯适配层） |
 | **Tauri 快速开始示例** | [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.zh-CN.md) | `bleng-tauri-quickstart`（`dev.blengine.quickstart`） | 独立极简 `ui/dist` |
 | **Tauri 自动化工作台** | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md) | `bleng-desktop-window`（`dev.blengine.workbench`） | [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) |
 
+- **发布构建**：`bleng-desktop-cli` 只构建一个 `bleng-desktop` 可执行文件。[macOS arm64 归档](../../apps/bleng-cli/README.zh-CN.md#下载与运行)内嵌 Dashboard 和 MCP，未做分发签名或公证，不含实验室参数。`mcp` 与 `serve --stdio` 使用不同协议。
 - **环境变量契约**：`BLENG_DESKTOP_BACKEND`（取 `fake` 或 `apple`，未知值直接以退出码 `2` 报错拒绝静默回退）与 `BLENG_DESKTOP_SOCKET`（`serve` 与 CLI 子命令共享的默认 Unix Socket 路径）。
 - **独立 Cargo Workspace 隔离**：`integrations/tauri-plugin-bleng`、`examples/tauri-quickstart` 与 `tests/consumers/tauri-bleng` 各自拥有独立 `Cargo.toml`，避免 Tauri 庞大依赖树污染根 `Cargo.lock`。
 - **Apple 链接产物目录隔离**：开启 `--features apple-backend` 的构建分别输出至 `.work/cargo-target/apple`（CLI）与 `.work/cargo-target/tauri-apple`（工作台），防止日常无 feature 构建覆盖带真实蓝牙后端的二进制。

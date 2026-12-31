@@ -24,7 +24,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 #[cfg(unix)]
 mod agent;
 #[cfg(unix)]
-mod client;
+use bleng_client as client;
 mod mcp;
 mod signal;
 #[cfg(unix)]

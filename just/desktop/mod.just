@@ -1,4 +1,4 @@
-# Desktop daemon sample (`bleng-desktop` CLI + `serve`) and shared Dashboard UI.
+# Desktop CLI and daemon (`bleng-desktop` CLI + `serve`) and shared Dashboard UI.
 # The Tauri window/mobile lane lives in `just/tauri`.
 set working-directory := "../.."
 
@@ -8,15 +8,15 @@ apple_target_dir := target_dir + "/apple"
 
 # Type-check the desktop wire, engine, server, and CLI crates for every target.
 check:
-    cargo check -p bleng-wire -p bleng -p bleng-server -p bleng-desktop-cli --all-targets
+    cargo check -p bleng-wire -p bleng -p bleng-server -p bleng-client -p bleng-mcp -p bleng-desktop-cli --all-targets
 
 # Run desktop wire, engine, server, and CLI unit tests (fake backend, no radio).
 test:
-    @python -m tools.io.run_quiet --test .work/logs/desktop-test.log -- cargo test -p bleng-wire -p bleng -p bleng-server -p bleng-desktop-cli
+    @python -m tools.io.run_quiet --test .work/logs/desktop-test.log -- cargo test -p bleng-wire -p bleng -p bleng-server -p bleng-client -p bleng-mcp -p bleng-desktop-cli
 
 # Lint the desktop wire, engine, server, and CLI crates with `-D warnings`.
 lint:
-    cargo clippy -p bleng-wire -p bleng -p bleng-server -p bleng-desktop-cli --all-targets --no-deps -- -D warnings
+    cargo clippy -p bleng-wire -p bleng -p bleng-server -p bleng-client -p bleng-mcp -p bleng-desktop-cli --all-targets --no-deps -- -D warnings
 
 # Type-check `bleng` with the Rust CoreBluetooth Apple backend enabled.
 check-apple:

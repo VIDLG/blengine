@@ -1,0 +1,17 @@
+- insert:
+    - id: mcp-blengine
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: blengine
+        transport: stdio
+        command: bleng-desktop
+        args:
+          - mcp
+          - --daemon-socket
+          - REPLACE_WITH_ABSOLUTE_SOCKET_PATH
+          - --allow-service
+          - REPLACE_WITH_APPROVED_SERVICE_UUID
+        toolCallTimeoutMs: 60000
+        failOnStartupError: true
+        reconnect:
+          enabled: false

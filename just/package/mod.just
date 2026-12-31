@@ -26,6 +26,11 @@ maven:
 apple:
     python -m tools.packaging.dist swiftpm --source .work/staged/apple-bleng --dist {{ quote(dist_root) }}
 
+# Stage a trusted, already built Apple Silicon CLI after checking its MCP identity.
+[macos]
+desktop-cli binary=".work/cargo-target/release/bleng-desktop":
+    python -m tools.packaging.dist desktop-cli --binary {{ quote(binary) }} --dist {{ quote(dist_root) }}
+
 # Build the packed Apple SwiftPM tree outside the checkout without signing or booting a simulator.
 [macos]
 apple-smoke:
@@ -58,7 +63,7 @@ gate: test
 list:
     python -m tools.packaging.dist list {{ quote(dist_root) }}
 
-# Export the five public release archives, `SHA256SUMS`, `release.json`, and `RELEASE.md`.
+# Export all five SDK archives, the macOS CLI, `SHA256SUMS`, `release.json`, and `RELEASE.md`.
 release:
     python -m tools.packaging.dist release {{ quote(dist_root) }}
 

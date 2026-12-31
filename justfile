@@ -7,7 +7,7 @@ mod apple "just/apple/mod.just"
 # Reviewed ABI snapshots, parity, freeze inventory, and closed-loop checklist.
 mod binding "just/binding/mod.just"
 
-# Desktop daemon/CLI sample and the shared dashboard (macOS-first).
+# Desktop CLI, daemon, MCP and the shared dashboard (macOS-first).
 mod desktop "just/desktop/mod.just"
 
 # Local workstation utilities (toolchain report, sccache, `.work/` hygiene).

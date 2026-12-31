@@ -4,7 +4,7 @@
 
 Typed BLE Central for a Tauri webview. One Rust engine owns every operation; this package is the
 plugin's JavaScript face, and every command lands on `bleng::Bleng` — the same unified engine
-the desktop sample (`bleng-desktop`, the CLI and its `serve` mode) uses.
+the `bleng-desktop` CLI uses for both one-shot commands and `serve`.
 
 > This is the English mirror of [`API.zh.md`](API.zh.md). Both files are pinned by
 > `tools/tests/tauri/test_api_docs.py`: every command in [`commands.txt`](commands.txt) must

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 #: The inputs that decide what `just package::*` exports.
 RELEASE_PATH = (
     ROOT / "tools" / "packaging" / "dist.py",
+    ROOT / "tools" / "packaging" / "desktop_cli.py",
     ROOT / "tools" / "packaging" / "release_assets.py",
     ROOT / "tools" / "tests" / "packaging" / "test_dist_consumer.py",
     ROOT / "tools" / "packaging" / "android_aar.py",
@@ -130,6 +131,45 @@ class PackageBoundaryTests(unittest.TestCase):
                 )
                 self.assertNotIn("tools.packaging.apple_uniffi", text)
                 self.assertNotIn("--bleng", text)
+
+    def test_release_publishes_the_cli_exercised_on_apple_silicon(self) -> None:
+        path = ROOT / ".github/workflows/release.yml"
+        jobs = yaml.safe_load(path.read_text("utf-8"))["jobs"]
+        apple = jobs["build-apple"]
+        cli = next(step for step in apple["steps"] if step.get("id") == "cli")
+        self.assertEqual(cli["env"]["BLENG_DIST"], "dist-apple")
+        commands = cli["run"]
+        build = commands.index("just desktop::cli-release")
+        test = commands.index(
+            "cargo test --locked --release -p bleng-desktop-cli --features apple-backend --test cli_mcp"
+        )
+        pin = commands.index(
+            'cp .work/cargo-target/release/bleng-desktop "${BLENG_TEST_CLI}"'
+        )
+        self.assertLess(build, pin)
+        self.assertLess(pin, test)
+        self.assertLess(
+            test, commands.index('just package::desktop-cli "${BLENG_TEST_CLI}"')
+        )
+        self.assertNotIn("lab", commands)
+        self.assertIn("steps.cli.outputs.sha256", apple["outputs"]["cli_sha256"])
+        steps = jobs["publish"]["steps"]
+        verify = next(step for step in steps if "CLI_SHA256" in step.get("env", {}))
+        self.assertIn(
+            "needs.build-apple.outputs.cli_sha256", verify["env"]["CLI_SHA256"]
+        )
+        self.assertIn("tools.packaging.dist verify dist --complete", verify["run"])
+        self.assertIn("${CLI_SHA256}", verify["run"])
+        self.assertIn("sha256sum -c -", verify["run"])
+        publish = next(
+            step for step in steps if "action-gh-release" in step.get("uses", "")
+        )
+        self.assertLess(steps.index(verify), steps.index(publish))
+        self.assertTrue(publish["with"]["fail_on_unmatched_files"])
+        self.assertIn(
+            "/bleng-desktop-${{ needs.validate.outputs.version }}-macos-arm64.tar.gz",
+            publish["with"]["files"],
+        )
 
     def test_release_path_names_the_shipped_image(self) -> None:
         combined = "\n".join(path.read_text(encoding="utf-8") for path in RELEASE_PATH)

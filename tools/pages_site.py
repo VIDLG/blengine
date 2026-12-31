@@ -52,6 +52,10 @@ def _release_cards(version: str) -> str:
             "Local Maven repository for React Native and Flutter. Extract it and point Gradle at repo/ to resolve dev.blengine:bleng.",
             "React Native 和 Flutter 共用的本地 Maven 仓库。解压后在 Gradle 中配置 repo/ 目录以解析 dev.blengine:bleng。",
         ),
+        release_assets.DESKTOP: (
+            "Apple Silicon CLI with BLE daemon, Dashboard and MCP over stdio.",
+            "Apple Silicon 命令行工具，内置 BLE 守护进程、Dashboard 和 MCP stdio。",
+        ),
         release_assets.APPLE: (
             "SwiftPM downloads and verifies this shared binary for React Native iOS and Flutter iOS and macOS.",
             "React Native iOS 和 Flutter iOS、macOS 共用的静态库，由 SwiftPM 自动下载并校验。",
@@ -301,7 +305,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
         <button class="tab-btn active" type="button" data-tab="rn">React Native</button>
         <button class="tab-btn" type="button" data-tab="flutter">Flutter</button>
         <button class="tab-btn" type="button" data-tab="tauri">Tauri 2</button>
-        <button class="tab-btn" type="button" data-tab="cli">Desktop CLI / Daemon</button>
+        <button class="tab-btn" type="button" data-tab="cli">Desktop CLI / MCP</button>
       </div>
 
       <div id="tab-rn" class="tab-pane active">
@@ -345,10 +349,12 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
 
       <div id="tab-cli" class="tab-pane">
         <div class="code-bar">
-          <span><code>bleng-desktop</code> (UDS / stdio / Loopback HTTP+WebSocket Dashboard)</span>
+          <span><code>bleng-desktop</code> (MCP / UDS / stdio / Loopback HTTP+WebSocket Dashboard)</span>
           <div class="code-links">
-            <a href="{REPO_URL}/blob/main/examples/desktop/README.md">README.md</a>
-            <a href="{REPO_URL}/blob/main/examples/desktop/README.zh-CN.md">README.zh-CN.md</a>
+            <a href="{REPO_URL}/blob/main/apps/bleng-cli/README.md">README.md</a>
+            <a href="{REPO_URL}/blob/main/apps/bleng-cli/README.zh-CN.md">README.zh-CN.md</a>
+            <a href="{REPO_URL}/tree/main/examples/deepseek-harness">DSH</a>
+            <a href="{REPO_URL}/tree/main/examples/zed">Zed</a>
             <button class="copy-btn" type="button">Copy</button>
           </div>
         </div>

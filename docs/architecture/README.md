@@ -31,7 +31,10 @@ flowchart TD
     FFI --> Engine[Bleng]
     Webview[Tauri WebView] --> Plugin[tauri-plugin-bleng]
     Plugin --> Engine
-    Client[Desktop client] --> Server[bleng-server and bleng-wire]
+    Agent[DSH or Zed] --> MCP[bleng-mcp]
+    MCP --> Client[bleng-client]
+    Commands[Desktop commands] --> Client
+    Client --> Server[bleng-server and bleng-wire]
     Server --> Engine
     Engine --> Owner[RuntimeOwner and BlengActor]
     Owner --> Gate[BackendGate]
@@ -53,6 +56,8 @@ flowchart TD
 | L3 integration | [FFI](../../crates/bleng-ffi/src/central.rs) · [Tauri](../../integrations/tauri-plugin-bleng/src/lib.rs) · [Server](../../crates/bleng-server/src/serve/mod.rs) · [Wire](../../crates/bleng-wire/src/lib.rs) | Foreign handles, webview operation tables, client leases and transport encoding. Tauri calls Rust in process. The desktop service manages multiple clients. |
 
 **Where should an abstraction live?** A limit shared by the engine and both backends belongs in the L0 contract. The backend kit owns the queue algorithm. L2 still checks whether the request belongs to the current session. L1 declares whether the platform can distinguish read replies and notification snapshots. L0 owns [the conflict matrix](../../crates/bleng-core/src/contract/capabilities.rs). Both L1 and L2 apply it using the facts each layer owns. The webview operation table belongs to Tauri. Ask which component has the facts to decide before sharing code.
+
+The [CLI](../../apps/bleng-cli/) assembles one `bleng-desktop` binary. Its [MCP adapter](../../crates/bleng-mcp/) and one-shot daemon commands share the [client channel](../../crates/bleng-client/src/channel.rs). Only the server owns BLE leases. An MCP `deviceRef` is a scoped reference, not a platform ID or proof of device identity.
 
 ## Which files should I change?
 

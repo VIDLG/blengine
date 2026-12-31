@@ -4,7 +4,7 @@
 
 ## 0. 包标识与发布文件名
 
-已发布的 `v0.3.0` 附件保持原样。从下一次 GitHub Release 起，包标识不变，公开附件为以下五个归档及 `SHA256SUMS`、`release.json`。`<v>` 是根目录 [`VERSION`](../../../VERSION) 中的版本号，不含 Git 标签前缀 `v`。
+已发布的 `v0.3.0` 附件保持原样。从下一次 GitHub Release 起，包标识不变，公开附件为以下六个归档（五个 SDK、一个独立 CLI）及 `SHA256SUMS`、`release.json`。`<v>` 是根目录 [`VERSION`](../../../VERSION) 中的版本号，不含 Git 标签前缀 `v`。
 
 | 包标识或目标 | 公开归档 | 内容 |
 |---|---|---|
@@ -13,8 +13,9 @@
 | [`flutter_bleng`](../../../integrations/flutter-bleng/pubspec.yaml) | `flutter_bleng-<v>.tar.gz` | Flutter 插件（`publish_to: none`），iOS 和 macOS 的 SwiftPM 产品名为 `flutter-bleng` |
 | `dev.blengine:bleng` | `bleng-android-maven-<v>.tar.gz` | RN 和 Flutter 共用的 Maven 仓库。精简 AAR 含 `libbleng_ffi.so`、Java 接缝与生命周期支持 |
 | `BlengFfiNative` | `BlengFfiNative-<v>.xcframework.zip` | RN 和 Flutter 的 SwiftPM 清单直接引用的静态二进制目标 |
+| [`bleng-desktop`](../../../apps/bleng-cli/README.zh-CN.md) | `bleng-desktop-<v>-macos-arm64.tar.gz` | Cargo 包 `bleng-desktop-cli` 的唯一可执行文件，含 Dashboard 与 MCP，无分发签名或公证 |
 
-`package::all` 只打包表中前三项。开发包沿用包名建目录，`dist/@blengine/<name>/<version>/` 下保留 pnpm 原生文件名 `blengine-react-native-bleng-<v>.tgz` 和 `blengine-tauri-bleng-<v>.tgz`，仅在发布导出时去掉 `blengine-` 前缀。原生目录沿用 `dist/bleng-android/<version>/` 与 `dist/bleng-apple/<version>/`。详见[打包布局](packaging.md)。
+`package::all` 只打包表中前三项。开发包沿用包名建目录，`dist/@blengine/<name>/<version>/` 下保留 pnpm 原生文件名 `blengine-react-native-bleng-<v>.tgz` 和 `blengine-tauri-bleng-<v>.tgz`，仅在发布导出时去掉 `blengine-` 前缀。原生目录沿用 `dist/bleng-android/<version>/` 与 `dist/bleng-apple/<version>/`。CLI 由 `package::desktop-cli` 打包到 `dist/bleng-desktop/<version>/`。详见[打包布局](packaging.md)。
 
 | 用途 | 名称与使用范围 |
 |---|---|
@@ -117,7 +118,7 @@ api-snapshots。所以**不改**，并在这一层显式声明 "engine word = co
 | 取证 App 与通知命名空间 | `dev.blengine.formal[-rn|-host]`、`dev.blengine.native-hil`、`dev.blengine.fixture.*` |
 | Tauri workbench / quickstart | `dev.blengine.workbench` / `dev.blengine.quickstart`（`tauri.conf.json`、Android `namespace`/`applicationId`、iOS bundle） |
 | Tauri 插件的 Android 半 | Kotlin 包与 Gradle `namespace` 为 `dev.blengine.bleng`（插件是包，不是 App）；**没有** Kotlin↔Rust JNI 符号（app 目录走 Tauri `app.path()`）；真正的 JNI 面是平台 seam 的 `Java_dev_blengine_blehub_rust_BleHubSeam_*` |
-| 桌面样例的 launchd job | `dev.blengine.desktop` |
+| 桌面 CLI 的 launchd job | `dev.blengine.desktop` |
 
 **刻意保留的引擎身份**（不是遗漏）：Kotlin 引擎包 `dev.blehub.*`、`dev.bleng*`/`dev.bleng_supervisor` UniFFI
 绑定包、`BleHubUniFfi`，以及**运行时标签**——`dev.blehub.apple.*` / `dev.blehub.rn.*` 的 CoreBluetooth

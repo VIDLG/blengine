@@ -3,8 +3,8 @@
 [English](API.md) · [简体中文](API.zh.md)
 
 面向 Tauri webview 的类型化 BLE Central。每个操作都由同一个 Rust 引擎拥有；本包是插件的
-JavaScript 门面，每个命令都落在 `bleng::Bleng` 上——与桌面示例（`bleng-desktop`，CLI 及其
-`serve` 模式）使用的同一个统一引擎。
+JavaScript 门面，每个命令都落在 `bleng::Bleng` 上——与 `bleng-desktop` 的单次命令和
+`serve` 模式使用同一引擎。
 
 > 这是 [`API.md`](API.md) 的中文镜像。两份文件由 `tools/tests/tauri/test_api_docs.py`
 > 钉住：[`commands.txt`](commands.txt) 里的每个命令都必须出现在两份副本里，章节结构也必须一致，

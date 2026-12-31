@@ -21,7 +21,7 @@
 - **`just react-native::*`**：`ubrn-generated-check`、正式消费者类型与组件测试、R8 混淆验证、iOS/Android 原生桥接门禁与 TypeDoc 站点检查。
 - **`just flutter::*`**：`generated-check`、离线全套门禁（`gate`：绑定新鲜度 + 三个工程 `dart analyze --fatal-infos` + 单测/组件测试）、macOS 应用链接检查（`consumer-macos-build`）与独立 dylib 测试（`macos-smoke`）、Android R8 混淆 DEX 接缝审计（`consumer-android-minify`）及 iOS 真机自动签名构建（`consumer-ios-device-build`）。
 - **`just tauri::*`**：Tauri 插件与 workbench/quickstart 门禁及桌面射频冒烟（`gate`、`scenes`、`apple-*`、`android-*`、`ios-*`）。
-- **`just desktop::*`**：桌面 CLI/守护进程（`examples/desktop/cli`）、共享 `frontends/dashboard` 构建校验与 Playwright 真实 Chrome E2E（`desktop-e2e`）。
+- **`just desktop::*`**：桌面 CLI/守护进程（`apps/bleng-cli`）、共享 `frontends/dashboard` 构建校验与 Playwright 真实 Chrome E2E（`desktop-e2e`）。
 - **`just android::*` / `just apple::*` / `just peripheral::*` / `just dev::*`**：SDK/签名预检、陈旧租约回收、独立 **nRF52840 Rust/Embassy（`nrfix`）** 外设体检及 `.work/` 维护（`dev::work-*`）。
 - **`just package::*`**：本地 `dist/` 交付包构建、新鲜度与下游安装冒烟（`all`、`maven`、`apple`、`verify`、`stale`、`smoke`、`gate`、`release`、`bump-version`、`version-check`）。
 
@@ -39,9 +39,9 @@ Rust、Dashboard、跨端契约、React Native 宿主、Flutter、打包和工�
 
 `verify` 包含 `package::gate`，它运行打包测试并校验已有产物，允许 `dist/` 为空。按 [v0.3.0 之后的布局](../../README.zh-CN.md#发布包下载)，`pixi run just package::smoke` 先运行 `package::all` 打包 React Native、Tauri guest 和 Flutter，再仅安装 `dist/@blengine/<name>/<version>/` 下保留 pnpm 原生 `blengine-` 前缀的两个开发用 npm 归档。检查 guest 的生成类型能否在没有仓库源码别名和独立 core 包的情况下解析。
 
-[Linux 打包 CI](../../.github/workflows/packages.yml) 检查三个开发包是否与当前输入一致。它在独立的 `BLENG_DIST` 中运行 `package::tauri-guest`，无需 Apple 输入即可检查导出与校验和。[发布 CI](../../.github/workflows/release.yml) 先获取原生产物，再完整导出。核对五个归档及 `SHA256SUMS`、`release.json`，对导出的两个 npm 归档运行 `package::release-smoke`。两种 npm 冒烟测试均不覆盖 Tauri Rust 插件或原生链接。
+[Linux 打包 CI](../../.github/workflows/packages.yml) 检查三个开发包是否与当前输入一致。它在独立的 `BLENG_DIST` 中运行 `package::tauri-guest`，无需 Apple 输入即可检查导出与校验和。[发布 CI](../../.github/workflows/release.yml) 先获取原生产物，再完整导出。核对六个归档（五个 SDK 归档与 `bleng-desktop-<v>-macos-arm64.tar.gz`）及 `SHA256SUMS`、`release.json`。CLI 归档摘要须与 macOS 任务一致；该任务验证标准构建的 fake MCP 握手并检查其不含实验室参数。对导出的两个 npm 归档运行 `package::release-smoke`。两种 npm 冒烟测试均不覆盖 Tauri Rust 插件或原生链接。
 
-[托管 macOS CI](../../.github/workflows/ci.yml) 执行软件检查。CI 和发布工作流均构建并审计无签名 Apple 包，运行 `package::apple-smoke` 验证 iOS Simulator 和 macOS。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试，Apple 原生发布附件只有 XCFramework ZIP。须核对 RN iOS 与 Flutter iOS、macOS 发布清单锁定同一 ZIP 和校验和，并检查 Flutter 两端的生成锚点。开发签名、真机测试与持租约的 RF 运行留在私有受管 Mac 上。详见 [Apple 门禁地图](apple.zh-CN.md)。
+[托管 macOS CI](../../.github/workflows/ci.yml) 执行软件检查。CI 和发布工作流均构建并审计无签名 Apple 包，运行 `package::apple-smoke` 验证 iOS Simulator 和 macOS。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试，Apple 原生 SDK 发布附件只有 XCFramework ZIP。须核对 RN iOS 与 Flutter iOS、macOS 发布清单锁定同一 ZIP 和校验和，并检查 Flutter 两端的生成锚点。开发签名、真机测试与持租约的 RF 运行留在私有受管 Mac 上。详见 [Apple 门禁地图](apple.zh-CN.md)。
 
 在 macOS 上先打包同一版本的 Flutter 和 Apple 产物，再运行 `pixi run just flutter::macos-archive-smoke`。它在仓库外创建临时应用，离线构建 Debug 和 Release，按架构核对打包锚点和动态查找所需符号。
 

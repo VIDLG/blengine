@@ -6,7 +6,7 @@
 
 ## 为什么放在 `tests/consumers/` 而非 `frontends/dashboard`
 
-根据分层规则，`frontends/dashboard` 不能反向依赖 `examples/desktop/cli` 二进制；因此纯前端单测留在 `frontends/dashboard`（`just desktop::web-test`），而拉起真实守护进程与浏览器的全链路验证归属本消费者目录。
+根据分层规则，`frontends/dashboard` 不能反向依赖 [`apps/bleng-cli`](../../../apps/bleng-cli/README.zh-CN.md) 的二进制；因此纯前端单测留在 `frontends/dashboard`（`just desktop::web-test`），而拉起真实守护进程与浏览器的全链路验证归属本消费者目录。
 
 ## 运行命令
 

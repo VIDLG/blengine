@@ -15,7 +15,7 @@ There are exactly two places where code changes language. Everything else is a R
 | React Native Android | JS → generated `ubrn` JSI → Rust (`NativeBlengBridgeModule` installs JSI, passes `Context` to `BlengSeam`, and retains `Central::owner_id`) | `bleng_core::BleBackend` trait impl: `backends/android`, assembled by `Central.nativeAndroid` |
 | React Native iOS | JS → generated `ubrn` JSI → Rust (`NativeBlengBridge.mm` installs JSI and retains `Central::owner_id` across engine teardown) | `bleng_core::BleBackend` trait impl: `backends/apple`, assembled by `Central.nativeApple` |
 | Flutter iOS / macOS / Android | Dart → generated `uniffi-dart` bindings → `bleng-ffi` | `Central.nativeApple` or `Central.nativeAndroid` uses the same Rust backend as RN on that platform |
-| Desktop sample (`bleng-desktop`) | n/a (native binary, `bleng-server` over UDS/stdio/HTTP+WS) | `backends/apple` — a Rust trait object constructed via `bleng::provider` |
+| [Desktop CLI](../../../apps/bleng-cli/README.md) (`bleng-desktop`) | n/a (native binary, `bleng-server` over UDS/stdio/HTTP+WS) | `backends/apple` — a Rust trait object constructed via `bleng::provider` |
 
 So the bottom seam is the simple one on every product lane: a Rust trait implemented in Rust.
 Shared backend infrastructure (`CompletedHistory`, write/notification validation, watchdog, scan

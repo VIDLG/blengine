@@ -36,7 +36,7 @@ function externalizeLayerStatement(): Plugin {
   };
 }
 
-// The build output is embedded into the Rust daemon (`examples/desktop/cli/build.rs`)
+// The build output is embedded into the Rust daemon (`apps/bleng-cli/build.rs`)
 // and into the Tauri window (`frontendDist`), so it must have no inline scripts or
 // inline styles. Astryx is built with `runtimeInjection: false` (StyleX's default in
 // `astryxStylex`), so every rule lands in an emitted stylesheet instead of a runtime

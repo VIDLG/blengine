@@ -5,11 +5,15 @@
 This is what a **daemon** is made of: one BLE owner, one typed protocol, and a policy for more than
 one local client. It ships no binary and embeds no UI.
 
-Why this is a crate and not part of the sample: the *binary* is the sample (`examples/desktop/cli`),
-but the *local server* is a delivery form in its own right — a browser dashboard, a Zed/VSCode
-plugin, or a future `blengd` all need these leases, carriers and queues. The Tauri plugin is the
-counter-example that keeps it honest: an adapter runs *inside* the process and therefore needs
-`bleng`, not this crate.
+[`apps/bleng-cli`](../../apps/bleng-cli/README.md) (package `bleng-desktop-cli`) builds the single
+`bleng-desktop` executable. Its `serve` command supplies the Dashboard and runs this server.
+`serve --stdio` exchanges length-prefixed `bleng-wire` frames, **not MCP**.
+
+On the client side, [`bleng-client`](../bleng-client/src/lib.rs) owns `Channel` (Unix socket or
+private transport and the `hello` handshake) and `Session` (one-shot command flows).
+[`bleng-mcp`](../bleng-mcp/src/lib.rs) uses that client for `bleng-desktop mcp`: its `rmcp` tools
+expose lease-scoped references and enforce service and write permissions. Closing a client lease
+does not shut down a shared daemon.
 
 A front end selects the carriers and supplies an `OwnerSource`. The daemon opens one `Bleng` engine.
 
@@ -71,12 +75,12 @@ flowchart LR
 A front end hands the daemon an `OwnerSource`: `Production(BackendChoice)` for a backend `bleng::provider`
 can build (such as the Rust CoreBluetooth backend on macOS), or `Backend(Arc<dyn BleBackend>, label)` for one
 the caller built — a lab backend, a platform stack a foreign host assembled, or the in-memory double
-the samples and tests pass in. The daemon needs only the backend and the label its report names; it
+a caller can pass in. The daemon needs only the backend and the label its report names; it
 never asks whether the radio is real.
 
 `bleng-server` therefore **carries no test double of its own**. The fake lives in
-`backends/in-memory` (and `testkits/bleng-testkit`), which only samples, consumers and
-dev-dependencies depend on; a production build of this crate cannot reach it.
+`backends/in-memory`. The CLI enables `bleng/in-memory-backend` for `--backend fake`;
+this is an offline option, not RF evidence.
 
 ## What it does not own
 
@@ -89,8 +93,8 @@ process.
 ## Platform boundary
 
 `Daemon::serve_stream`, `serve::serve_stdio` and the re-exported `protocol` are portable.
-The socket carrier (`serve`'s listener loop and `probe_owner`) and the sample CLI client
-(`examples/desktop/cli/src/client.rs`) use Unix sockets. `http` is Unix-gated because its token
+The socket carrier (`serve`'s listener loop and `probe_owner`) and `bleng-client`'s socket
+transport require Unix. `http` is Unix-gated because its token
 file is written with `0600`. **Windows has not been built** — the portability of the portable half is structural,
 not verified.
 

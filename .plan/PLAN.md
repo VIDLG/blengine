@@ -114,9 +114,9 @@ BLEngine 是以 Rust 为核心的跨平台 BLE Central。应用使用统一的 a
 
 **正式扫描契约**（[设计与测试边界](../docs/research/react-native/react-native-bleng-scan-contract.md)）：同步 begin 返回不透明能力，启动 wait/cancel、单个 pending pull、独立 stop 各自结算。Rust 在同一 owner 内投影，不增加第二个 reader/runtime。每次扫描按 64 条广告和 256 KiB 双重限额；溢出明确失败，保留 stop/close 控制，不隐式重试或重启。按 scan 和 owner 校验早到及异步排队事件，关闭撤销旧交付，重复启动拒绝不得撤销已接纳的真实请求。不得为测试增加绕开正式能力的 JS 入口。
 
-### 1.6 发布形态：第一步聚焦跨平台包 + RN / Flutter 共享预编译二进制
+### 1.6 发布形态：五个 SDK 归档与一个 macOS arm64 CLI 归档
 
-**第一步只交付跨平台包及其原生依赖，不发布 App 或独立 Swift/Kotlin SDK。** 已发布的 `v0.3.0` 保持原样。本工作树的布局从下一次 GitHub Release 起生效，包标识不变。完整公开附件为以下五个归档及 `SHA256SUMS`、`release.json`，`<v>` 取自 `VERSION`。
+已发布的 `v0.3.0` 保持原样。从下一次 GitHub Release 起，正式附件为以下**六个归档**（三个框架包、两个共享原生 SDK 归档、一个独立 CLI）及 `release.json`、`SHA256SUMS`。包标识不变，`<v>` 取自 `VERSION`。不发布示例、测试宿主或独立 Swift/Kotlin SDK。
 
 | 公开归档 | 包标识或目标 | 边界 |
 |---|---|---|
@@ -125,19 +125,21 @@ BLEngine 是以 Rust 为核心的跨平台 BLE Central。应用使用统一的 a
 | `flutter_bleng-<v>.tar.gz` | `flutter_bleng` | Dart FFI 插件、`uniffi-dart` 生成绑定及 `hook/build.dart`，覆盖 iOS、Android、macOS |
 | `bleng-android-maven-<v>.tar.gz` | `dev.blengine:bleng` | RN 与 Flutter 共用的 Maven 仓库，单个精简 AAR 含 Java 接缝、生命周期支持及 `libbleng_ffi.so` |
 | `BlengFfiNative-<v>.xcframework.zip` | `BlengFfiNative` | RN iOS 与 Flutter iOS、macOS 的 SwiftPM 清单引用同一静态二进制及校验和 |
+| `bleng-desktop-<v>-macos-arm64.tar.gz` | `bleng-desktop` | Apple Silicon Mac 上独立运行的 CLI，内嵌 Dashboard 和 MCP，未做分发签名或公证，不含实验室参数 |
+
+CLI 是第六个正式归档，不是临时 CI 产物，也不是 SDK 依赖。下载、`shasum` 校验、解压和使用见[桌面应用指南](../apps/bleng-cli/README.zh-CN.md#下载与运行)。
 
 完整 Tauri 接入还需从同版本 git tag 或对应源码路径引入 `tauri-plugin-bleng`，选择后端（Apple 启用 `apple-backend`，Android 目标自动链接）并配置 Tauri ACL。插件直接装配 Rust，Android 子工程从源码编译 Java 接缝，不使用移动端 UniFFI 二进制。
 
-RN 与 Flutter 集成方无需安装 Rust/NDK。生成的 Kotlin 绑定和 JNA 仅供内部测试。Apple 只走 SwiftPM，完整 `BlengFfi` 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试，公开的 Apple 原生附件只有 XCFramework ZIP。RN 的 `BlengReactNative.podspec` 仅用于 CLI 自动链接发现，Flutter 不带 podspec。静态库头文件及 `module.modulemap` 置于 `Headers/BlengFfiNative/`，避免 Xcode 冲突。
+RN 与 Flutter 集成方无需安装 Rust/NDK。生成的 Kotlin 绑定和 JNA 仅供内部测试。Apple 只走 SwiftPM，完整 `BlengFfi` 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试，公开的 Apple 原生 SDK 附件只有 XCFramework ZIP。RN 的 `BlengReactNative.podspec` 仅用于 CLI 自动链接发现，Flutter 不带 podspec。静态库头文件及 `module.modulemap` 置于 `Headers/BlengFfiNative/`，避免 Xcode 冲突。
 
-`.work/staged/` 提供构建输入。`package::all` 只打包 RN、Tauri guest 和 Flutter。开发用的 `.tgz` 在 `dist/@blengine/<name>/<version>/` 保留 pnpm 原生 `blengine-` 前缀。`@blengine/bleng-core` 是 wire 和 dashboard 共用的内部 TS 源码，与 `@blengine/bleng-wire` 一样不单独打包。`examples/`、`tests/consumers/` 不发布。
+`.work/staged/` 提供构建输入。`package::all` 只打包 RN、Tauri guest 和 Flutter。开发用的 `.tgz` 在 `dist/@blengine/<name>/<version>/` 保留 pnpm 原生 `blengine-` 前缀。`@blengine/bleng-core` 是 wire 和 dashboard 共用的内部 TS 源码，与 `@blengine/bleng-wire` 一样不单独打包。`desktop::cli-release` 在 macOS arm64 构建标准 CLI，`package::desktop-cli` 将它单独打包，完整 `package::release` 合并六项输入。
 
-
-因此 **App 层面的签名与公证不是本项目交付物**，属于集成方：他们用**自己的**证书/keystore/profile
+**下游 App 的签名与公证**属于集成方：他们用**自己的**证书/keystore/profile
 签名发布**自己的** App，并在**自己的** `Info.plist` / `AndroidManifest.xml` 里声明蓝牙用途与权限
 （`NSBluetoothAlwaysUsageDescription`、`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`、后台订阅所需的
 `connectedDevice` 前台服务等）；这些义务已写在 `integrations/react-native-bleng/API.md`。
-Ad-hoc（linker-signed）签名只服务本机样例。实体 iPhone 测试宿主需要开发签名。获授权的私有受管 Mac 可使用已有 Apple Development 凭据，钥匙串解锁与系统授权仍由人工完成。
+链接器生成的 ad-hoc 签名不等于分发签名或公证。实体 iPhone 测试宿主需要开发签名。获授权的私有受管 Mac 可使用已有 Apple Development 凭据，钥匙串解锁与系统授权仍由人工完成。
 
 ABI 尚未冻结。GitHub Release 不向注册中心提交包。按 §1.3，公共注册中心发布仍须先完成 Phase 5 的 Apple + Android ABI freeze 和独立发布评审。
 
@@ -527,11 +529,17 @@ pub trait BleEventSink: Send + Sync {
 
 ### 5.7 Desktop host topology（macOS 桌面与 Tauri 框架适配）
 
-`examples/desktop/cli` 的单个 `bleng-desktop` 二进制提供一次性 CLI 与 `serve`。`crates/bleng-wire` 定义 `ClientRequest`、`ServerFrame`、版本和无损数据；`crates/bleng-server` 负责 carrier、租约、分发、取消和清理，不携带 UI 或独立二进制。`frontends/dashboard` 为浏览器和 Tauri 工作台共享的 React + TypeScript 前端，不能直接控制 BLE。
+[`apps/bleng-cli`](../apps/bleng-cli/README.zh-CN.md) 是长期维护的桌面应用。Cargo 包 `bleng-desktop-cli` 只构建一个 `bleng-desktop` 二进制，提供单次命令、`serve`、`mcp` 和 macOS `agent`。`frontends/dashboard` 是该应用与 Tauri 工作台共享的 React + TypeScript 前端，不能直接控制 BLE。
+
+- `crates/bleng-wire` 定义 `ClientRequest`、`ServerFrame`、版本和无损数据；`crates/bleng-server` 负责服务端承载、租约、分发、取消和清理，不携带 UI 或独立二进制。
+- `crates/bleng-client` 的 `Channel` 负责 Socket 或私有传输与 `hello` 握手，`Session` 负责单次查询、发现和 GATT 流程。[Rust 客户端示例](../examples/rust-client/README.zh-CN.md)只查询已有守护进程。
+- `crates/bleng-mcp` 是基于 `rmcp` 的工具适配器，管理租约内的能力引用、服务范围和写入授权。接入示例见 [DeepSeek Harness](../examples/deepseek-harness/README.zh-CN.md) 和 [Zed](../examples/zed/README.zh-CN.md)。
 
 Tauri v2 用 `init(BackendChoice)` 在 Rust 内装配 `Bleng`，不经 daemon、wire、UniFFI 或 Node/napi。macOS/iOS 共用 Apple backend；Android 由插件的 `android/` 子工程注册平台入口并在打开前交付 Context。插件提供 typed command、pull/batch、显式 detach 和权限声明。扫描以 `reason: "failed"` 结束时，[终态事件](../integrations/tauri-plugin-bleng/src/views.rs)携带结构化 `failure`，原 `error` 字符串保留为 `failure.message` 的诊断别名。资源按窗口/session 隔离，`shutdown` 需额外管理权限。关闭实例不可复用。Tauri Rust 宿主可在 `shutdown` 完成后调用 `reopen`，通过同一 `ResourceScope` 创建新 owner。该 scope 只延续扫描、连接、GATT 会话和订阅的 ID 序列，外设句柄仍限原 backend。`examples/tauri-quickstart` 只带自己的最小 UI；`tests/consumers/tauri-bleng` 是自动化工作台。平台分别取证。
 
-**共享界面与 Agent 边界（2026-12-31）：** `frontends/workbench-ui` 以 React Strict DOM 共享 RN、浏览器和 Tauri 的展示组件，纯状态投影归 `frontends/scene-contract`。运行时仍由各宿主持有。Web 使用既有同源 daemon，并不因共享组件而具备浏览器直连 BLE 的能力。`bleng-desktop mcp` 在同一 CLI 内以 Rust 提供 MCP stdio，供 DeepSeek Harness 等客户端使用，不另发服务端或 Python 包，也不改变 `serve --stdio` 的线协议。MCP 是一等 BLE 入口，默认只提供会话级 fake BLE 工具，无 Python、Pixi 或源码树依赖。每个进程只用一个来源；本地后端与现有 daemon 复用同一 `bleng-server` 租约和 `bleng-wire`，不混用或自动回退。非 fake 交互由操作员指定服务范围，特征写另行授权。引用只在所属租约有效；连接与写入按请求去重，等待、取消回执与终态分离。`lab_*` 是显式启用的实验室工具；只有指定可信开发仓库并批准证据目录或离线任务时才委托原有 RF 验证器或 Just 配方。夹具控制、清理和 RF 验收仍归受管流程，不由模型裁决。Release 工作流单独保留 macOS arm64 CLI 构建产物，不改变 §1.6 的 SDK 附件集。
+**共享界面与 Agent 边界（2026-12-31）：** `frontends/workbench-ui` 以 React Strict DOM 共享 RN、浏览器和 Tauri 的展示组件，纯状态投影归 `frontends/scene-contract`。运行时仍由各宿主持有。Web 使用既有同源 daemon，并不因共享组件而具备浏览器直连 BLE 的能力。`bleng-desktop mcp` 在同一 CLI 内以 Rust 提供 MCP stdio，供 DeepSeek Harness 等客户端使用，不另发服务端或 Python 包，也不改变 `serve --stdio` 的线协议。MCP 是一等 BLE 入口，默认只提供会话级 fake BLE 工具，无 Python、Pixi 或源码树依赖。每个进程只用一个来源；本地后端与现有 daemon 复用同一 `bleng-server` 租约和 `bleng-wire`，不混用或自动回退。非 fake 交互由操作员指定服务范围，特征写另行授权。引用只在所属租约有效；连接与写入按请求去重，等待、取消回执与终态分离。
+
+**实验室能力：** 标准构建及 §1.6 正式归档没有实验室参数。须先用 `pixi run cargo build --locked -p bleng-desktop-cli --features lab` 构建，再在 `mcp` 启动时显式传入 `--lab-catalog` 或 `--lab-root DIR`。只有指定可信开发仓库并用 `--evidence ALIAS=DIR` 或 `--offline-tests` 单独授权，才委托原有 RF 验证器或 Just 配方。夹具控制、清理和 RF 验收仍归受管流程，不由模型裁决。
 
 #### 5.7.1 本地 daemon / server 模式（浏览器 / 编辑器插件客户端）
 

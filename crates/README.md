@@ -4,8 +4,8 @@
 
 Start with the [maintainer handbook](../docs/architecture/README.md) and the [read exercise](../docs/architecture/read-path.md) to connect the contract, engine and callbacks.
 
-One owner, one core contract, four clean layers. Every crate depends only on the layers above it in
-this table (`tools/tests/test_layering.py` enforces all Cargo edges mechanically).
+The engine and its delivery libraries share one BLE contract. `tools/tests/test_layering.py`
+checks the Cargo dependency boundaries, including dependencies between L3 libraries.
 
 | Layer | Crate | Owns | Does **not** own |
 |---|---|---|---|
@@ -15,6 +15,10 @@ this table (`tools/tests/test_layering.py` enforces all Cargo edges mechanically
 | **L3a** | [`bleng-ffi`](bleng-ffi/README.md) | the sole foreign FFI image exporting strictly `bleng_core` (pure DTOs) + `bleng_ffi` (`Central` facade, `CentralFfiError`, `Central*` views, `Foreign*` records) plus native retention glue (`CentralLifetime` / `bleng_central_retain` / `bleng_central_retire`) | RN JS / Dart code, integrators, Apple/Android app shells |
 | **L3b** | [`bleng-wire`](bleng-wire/README.md) | **the** daemon wire protocol (`ClientRequest`/`ServerFrame`), JSON codec, wire-only enums, and the internal `@blengine/bleng-wire` TypeScript schema | BLE logic, Tauri plugin IPC |
 | **L3b** | [`bleng-server`](bleng-server/README.md) | the local daemon server: leases/grace/reattach, carriers (UDS, stdio, loopback HTTP+WS), per-client bounded queues, fan-out, and universal operation cancellation | BLE logic, a dashboard, a second dispatch |
+| **L3b** | [`bleng-client`](bleng-client/src/lib.rs) | `Channel` for a Unix socket or private transport and the `hello` handshake; `Session` for typed one-shot flows such as status, discovery and GATT | server lease policy, CLI parsing, MCP tools |
+| **L3b** | [`bleng-mcp`](bleng-mcp/src/lib.rs) | `rmcp` stdio tools, lease-scoped references, service and write permissions, operation tickets | a second transport implementation, a standalone binary or RF acceptance |
+
+[`apps/bleng-cli`](../apps/bleng-cli/README.md) assembles these libraries into one `bleng-desktop` executable (Cargo package `bleng-desktop-cli`). `mcp` speaks MCP, while `serve --stdio` speaks framed `bleng-wire`. Standard builds omit lab flags.
 
 Not in this tier: [`backends/`](../backends/README.md) (`apple`, `android`, `in-memory`),
 [`integrations/`](../integrations/README.md) (React Native, Flutter & Tauri framework adapters),
@@ -29,6 +33,8 @@ flowchart TD
         FFI["bleng-ffi"]
         SRV["bleng-server"]
         WIRE["bleng-wire"]
+        CLIENT["bleng-client"]
+        MCP["bleng-mcp"]
     end
 
     subgraph L2["L2: Unified Async Engine"]
@@ -48,6 +54,11 @@ flowchart TD
 
     FFI --> ENG
     FFI --> CORE
+    MCP --> CLIENT
+    MCP --> WIRE
+    CLIENT --> SRV
+    CLIENT --> WIRE
+    CLIENT --> CORE
     SRV --> ENG
     SRV --> WIRE
     WIRE --> CORE

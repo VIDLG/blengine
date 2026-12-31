@@ -3,8 +3,9 @@
 ## Current adapter boundaries
 
 Both adapters use the `Bleng` engine in `crates/bleng` and the Rust backends in `backends/apple`
-and `backends/android`. The desktop daemon uses `bleng-server` for sessions and leases and
-`bleng-wire` for its protocol. Neither adapter depends on those crates.
+and `backends/android`. The [desktop application](../../../apps/bleng-cli/README.md) uses `bleng-server` for daemon
+sessions and leases, `bleng-wire` for its protocol, `bleng-client` for client transport and
+one-shot flows, and `bleng-mcp` for scoped MCP tools. Neither framework adapter depends on those crates.
 
 | Binding | How it reaches `Bleng` | Operation failures in JavaScript |
 |---|---|---|
@@ -60,7 +61,7 @@ graph TD
 
     rn["react-native-bleng: ubrn JSI begin/wait/cancel + nextEvent"]
     plugin["tauri-plugin-bleng: commands + Channel + guest-js"]
-    cli["examples/desktop/cli: daemon carriers, leases, CLI"]
+    cli["Desktop application: daemon carriers, leases, CLI"]
     sess["bleng-server: local single-client session (application layer)"]
 
     sup --> uniffi --> rn
@@ -113,7 +114,7 @@ inherit a wire protocol it does not use. The rule that follows:
 
 - an adapter depends on `bleng-host` (assembly + typed operations) and, when it speaks JSON,
   `bleng-protocol` (the schema);
-- `bleng-server` is consumed by the daemon (`examples/desktop/cli`); if another local host needs
+- `bleng-server` is consumed by the daemon; if another local host needs
   multi-client semantics, that is another application, still not an adapter dependency;
 - the plugin implements only the small handle table, the same way the Nitro adapter's native side
   holds UniFFI objects.

@@ -1,30 +1,26 @@
-//! One-shot client for an already-running daemon.
-//!
-//! This is the path an editor plugin takes: connect to the socket the daemon
-//! already owns, run one bounded exchange, and leave the lease. It speaks the same
-//! typed protocol and framing as every other carrier (`frame::ClientCodec`), so
-//! there is no second DTO.
-//!
-//! A daemon is optional: the one-shot CLI commands that open their own BLE engine
-//! do not need this, and this does not need them.
+//! Typed desktop client. `Session` drives sequential CLI exchanges; persistent
+//! clients use `Channel` directly so they can route asynchronous events.
 
+#![forbid(unsafe_code)]
+
+mod channel;
+pub use bleng::BackendChoice;
+pub use channel::Channel;
+
+#[cfg(unix)]
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
-use tokio::net::UnixStream;
-use tokio_util::codec::Framed;
-
-use bleng_server::frame::ClientCodec;
 use bleng_wire::{
     AdapterSnapshot, BondState, ClientRequest, ConnectionPriority, DeviceQueryKind, DeviceRecord,
     GattCharacteristic, GattService, MtuInfo, NotificationEndReason, NotificationModeRequest,
-    PROTOCOL_VERSION, PhyInfo, PhyPreference, Platform, PlatformErrorDetails, ScanState,
-    ServerFrame, WriteType, base64_decode, base64_encode,
+    PhyInfo, PhyPreference, Platform, PlatformErrorDetails, ScanState, ServerFrame, WriteType,
+    base64_decode, base64_encode,
 };
 
 /// How long one request/response exchange may take before the client gives up. The
 /// daemon's own operation timeout is shorter; this only bounds a dead socket.
+#[cfg(unix)]
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -61,6 +57,7 @@ impl From<std::io::Error> for ClientError {
 ///
 /// Opens one short lease (`hello`) and immediately leaves it (`quit`), so the daemon releases
 /// the lease instead of waiting out its grace window.
+#[cfg(unix)]
 pub async fn status(socket: &Path) -> Result<HelloReport, ClientError> {
     let session = Session::open(socket).await?;
     let report = session.hello().clone();
@@ -68,7 +65,7 @@ pub async fn status(socket: &Path) -> Result<HelloReport, ClientError> {
     Ok(report)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 #[path = "client_tests.rs"]
 mod tests;
 
@@ -82,7 +79,7 @@ mod tests;
 
 /// One bounded client session over a daemon carrier.
 pub struct Session {
-    framed: Framed<UnixStream, ClientCodec>,
+    channel: Channel,
     hello: HelloReport,
 }
 
@@ -136,40 +133,14 @@ pub enum SubscriptionEvent {
     },
 }
 
-async fn next_wire_frame(
-    framed: &mut Framed<UnixStream, ClientCodec>,
-    timeout: Duration,
-) -> Result<ServerFrame, ClientError> {
-    match tokio::time::timeout(timeout, framed.next()).await {
-        Ok(Some(Ok(frame))) => Ok(frame),
-        Ok(Some(Err(error))) => Err(ClientError::Protocol(error.to_string())),
-        Ok(None) => Err(ClientError::Protocol(
-            "the daemon closed the connection without answering".to_owned(),
-        )),
-        Err(_) => Err(ClientError::Timeout),
-    }
-}
-
-async fn next_raw_frame(
-    framed: &mut Framed<UnixStream, ClientCodec>,
-    timeout: Duration,
-) -> Result<ServerFrame, ClientError> {
-    reject_error_frame(next_wire_frame(framed, timeout).await?)
-}
-
 impl Session {
     /// Open one lease and read the daemon's hello.
+    #[cfg(unix)]
     pub async fn open(socket: &Path) -> Result<Self, ClientError> {
-        let stream = UnixStream::connect(socket).await?;
-        let mut framed = Framed::new(stream, ClientCodec::new());
-        framed
-            .send(ClientRequest::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                client_id: None,
-            })
+        let mut channel = Channel::connect(socket).await?;
+        let frame = tokio::time::timeout(EXCHANGE_TIMEOUT, channel.handshake())
             .await
-            .map_err(|error| ClientError::Protocol(error.to_string()))?;
-        let frame = next_raw_frame(&mut framed, EXCHANGE_TIMEOUT).await?;
+            .map_err(|_| ClientError::Timeout)??;
         let ServerFrame::Hello {
             client_id,
             contract_version,
@@ -185,7 +156,7 @@ impl Session {
             )));
         };
         Ok(Self {
-            framed,
+            channel,
             hello: HelloReport {
                 client_id,
                 contract_version,
@@ -205,19 +176,18 @@ impl Session {
     }
 
     pub async fn send(&mut self, request: ClientRequest) -> Result<(), ClientError> {
-        self.framed
-            .send(request)
-            .await
-            .map_err(|error| ClientError::Protocol(error.to_string()))
+        self.channel.send(request).await
     }
 
     /// Next frame, bounded by `timeout`; `Error` frames become `ClientError::Daemon`.
     pub async fn next(&mut self, timeout: Duration) -> Result<ServerFrame, ClientError> {
-        next_raw_frame(&mut self.framed, timeout).await
+        reject_error_frame(self.next_unfiltered(timeout).await?)
     }
 
     async fn next_unfiltered(&mut self, timeout: Duration) -> Result<ServerFrame, ClientError> {
-        next_wire_frame(&mut self.framed, timeout).await
+        tokio::time::timeout(timeout, self.channel.receive())
+            .await
+            .map_err(|_| ClientError::Timeout)?
     }
 
     /// Send `request` and wait until `extract` maps the matching response, skipping unsolicited
@@ -262,18 +232,8 @@ impl Session {
 
     /// Leave the lease cleanly, awaiting the daemon's `Bye` (or EOF) briefly so the daemon
     /// does not observe an abrupt `EPIPE` write failure and retain the lease for the grace window.
-    pub async fn close(mut self) {
-        if self.send(ClientRequest::Quit).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_millis(500), async {
-                while let Some(frame) = self.framed.next().await {
-                    match frame {
-                        Ok(ServerFrame::Bye) | Err(_) => break,
-                        Ok(_) => {}
-                    }
-                }
-            })
-            .await;
-        }
+    pub async fn close(self) {
+        let _ = self.channel.close(Duration::from_millis(500)).await;
     }
 }
 

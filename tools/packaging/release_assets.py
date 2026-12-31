@@ -24,7 +24,9 @@ ANDROID = Archive("bleng-android", "maven", "bleng-android-maven-{version}.tar.g
 APPLE = Archive(
     "bleng-apple", "xcframework", APPLE_TARGET + "-{version}.xcframework.zip"
 )
-ARCHIVES = (REACT_NATIVE, TAURI, FLUTTER, ANDROID, APPLE)
+DESKTOP = Archive("bleng-desktop", "cli", "bleng-desktop-{version}-macos-arm64.tar.gz")
+SDK_ARCHIVES = (REACT_NATIVE, TAURI, FLUTTER, ANDROID, APPLE)
+ARCHIVES = (*SDK_ARCHIVES, DESKTOP)
 BY_PACKAGE = {archive.package: archive for archive in ARCHIVES}
 
 

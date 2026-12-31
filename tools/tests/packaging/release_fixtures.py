@@ -4,11 +4,26 @@ import hashlib
 import io
 import json
 import plistlib
+import struct
 import zipfile
 from pathlib import Path
 
 from tools.packaging import android_aar as package
 from tools.tests.support.packaging import write_swift_package
+
+
+def write_release_cli(directory: Path, version: str, *, platform: int = 1) -> Path:
+    binary = directory / "bleng-desktop"
+    library = (
+        b"/System/Library/Frameworks/CoreBluetooth.framework/Versions/A/CoreBluetooth\0"
+    )
+    library += bytes(-len(library) % 8)
+    commands = struct.pack("<6I", 0x32, 24, platform, 0, 0, 0)
+    commands += struct.pack("<6I", 0xC, 24 + len(library), 24, 0, 0, 0) + library
+    header = struct.pack("<8I", 0xFEEDFACF, 0x100000C, 0, 2, 2, len(commands), 0, 0)
+    binary.write_bytes(header + commands + version.encode())
+    binary.chmod(0o755)
+    return binary
 
 
 def write_release_apple(directory: Path) -> Path:

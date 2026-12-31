@@ -1,7 +1,7 @@
 """Count shipped source lines per package and per file, excluding tests.
 
 The question this answers is "how big is the code we ship", so the default scope is the
-published Rust surface (`crates/`, `backends/`, `integrations/tauri-plugin-bleng/src`) and every
+published Rust surface (`apps/`, `crates/`, `backends/`, `integrations/tauri-plugin-bleng/src`) and every
 test source in that scope is counted separately instead of silently folded in. Test sources are
 the shapes this repository actually uses: a `tests/` directory at any depth and the sibling
 `*_tests.rs` modules the production files attach with `#[cfg(test)] #[path = ...]`.
@@ -22,7 +22,7 @@ from typing import TypedDict
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 #: The Rust surface BLEngine ships as packages (`PLAN.md` §1.6).
-DEFAULT_ROOTS = ("crates", "backends", "integrations/tauri-plugin-bleng/src")
+DEFAULT_ROOTS = ("apps", "crates", "backends", "integrations/tauri-plugin-bleng/src")
 DEFAULT_EXTENSIONS = (".rs",)
 
 #: Generated or vendored trees that never hold first-party source.

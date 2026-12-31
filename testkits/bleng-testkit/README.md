@@ -63,7 +63,7 @@ into a violation type, so a backend that breaks the contract fails by name.
 - `crates/bleng`, `crates/bleng-ffi`, and `crates/bleng-server` dev-depend on it for engine, FFI,
   and daemon/session tests (`Bleng::open`, `OwnerSource::backend`).
 - `examples/tauri-quickstart` enables the plugin's `dev-fake-backend` feature by default.
-- `examples/desktop/cli` enables `bleng/in-memory-backend`. `--backend fake` selects
+- [`apps/bleng-cli`](../../apps/bleng-cli/README.md) enables `bleng/in-memory-backend`. `--backend fake` selects
   `BackendChoice::InMemory`.
 - `tests/consumers/tauri-bleng` opts into it behind its own `dev-fake-backend` feature.
 

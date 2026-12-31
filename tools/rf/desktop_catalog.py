@@ -13,7 +13,7 @@ from tools.rf.check_profiles import (
     load_profile,
 )
 
-OUTPUT = PROJECT_ROOT / "examples/desktop/cli/src/mcp/catalog.json"
+OUTPUT = PROJECT_ROOT / "crates/bleng-mcp/src/catalog.json"
 
 
 def snapshot() -> str:

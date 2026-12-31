@@ -580,10 +580,12 @@ if (event.kind === 'advertisement') {
 await bleng.close()"""
 
 CLI_SNIPPET = """\
-# One-shot macOS CoreBluetooth scan & GATT inspection
-pixi run just desktop::apple-build
-.work/cargo-target/apple/debug/bleng-desktop discover --timeout 5
-.work/cargo-target/apple/debug/bleng-desktop gatt --name RF-Test-A
+# One macOS arm64 executable. Start offline, without opening Bluetooth.
+bleng-desktop doctor --backend fake --json
+bleng-desktop scan --backend fake --timeout 1
 
-# Start multi-client local daemon (Unix domain socket + loopback Web Dashboard)
-.work/cargo-target/apple/debug/bleng-desktop serve --backend apple --http 127.0.0.1:7654"""
+# Configure your MCP client to launch this command over stdio:
+bleng-desktop mcp --backend fake
+
+# Or start the shared local daemon and browser Dashboard:
+bleng-desktop serve --backend fake --http 127.0.0.1:7654"""

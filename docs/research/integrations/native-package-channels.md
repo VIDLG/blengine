@@ -2,7 +2,7 @@
 
 本文记录 RN 与 Flutter 如何共用 Apple XCFramework 和 Android AAR。按 [PLAN.md](../../../.plan/PLAN.md) §1.6，`.work/staged/` 只缓存本机构建输入，集成方通过 SwiftPM 和 Maven 解析、校验原生依赖。
 
-已发布的 `v0.3.0` 附件保持原样。从下一次 GitHub Release 起，五个公开归档中只有两个原生附件，分别是 `BlengFfiNative-<v>.xcframework.zip` 和 `bleng-android-maven-<v>.tar.gz`。包标识不变，不提供独立 Swift/Kotlin SDK。完整附件清单见[打包布局](packaging.md) §3。
+已发布的 `v0.3.0` 附件保持原样。从下一次 GitHub Release 起，六个公开归档中，五个 SDK 归档包含两个共享原生依赖：`BlengFfiNative-<v>.xcframework.zip` 和 `bleng-android-maven-<v>.tar.gz`。第六个归档 `bleng-desktop-<v>-macos-arm64.tar.gz` 是[独立 CLI](../../../apps/bleng-cli/README.zh-CN.md)，不参与 SDK 装配。包标识不变，不提供独立 Swift/Kotlin SDK。完整附件清单见[打包布局](packaging.md) §3。
 
 ## 1. 原生依赖与测试输入
 

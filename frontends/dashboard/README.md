@@ -4,7 +4,7 @@
 
 The **shared front end** for the desktop lane. Both apps consume the same build:
 
-- the daemon sample (`examples/desktop/cli`) embeds `dist/` and `bleng-desktop serve --http` serves it
+- the [desktop CLI](../../apps/bleng-cli/README.md) embeds `dist/` and `bleng-desktop serve --http` serves it
   at `/` with the protocol at `/ws` from the same origin;
 - the Tauri workbench (`tests/consumers/tauri-bleng`) reads it as its `frontendDist`, because the
   scenes drive this dashboard's own `data-testid` surface — a lookalike UI would prove nothing.
@@ -14,7 +14,7 @@ it has its own minimal front end in `examples/tauri-quickstart/ui/`, so a sample
 API" does not ship the workbench's machine surface.
 
 It depends on `crates/` (the generated protocol types) and `integrations/` (`@blengine/tauri-bleng`), never
-on `examples/` or `tests/consumers/`.
+on `apps/`, `examples/` or `tests/consumers/`.
 
 ## Components
 

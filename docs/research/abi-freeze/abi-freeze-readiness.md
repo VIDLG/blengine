@@ -63,7 +63,7 @@ D8 明确开发阶段不承诺版本兼容性。生成清单包含 D7 的 JS 导
 - **第二台 OEM 设备**：`expected_local_name` / service UUID 已经让 fixture 与机型解耦，但一台三星或
   一加之外的设备从未跑过；这属于覆盖缺口，不是冻结阻塞。
 - **Windows / Linux backend**：延后（用户 2026-11-28 决定：本机只有 macOS，未装 target），不因冻结复活；
-  **桌面样例 lane（macOS）是活的**，但它是样例不是发布，`tauri::quickstart-bundle` 在门禁之外。
+  [macOS arm64 CLI](../../../apps/bleng-cli/README.zh-CN.md) 是正式发布归档，不属于 UniFFI 冻结面。Tauri 快速入门仍是示例，`tauri::quickstart-bundle` 在门禁之外。
 - **并行执行**：两条 lane 可以并行（两台 DK），这是执行效率，不改变任何证据含义。
 
 ## 4. 冻结前建议的收尾顺序

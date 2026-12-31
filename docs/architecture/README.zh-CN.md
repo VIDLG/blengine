@@ -31,7 +31,10 @@ flowchart TD
     FFI --> Engine[Bleng]
     Webview[Tauri WebView] --> Plugin[tauri-plugin-bleng]
     Plugin --> Engine
-    Client[桌面客户端] --> Server[bleng-server 与 bleng-wire]
+    Agent[DSH 或 Zed] --> MCP[bleng-mcp]
+    MCP --> Client[bleng-client]
+    Commands[桌面命令] --> Client
+    Client --> Server[bleng-server 与 bleng-wire]
     Server --> Engine
     Engine --> Owner[RuntimeOwner 与 BlengActor]
     Owner --> Gate[BackendGate]
@@ -53,6 +56,8 @@ flowchart TD
 | L3 接入 | [FFI](../../crates/bleng-ffi/src/central.rs) · [Tauri](../../integrations/tauri-plugin-bleng/src/lib.rs) · [服务](../../crates/bleng-server/src/serve/mod.rs) · [协议](../../crates/bleng-wire/src/lib.rs) | 负责外语句柄、WebView 操作表、客户端租约或传输编码。Tauri 在进程内调用 Rust，桌面服务单独处理多客户端问题。 |
 
 **判断抽象放在哪里**。不同平台需要相同的队列上限时，把数值放在 L0 契约，把入队算法放在后端公共设施。L2 仍需单独判断请求是否属于当前会话。L1 声明平台能否区分读取响应与通知快照。L0 定义[冲突矩阵](../../crates/bleng-core/src/contract/capabilities.rs)，L1 和 L2 分别根据自己掌握的事实执行。只有 WebView 需要的操作编号表留在 Tauri。先问哪个组件掌握做决定所需的事实，再决定共享哪段代码。
+
+[CLI](../../apps/bleng-cli/) 只装配一个 `bleng-desktop` 程序。[MCP 适配器](../../crates/bleng-mcp/)和单次 daemon 命令共用[客户端通道](../../crates/bleng-client/src/channel.rs)，BLE 租约归服务端管理。MCP 的 `deviceRef` 仅在所属会话有效，不是平台 ID，也不能证明设备身份。
 
 ## 仓库里哪些文件应该改
 

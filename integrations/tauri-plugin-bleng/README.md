@@ -126,7 +126,7 @@ bleng = { path = "../../crates/bleng" }         # assemble one owner + typed ope
 bleng-core = { path = "../../crates/bleng-core" }   # canonical BLE DTOs and scan filter types
 ```
 
-It never depends on `examples/desktop/*`, and it depends on **neither** `bleng-wire` **nor**
+It never depends on `apps/bleng-cli`, `bleng-client` or `bleng-mcp`, and it depends on **neither** `bleng-wire` **nor**
 `bleng-server`: daemon wire framing, leases, carriers and multi-client policy belong to the daemon
 lane, while a Tauri plugin is already inside the process.
 

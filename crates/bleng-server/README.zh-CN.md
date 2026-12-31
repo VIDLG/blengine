@@ -2,7 +2,9 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-`bleng-server` 封装了一个**本地蓝牙守护进程**所需的全部会话与传输能力：单一 `Bleng` 引擎实例、统一的 [`bleng-wire`](../bleng-wire/README.zh-CN.md) 协议分发，以及面向多个本地并发客户端的租约与队列治理。本 crate 是纯库，不直接产出二进制，也不内嵌前端静态资源（由 [`examples/desktop/cli`](../../examples/desktop/README.zh-CN.md) 等可执行前端注入）。
+`bleng-server` 封装了一个**本地蓝牙守护进程**所需的全部会话与传输能力：单一 `Bleng` 引擎实例、统一的 [`bleng-wire`](../bleng-wire/README.zh-CN.md) 协议分发，以及面向多个本地并发客户端的租约与队列治理。本 crate 是纯库，不产出二进制，也不内嵌前端资源。[`apps/bleng-cli`](../../apps/bleng-cli/README.zh-CN.md)（包名 `bleng-desktop-cli`）构建唯一的 `bleng-desktop`，由其 `serve` 子命令注入 Dashboard 并运行本服务。`serve --stdio` 传输带长度前缀的 `bleng-wire` 帧，**不是 MCP**。
+
+客户端库 [`bleng-client`](../bleng-client/src/lib.rs) 的 `Channel` 负责 Unix Socket 或私有传输及 `hello` 握手，`Session` 封装单次命令流程。[`bleng-mcp`](../bleng-mcp/src/lib.rs) 通过该客户端为 `bleng-desktop mcp` 提供 `rmcp` 工具，限制引用的租约范围，并落实服务范围与写入授权。关闭客户端租约不会关闭共享守护进程。
 
 ## 支持的三种本地传输承载（Carriers）
 
@@ -37,7 +39,7 @@ flowchart LR
 | 传输承载 | 入口函数 | 典型消费方 |
 |---|---|---|
 | Unix Domain Socket | `serve::serve` / `serve_config` | `bleng-desktop serve` 守护进程与单次 CLI 子命令（`0600` 文件权限隔离） |
-| 标准输入/输出（stdio） | `serve::serve_stdio` | 通过管道驱动守护进程的编辑器插件（如 Zed / VS Code 扩展） |
+| 标准输入/输出（stdio） | `serve::serve_stdio` | 通过管道收发 `bleng-wire` 帧的宿主进程 |
 | 本地回环 HTTP + WebSocket | `serve::serve_config_with_dashboard` | 浏览器工作台面板（强制校验回环 `Host`、同源 `Origin` 与 `Sec-WebSocket-Protocol: bleng-token.<token>`） |
 
 
@@ -57,5 +59,5 @@ flowchart LR
 ## 明确不负责的部分
 
 - 不实现任何 BLE 协议语义（由 `bleng` → `bleng-core` 负责）；
-- 不包含任何测试假后端（测试或演示用的 `FakeBackend` 由外部通过 `OwnerSource::Backend` 注入）；
+- 不自带模拟后端。CLI 启用 `bleng/in-memory-backend`，用 `--backend fake` 选择离线模拟，不构成 RF 证据；
 - **不被 Tauri 插件依赖**：Tauri 插件在同进程内直接调用 `bleng`，无需跨进程守护进程租约。

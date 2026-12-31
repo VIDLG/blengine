@@ -2,19 +2,19 @@
 
 ## 0. 前提
 
-- 按 [PLAN.md](../../../.plan/PLAN.md) §1.6，已发布的 `v0.3.0` 附件保持原样。本工作树的布局从下一次 GitHub Release 起生效，包标识不变。公开附件为 RN、Tauri guest、Flutter 三个框架归档，RN 与 Flutter 共用的两个原生归档，以及 `SHA256SUMS` 和 `release.json`。样例、测试宿主和独立 Swift/Kotlin SDK 均不发布。
+- 按 [PLAN.md](../../../.plan/PLAN.md) §1.6，已发布的 `v0.3.0` 附件保持原样。本工作树的布局从下一次 GitHub Release 起生效，包标识不变。正式附件为六个归档及 `release.json`、`SHA256SUMS`。前五个是 SDK 归档（RN、Tauri guest、Flutter 及 RN 与 Flutter 共用的两个原生归档）；第六个是独立的 macOS arm64 CLI。样例、测试宿主和独立 Swift/Kotlin SDK 均不发布。
 - 原生渠道取舍与尺寸记录见 [`native-package-channels.md`](native-package-channels.md)，对外坐标系命名见 [`package-naming.md`](package-naming.md)。
 - 发版要求、验证门禁与命令顺序见 [§6 发版要求与流程](#6-发版要求与流程)。
 
 ## 1. 产物生成与打包的五个阶段
 
-本文的 `L0` 至 `L4` 仅标记打包阶段。`L4` 是从 `L0` 分出的独立构建路径。Rust 运行时的四层架构另按 `L0` 至 `L3` 划分。
+本文的 `L0` 至 `L4` 仅标记打包阶段。`L4` 中的 Dashboard 构建结果也是 CLI 的嵌入资源。Rust 运行时的四层架构另按 `L0` 至 `L3` 划分。
 
 ```mermaid
 flowchart TD
     L0["L0 生成绑定与 ACL (ts-rs / ubrn / uniffi-dart / uniffi-bindgen / Tauri ACL)"]
     L1["L1 暂存原生构建输入 (.work/staged/ 下的 dev.blengine:bleng AAR 与 BlengFfiNative.xcframework)"]
-    L2["L2 打包 (dist/ 下的 npm、pub、Maven 和 SwiftPM 包)"]
+    L2["L2 打包 (dist/ 下的 npm、pub、Maven、SwiftPM 和 CLI)"]
     L3["L3 导出发布附件 (dist/release/)"]
     L4["L4 插件与内部 UI (tauri-plugin-bleng Cargo + android/ + dashboard 缓存)"]
 
@@ -23,14 +23,15 @@ flowchart TD
     L1 --> L2
     L2 --> L3
     L0 --> L4
+    L4 -->|Dashboard| L2
 ```
 
 | 打包阶段 | 产出物 | 生成 / 校验入口 | 是否入 git | 是否入 `dist/` |
 |---|---|---|---|---|
 | **L0 生成绑定与 ACL** | `crates/bleng-core/ts/index.ts`、`crates/bleng-wire/ts/index.ts`（`ts-rs`）<br>`integrations/react-native-bleng/{src/generated,cpp/generated,cpp/includes}` + `SHA256SUMS`（`ubrn`）<br>`integrations/flutter-bleng/lib/src/generated/` 和两端的 `CBlengFfiAnchor`<br>`api-snapshots/bleng-{core-,}{rust,kotlin,swift}.txt`（`uniffi-bindgen`）<br>Tauri 插件 ACL（`build.rs` 读 `commands.txt` 编译期生成） | `just binding::ts-generate` / `ts-check`<br>`just react-native::ubrn-generate` / `ubrn-generated-check`<br>`just flutter::generated-check`<br>`just binding::snapshot-check` & `freeze-inventory-check`<br>`just tauri::plugin-check` | **是**（除编译期 ACL 外），消费者不跑生成器 | 框架绑定与 Tauri guest 所需的生成类型随包进入，core 和 wire 的 TS 工程及 API 快照留在仓库内 |
 | **L1 暂存原生构建输入** | `.work/staged/android-bleng-maven`（`dev.blengine:bleng` 单 AAR，打包描述在 `crates/bleng-ffi/android/`）<br>`.work/staged/apple-bleng`（`BlengFfi` SwiftPM + `BlengFfiNative.xcframework`，打包清单在 `crates/bleng-ffi/apple/Package.swift`） | `just ffi::android-bleng-build`（[android_aar.py](../../../tools/packaging/android_aar.py)）<br>`just ffi::apple-bleng-package`（[apple_uniffi.py](../../../tools/packaging/apple_uniffi.py)）<br>`just react-native::stage-apple-bleng`（[stage_apple.py](../../../tools/react_native/stage_apple.py)） | **否**（本机可删缓存） | 经 `package::maven` / `package::apple` 转成 L2 包 |
-| **L2 打包** | RN 和 Tauri guest 两个 npm 包、一个 Flutter pub 包、本地 Maven 仓库和供测试的完整 SwiftPM 工程。完整路径见 §3 | `just package::all` / `maven` / `apple`<br>`just package::verify` / `stale` / `stale-strict` / `smoke` / `gate` | **否**（`**/dist/` 忽略，可随时确定性重建） | **是** |
-| **L3 导出发布附件** | `dist/release/<v>/` 包含 §3 所列五个归档、索引、校验和与发布正文 | `just package::release` | **否** | 位于 `dist/release/` |
+| **L2 打包** | RN 和 Tauri guest 两个 npm 包、一个 Flutter pub 包、本地 Maven 仓库、供测试的完整 SwiftPM 工程和 macOS arm64 CLI 归档。完整路径见 §3 | `just package::all` / `maven` / `apple` / `desktop-cli`<br>`just package::verify` / `stale` / `stale-strict` / `smoke` / `gate` | **否**（`**/dist/` 忽略，可随时确定性重建） | **是** |
+| **L3 导出发布附件** | `dist/release/<v>/` 包含 §3 所列六个归档、索引、校验和与发布正文 | `just package::release` | **否** | 位于 `dist/release/` |
 | **L4 插件与内部构建** | `integrations/tauri-plugin-bleng`（独立 Cargo workspace + `android/` Gradle 子工程）<br>`frontends/dashboard/dist`、`examples/tauri-quickstart/ui/dist` | `just tauri::gate`<br>`just desktop::web` / `just tauri::quickstart-ui`（`tools/desktop/assets.py` 内容指纹） | 仅插件源码入 git，UI 构建目录忽略 | **否**（Rust 插件发布仍需评审） |
 
 ### 1.1 Swift / Kotlin UniFFI 绑定的用途
@@ -83,18 +84,24 @@ dist/
   bleng-apple/<version>/                   # 完整 SwiftPM 工程，仅供本地和 CI 测试
     swiftpm/BlengFfi/
     manifest.json
+  bleng-desktop/<version>/                # kind: cli（独立 macOS arm64 可执行程序）
+    bleng-desktop-<v>-macos-arm64.tar.gz
+    manifest.json
   release/<version>/
     react-native-bleng-<v>.tgz
     tauri-bleng-<v>.tgz
     flutter_bleng-<v>.tar.gz
     bleng-android-maven-<v>.tar.gz
     BlengFfiNative-<v>.xcframework.zip
+    bleng-desktop-<v>-macos-arm64.tar.gz
     SHA256SUMS
     release.json
     RELEASE.md                             # GitHub Release 正文，不作为附件上传
 ```
 
-`bleng-apple` 完整工程保留在 `dist/` 中。Apple 原生附件只有 XCFramework ZIP。Android 集成方解压 Maven 仓库归档后，将 Gradle 指向仓库根目录即可解析 `dev.blengine:bleng`。
+[`apps/bleng-cli`](../../../apps/bleng-cli/README.zh-CN.md#下载与运行) 的 Cargo 包 `bleng-desktop-cli` 生成唯一的 `bleng-desktop`。第六个归档不是临时 Actions 产物，也不是 SDK 依赖。解压目录 `bleng-desktop-<v>-macos-arm64/` 只含该可执行文件、`README.md`、`LICENSE` 和 `manifest.json`。程序内嵌 Dashboard 和 MCP，未做分发签名或公证。用同次发布的 `SHA256SUMS` 和 `shasum -a 256` 校验归档后再解压。`release.json` 列出六个归档，`SHA256SUMS` 覆盖这些归档和 `release.json`。
+
+`bleng-apple` 完整工程保留在 `dist/` 中。Apple 原生 SDK 附件只有 XCFramework ZIP。Android 集成方解压 Maven 仓库归档后，将 Gradle 指向仓库根目录即可解析 `dev.blengine:bleng`。
 
 Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路径引入 [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/README.zh-CN.md)，注册插件并授予所需的 Tauri ACL 权限。Apple 启用 `apple-backend`，Android 目标自动链接后端。Tauri 不使用移动端 UniFFI 二进制。
 
@@ -103,7 +110,8 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
 | 打包 RN、Tauri guest 与 Flutter | `just package::all`（`package::rn` / `package::tauri-guest` / `package::flutter`） |
 | 打包 Android Maven 本地仓 | `just package::maven` 读取 `.work/staged/android-bleng-maven` |
 | 打包供本地与 CI 测试的 Apple SwiftPM 树 | `just package::apple` 读取 `.work/staged/apple-bleng` |
-| 导出 GitHub Release 附件集（含 SwiftPM `.xcframework.zip`） | `just package::release` |
+| 在 macOS arm64 构建并打包标准 CLI | 准备好 Dashboard 依赖后执行 `pixi run just desktop::cli-release`，再执行 `pixi run just package::desktop-cli` |
+| 导出完整 GitHub Release 附件集 | 六项输入齐备后执行 `just package::release`；`package::all` 不构建 CLI |
 | 预览发布态 RN / Flutter `Package.swift`（`url:` + `checksum:`） | `just package::rn-spm-manifest` / `just package::flutter-spm-manifest` |
 | 离线自洽校验（包 + Release） | `just package::verify` / `just package::gate`（已挂进 `just verify`） |
 | 内容级新鲜度判定（不写 `dist/`） | `just package::stale` / `just package::stale-strict` |
@@ -116,6 +124,7 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
 `just package::smoke` 先运行 `package::all`，再由[消费检查脚本](../../../tools/packaging/release_smoke.py) 在临时目录中为 `tests/consumers/packaged/` 安装 RN 与 Tauri guest 两个开发用 `.tgz`，执行 `tsc --noEmit` 和 `jest --runInBand`。检查不依赖仓库源码别名、Jest 映射或 core 包覆盖规则。它不覆盖 Flutter、Tauri Rust 插件或原生二进制装配。
 
 - `just package::apple-smoke` 将已打包的 `BlengFfi` 拷贝至仓库外，使用独立的 Xcode 缓存做 iOS Simulator 和 macOS 无签名构建。CI 和发布工作流均在 `macos-latest` 上执行此项。开发签名、真机和 RF 门禁由[私有受管 Mac 本地执行](../../testing/apple.zh-CN.md)。`BlengFfiModules` 由打包器按同一组件清单生成，转引 `Headers/BlengFfiNative/` 中的头文件，避免依赖宿主手加搜索路径。
+- `package::desktop-cli` 对受信任的本机构建检查 macOS arm64、CoreBluetooth 链接、版本、MCP 帮助与 fake 握手。标准构建不含实验室参数；启用 `lab` 的开发构建不得用于发布。[打包器](../../../tools/packaging/desktop_cli.py) 校验归档时只读取内容并核对成员、权限、摘要和元数据，不运行下载的程序。
 - `just package::release` 先生成唯一的 `BlengFfiNative-<v>.xcframework.zip`，再将该 ZIP 的 URL 和 SHA-256 写入 RN iOS、Flutter iOS 和 Flutter macOS 三份发布清单。开发用原包保留本地路径。`just package::verify` 同时核对包内引用与发布索引。`just package::release-smoke` 在仓库外安装最终导出的 RN 与 Tauri guest 两个 npm 包并运行类型和行为测试。默认离线，冷缓存可显式用 `--allow-registry` 补齐第三方依赖。
 
 ### 3.2 内容级新鲜度（`package::stale`）
@@ -174,7 +183,7 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
   `package::gate`）。
 - `pixi run just test::tools`；工具链或外设相关变更加 `pixi run just test::tools-fixture`。
 - Markdown 变更执行 `pixi run just docs-check-mermaid`。
-- 打包验证：`package::all` + `package::smoke`；发布候选再执行 `package::release`、
+- 打包验证：`package::all` + `package::smoke`；发布候选需备齐原生包，并在 macOS arm64 执行 `desktop::cli-release`、`package::desktop-cli`，再执行 `package::release`、
   `package::verify`、`package::release-smoke`。原生暂存与审计：`ffi::android-bleng-build`、
   `package::maven` 与 `ffi::apple-bleng-package`、`package::apple`、`package::apple-smoke`。
 - 真机/RF：按 [移动端场景](../../testing/mobile-scene-lanes.zh-CN.md) 与各平台指南，
@@ -188,7 +197,7 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
 Release 工作流的 `validate` 任务会再次检查 tag 与 `VERSION` 一致、`tools.fixture_runtime`、
 `tools.abi.shared_js check`、生成物 `SHA256SUMS`、`tools.tests.packaging.test_versions` 与
 `tools.tests.abi.test_api_parity`；随后构建并审计 Android AAR 与 Apple XCFramework/SwiftPM，
-最后汇总五个发布归档、`SHA256SUMS`、`release.json` 与 `RELEASE.md` 上传 GitHub Release。
+在 macOS arm64 上构建、测试并打包 CLI。完整导出后，将 CLI 归档的 SHA-256 与 macOS 任务记录的摘要比对，再核验 `SHA256SUMS`。上传六个归档、`release.json` 和 `SHA256SUMS`，`RELEASE.md` 仅用作 GitHub Release 正文。
 
 ### 6.4 命令顺序
 
@@ -199,7 +208,7 @@ Release 工作流的 `validate` 任务会再次检查 tag 与 `VERSION` 一致�
 5. `pixi run just verify` 以及 6.3 中受影响的打包/RF 门禁。
 6. 提交变更，创建 `v<version>` tag 并推送触发 Release 工作流；也可用工作流的
    `workflow_dispatch` 指向已有 tag。
-7. 核对 GitHub Release 上的五个归档、`release.json`、`SHA256SUMS` 与 `RELEASE.md`。
+7. 核对 GitHub Release 正文和八个附件：五个 SDK 归档、一个 CLI 归档、`release.json`、`SHA256SUMS`。
 
 本地 `package::release` 只导出 `dist/release/<version>/`，不代表已发布；上传由 Release 工作流完成。
 

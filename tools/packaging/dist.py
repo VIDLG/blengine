@@ -6,7 +6,7 @@ integrator. `dist/` is the *deliverable*: one directory per package name and ver
 the ecosystem's own shape, and one `manifest.json` that answers "which artifact do I install, and
 where did it come from" without reading this file or a justfile.
 
-Four package kinds exist today, and the manifest says which one a directory is:
+The manifest identifies each package kind:
 
 | kind | payload | who installs it |
 |---|---|---|
@@ -14,10 +14,9 @@ Four package kinds exist today, and the manifest says which one a directory is:
 | `pub` | a deterministic `.tar.gz` Flutter FFI plugin archive | pub / Flutter |
 | `maven` | a local Maven repository (`<group path>/<artifact>/<version>/…`) | Gradle |
 | `swiftpm` | local SwiftPM test tree (`Package.swift` + XCFramework + Swift sources) | CI and native tests. Only the XCFramework ZIP ships. |
+| `cli` | verified Apple Silicon executable in a versioned `.tar.gz` | macOS CLI and MCP users |
 
-All four are *packages*, never app releases: `private: true` is recorded as-is, nothing is
-published, and a local `file:`/`maven { url }`/`:path` reference is how a consumer uses the result
-during development.
+Packing does not publish anything; `private: true` is recorded as-is for development packages.
 
 **Why `pnpm pack` for npm.** `npm pack` exits with `Exit handler never called!` on this host (npm 11
 + node 26), and pnpm already reads the same `files` allowlist. The allowlist is the first line of
@@ -132,7 +131,7 @@ def _validate_package_name(
 
 
 from tools.io.digest import sha256_file as _sha256_file
-from tools.packaging import android_audit, release_assets
+from tools.packaging import android_audit, desktop_cli, release_assets
 from tools.packaging.archive import (  # noqa: F401 - canonical re-exports
     ABSOLUTE_PATH_MARKERS,
     BUILD_FACING_NAMES,
@@ -149,11 +148,12 @@ from tools.packaging.archive import (  # noqa: F401 - canonical re-exports
     copy_file_cow,
 )
 from tools.packaging.changelog import (
+    SEMVER_RE,
     ChangelogError,
     find_release_notes,
     render_release_notes_markdown,
 )
-from tools.packaging.release_assets import APPLE_TARGET, SLICES
+from tools.packaging.release_assets import APPLE_TARGET, DESKTOP, SLICES
 
 
 def sha256(path: Path) -> str:
@@ -1627,6 +1627,65 @@ def verify_swiftpm(directory: Path, manifest: dict) -> dict:
     return manifest
 
 
+def package_desktop_cli(binary: Path, dist: Path = DEFAULT_DIST) -> Packed:
+    """Stage the exact archive exercised on macOS, preserving its mode across CI hosts."""
+    version = _default_version()
+    if not SEMVER_RE.fullmatch(version):
+        raise PackageError(f"invalid CLI version: {version!r}")
+    source = binary.absolute()
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch) / DESKTOP.package / version
+        asset = directory / DESKTOP.filename(version)
+        metadata = desktop_cli.stage(source, asset, version)
+        manifest = {
+            "name": DESKTOP.package,
+            "kind": DESKTOP.kind,
+            "version": version,
+            "source": source.relative_to(PROJECT_ROOT).as_posix()
+            if source.is_relative_to(PROJECT_ROOT)
+            else str(source),
+            "tarball": asset.name,
+            "sha256": sha256(asset),
+            "bytes": asset.stat().st_size,
+            **metadata,
+        }
+        (directory / "manifest.json").write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", "utf-8"
+        )
+        verify_package(directory)
+        dest = _publish_package_dir(dist, directory, DESKTOP.package, version, "CLI")
+    return Packed(
+        DESKTOP.package,
+        version,
+        DESKTOP.kind,
+        dest / asset.name,
+        dest / "manifest.json",
+    )
+
+
+def _verify_desktop_cli(directory: Path, manifest: dict) -> dict:
+    version = _default_version()
+    filename = DESKTOP.filename(version)
+    if (
+        directory.parent.name != DESKTOP.package
+        or directory.name != version
+        or manifest.get("version") != version
+        or manifest.get("name") != DESKTOP.package
+        or manifest.get("tarball") != filename
+    ):
+        raise PackageError(
+            f"expected {DESKTOP.package} version {version} in {directory}"
+        )
+    asset = _safe_child(directory, filename, "CLI archive")
+    _check_regular_file(asset, f"missing CLI archive: {asset}")
+    if asset.stat().st_size != manifest.get("bytes") or sha256(asset) != manifest.get(
+        "sha256"
+    ):
+        raise PackageError(f"CLI archive size or sha256 mismatch: {asset}")
+    desktop_cli.verify(asset, version, manifest)
+    return manifest
+
+
 # --------------------------------------------------------------------------------------------------
 # release (GitHub Release assets)
 # --------------------------------------------------------------------------------------------------
@@ -1664,6 +1723,8 @@ def _release_contents(manifest: dict, asset: Path) -> str:
             f"{coordinate['group']}:{coordinate['artifact']}"
             for coordinate in coordinates
         )
+    if kind == DESKTOP.kind:
+        return "macOS arm64 CLI and MCP stdio server (Apple backend, no lab tools)"
     if kind == "xcframework":
         framework = manifest.get("framework")
         if not isinstance(framework, str) or not framework:
@@ -1735,6 +1796,10 @@ def _release_index(
                 raise PackageError(f"duplicate Maven coordinates for {name}")
             entry["extract_to"] = extract_to
             entry["coordinates"] = rendered_coords
+        elif kind == DESKTOP.kind:
+            if entry["sha256"] != manifest["sha256"]:
+                raise PackageError(f"CLI archive changed during export: {name}")
+            entry.update(desktop_cli.verify(release / name, version, manifest))
         elif kind == "xcframework":
             entry["framework"] = manifest["framework"]
             entry["binary_target"] = manifest["binary_target"]
@@ -2192,7 +2257,9 @@ def _write_release(
         asset = release / _public_archive(name, public_kind, version)
         if any(filename == asset.name for filename, _, _ in assets):
             raise PackageError(f"duplicate release archive: {asset.name}")
-        if kind in ("npm", "pub"):
+        if kind in ("npm", "pub", DESKTOP.kind):
+            if kind == DESKTOP.kind and not complete:
+                manifest = verify_package(directory)
             source = _safe_child(directory, manifest.get("tarball"), "tarball")
             if not source.is_file():
                 raise PackageError(f"missing package tarball: {source}")
@@ -2319,6 +2386,20 @@ def _write_release(
     # The consuming snippets describe the files that are actually here: a dist that holds only an
     # npm package must not read like it also ships native archives, and names must match the assets.
     report += ["", "### Installation snippets", ""]
+    for name, kind, manifest in assets:
+        if kind == DESKTOP.kind:
+            report += [
+                (
+                    "macOS (Apple Silicon) — not distribution-signed or notarized. "
+                    "For offline MCP over stdio, run the executable with `mcp --backend fake`."
+                ),
+                "",
+                "```sh",
+                f"tar xzf {name}",
+                f"./{manifest['extract_to']}/{DESKTOP.package} --help",
+                "```",
+                "",
+            ]
     archives = [
         (name, manifest["payload"])
         for name, kind, manifest in assets
@@ -2543,7 +2624,7 @@ def render_rn_spm_from_release(
 
 
 def build_release(dist: Path = DEFAULT_DIST, *, complete: bool = False) -> Path:
-    """Export public archives atomically. The complete publication requires all five inputs."""
+    """Export public archives atomically. Publication requires all five SDKs and the CLI."""
     dist = _validate_dist_root(dist)
     directories = dist_packages(dist)
     if not directories:
@@ -2769,6 +2850,18 @@ def verify_release(dist: Path = DEFAULT_DIST, *, complete: bool = False) -> dict
                 release,
                 {**entry, "name": entry["package"], "tarball": asset},
             )
+        elif kind == DESKTOP.kind:
+            desktop_cli.verify(release / asset, version, entry)
+            staged = verify_package(
+                _safe_child(dist, f"{DESKTOP.package}/{version}", "CLI package")
+            )
+            if (
+                staged.get("kind") != DESKTOP.kind
+                or staged["sha256"] != entry["sha256"]
+            ):
+                raise PackageError(
+                    "released CLI differs from the verified staged archive"
+                )
         elif kind == "maven":
             _verify_maven_release_archive(
                 release / asset, entry, version, complete=complete
@@ -2811,6 +2904,9 @@ def verify_package(directory: Path) -> dict:
     kind = manifest.get("kind", "npm")
     if kind == "npm":
         verified = verify_npm(directory, manifest)
+        expected_entries = {"manifest.json", manifest["tarball"]}
+    elif kind == DESKTOP.kind:
+        verified = _verify_desktop_cli(directory, manifest)
         expected_entries = {"manifest.json", manifest["tarball"]}
     elif kind == "pub":
         verified = verify_pub(directory, manifest)
@@ -3020,6 +3116,22 @@ def stale_package(directory: Path, runner=subprocess.run) -> tuple[str, list[str
     manifest_path = _check_package_dir(directory)
     manifest = _load_json_object(manifest_path, "package manifest")
     kind = manifest.get("kind", "npm")
+    if kind == DESKTOP.kind:
+        verify_package(directory)
+        recorded = manifest.get("source")
+        if not isinstance(recorded, str) or not recorded:
+            raise PackageError(f"manifest missing CLI source in {manifest_path}")
+        binary = _input_path(recorded)
+        if not binary.is_file():
+            return "unverifiable", [f"input-gone:{binary}"]
+        # A manifest is not authority to execute a program on the checking host.
+        if (
+            binary.is_symlink()
+            or not binary.stat().st_mode & 0o100
+            or sha256(binary) != manifest["binary_sha256"]
+        ):
+            return "stale", [f"stale-file:{binary}"]
+        return "fresh", []
     if kind in ("npm", "pub"):
         source = manifest.get("source")
         if not isinstance(source, str) or not source:
@@ -3232,10 +3344,18 @@ def main(argv: list[str] | None = None) -> int:
     swiftpm.add_argument("--version", default=None)
     swiftpm.add_argument("--dist", type=Path, default=DEFAULT_DIST)
 
+    cli = subcommands.add_parser(
+        "desktop-cli", help="probe and pack a trusted macOS arm64 CLI"
+    )
+    cli.add_argument("--binary", type=Path, required=True)
+    cli.add_argument("--dist", type=Path, default=DEFAULT_DIST)
+
     verify = subcommands.add_parser("verify", help="re-check every package under dist/")
     verify.add_argument("dist", type=Path, nargs="?", default=DEFAULT_DIST)
     verify.add_argument(
-        "--complete", action="store_true", help="require all five public archives"
+        "--complete",
+        action="store_true",
+        help="require all five SDK archives and the CLI",
     )
     verify.add_argument(
         "--allow-empty",
@@ -3283,6 +3403,16 @@ def main(argv: list[str] | None = None) -> int:
     spm_release.add_argument("--out", type=Path, default=None)
 
     arguments = parser.parse_args(argv)
+    if arguments.command == "desktop-cli":
+        try:
+            packed = package_desktop_cli(arguments.binary, arguments.dist)
+        except (PackageError, OSError) as error:
+            print(f"package=failed kind=cli reason={error}", file=sys.stderr)
+            return 1
+        print(
+            f"package={packed.name} version={packed.version} kind=cli archive={packed.tarball}"
+        )
+        return 0
 
     if arguments.command == "npm":
         try:

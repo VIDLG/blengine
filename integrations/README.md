@@ -50,7 +50,7 @@ AAR on Android.
 - **React Native app (iOS / Android)** → [`@blengine/react-native-bleng`](react-native-bleng/README.md).
 - **Flutter app (Android / iOS / macOS)** → [`flutter_bleng`](flutter-bleng/README.md).
 - **Tauri 2 app (macOS / iOS / Android)** → [`tauri-plugin-bleng`](tauri-plugin-bleng/README.md) + `@blengine/tauri-bleng`.
-- **CLI tool, editor plugin, or browser host** → the [`bleng-desktop`](../examples/desktop/README.md) daemon/CLI over `bleng-server` + `bleng-wire`.
+- **CLI tool, editor plugin, or browser host** → use [`bleng-desktop`](../apps/bleng-cli/README.md). `serve` runs the `bleng-wire` daemon; `mcp` exposes scoped tools over MCP stdio.
 
 ## Shared design invariants across all three adapters
 

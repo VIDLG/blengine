@@ -45,7 +45,7 @@ flowchart TD
 - **React Native 移动应用（iOS / Android）** → 选用 [`@blengine/react-native-bleng`](react-native-bleng/README.zh-CN.md)。
 - **Flutter 跨端应用（Android / iOS / macOS）** → 选用 [`flutter_bleng`](flutter-bleng/README.zh-CN.md)。
 - **Tauri 2 桌面或移动应用（macOS / iOS / Android）** → 选用 [`tauri-plugin-bleng`](tauri-plugin-bleng/README.zh-CN.md) + `@blengine/tauri-bleng`。
-- **命令行脚本、编辑器插件或本地浏览器调试台** → 使用 [`bleng-desktop`](../examples/desktop/README.zh-CN.md) 守护进程/CLI（基于 `bleng-server` + `bleng-wire`）。
+- **命令行脚本、编辑器插件或本地浏览器调试台** → 使用 [`bleng-desktop`](../apps/bleng-cli/README.zh-CN.md)。`serve` 运行使用 `bleng-wire` 的守护进程，`mcp` 通过 MCP stdio 提供限定授权范围的工具。
 
 ## 三端机械对齐的四大核心设计
 

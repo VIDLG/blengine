@@ -16,7 +16,7 @@
 
 ### 新增
 
-- `bleng-desktop mcp` 作为原生 Rust BLE 入口，在同一租约内支持扫描、连接、发现 GATT、读取和接收通知。默认不访问真实蓝牙，不依赖 Python。Apple 和 daemon 交互须由操作员指定服务，应答写入单独授权。操作提供会话内票据、类型化结果和错误。实验室工具按需启用。`doctor` 与 `status` 可输出 JSON。Release 工作流另保留 30 天的 macOS arm64 CLI 构建产物，不属于五份 SDK 归档。
+- `bleng-desktop mcp` 作为原生 Rust BLE 入口，在同一租约内支持扫描、连接、发现 GATT、读取和接收通知。默认不访问真实蓝牙，不依赖 Python。Apple 和 daemon 交互须由操作员指定服务，应答写入单独授权。操作提供会话内票据、类型化结果和错误。`doctor` 与 `status` 可输出 JSON。macOS arm64 CLI 作为第六份正式发行归档，内置 Dashboard 和 MCP。实验室工具仅在开发者构建中可用。仓库新增 DSH、Zed 及 Rust 客户端示例。
 - RN 快速示例、RN 测试宿主和 Web/Tauri 工作台共用 React Strict DOM 视图，覆盖扫描、GATT、通知、会话控制与证据。原生 BLE、浏览器 WebSocket 和 Tauri IPC 仍各自独立；浏览器仍需本机 daemon。
 
 ### 变更

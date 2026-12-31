@@ -1,0 +1,20 @@
+[package]
+name = "bleng-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Typed BLEngine client for private and shared daemon leases"
+
+[dependencies]
+bleng.workspace = true
+bleng-core = { workspace = true, features = ["wire"] }
+bleng-server.workspace = true
+bleng-wire.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time"] }
+tokio-util = { workspace = true, features = ["codec"] }
+
+[dev-dependencies]
+bleng-backend-in-memory.workspace = true
+tokio = { workspace = true, features = ["macros"] }

@@ -8,12 +8,14 @@ and remaining limits for one validation attempt or review checkpoint.
 
 ## Layout
 
-- `2026-08/` through `2026-12/`: chronological monthly buckets containing `YYYY-MM-DD-<topic>.md` reports.
+- `2026-08/` through `2027-01/`: chronological monthly buckets containing `YYYY-MM-DD-<topic>.md` reports.
 - Reports stay chronological within each month and are never rewritten to make an earlier candidate
   appear to have passed. A later report may supersede a conclusion for a new candidate, while
   original facts and failures remain historical evidence.
 
 ## How to use reports
+
+- [0.6.0 desktop product archive](2027-01/2027-01-01-desktop-cli.md): extracted CLI, DSH plugin, Rust client and scoped Apple BLE smoke.
 
 - [0.6.0 local candidate](2026-12/2026-12-31-0.6.0-candidate.md) · [six full session pins](2026-12/2026-12-31-0.6.0-candidate.json). New runs with the nrfix 0.4.0 host and Rust MCP replay.
 

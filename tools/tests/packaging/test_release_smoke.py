@@ -11,10 +11,11 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.packaging import android_aar, dist, release_smoke
+from tools.packaging import android_aar, desktop_cli, dist, release_smoke
 from tools.tests.packaging.release_fixtures import (
     write_release_android,
     write_release_apple,
+    write_release_cli,
 )
 from tools.tests.support.packaging import read_tar_text, write_tarball
 
@@ -241,7 +242,13 @@ class ReleaseSmokeTests(unittest.TestCase):
         dist.package_pub(source, self.root)
         return source
 
-    def test_full_release_exports_only_the_five_public_archives(self) -> None:
+    def pack_cli(self) -> None:
+        source = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(dist, "_default_version", return_value="1.2.3"))
+        with patch.object(desktop_cli, "_probe"):
+            dist.package_desktop_cli(write_release_cli(source, "1.2.3"), self.root)
+
+    def test_publication_requires_the_cli_in_addition_to_the_five_sdks(self) -> None:
         self.pack_flutter()
         self.export()
         repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -251,6 +258,15 @@ class ReleaseSmokeTests(unittest.TestCase):
             patch.object(android_aar, "ARTIFACT_PATH", aar.relative_to(repo))
         )
         dist.package_maven([repo], self.root)
+        cli = "bleng-desktop-1.2.3-macos-arm64.tar.gz"
+        release = dist.build_release(self.root)
+        self.assertEqual(dist.verify_release(self.root)["assets"], 5)
+        self.assertNotIn(cli, (release / "RELEASE.md").read_text("utf-8"))
+        with self.assertRaisesRegex(dist.PackageError, cli):
+            dist.build_release(self.root, complete=True)
+        with self.assertRaisesRegex(dist.PackageError, cli):
+            dist.verify_release(self.root, complete=True)
+        self.pack_cli()
         release = dist.build_release(self.root, complete=True)
         self.assertEqual(
             {path.name for path in release.iterdir()},
@@ -260,12 +276,21 @@ class ReleaseSmokeTests(unittest.TestCase):
                 "flutter_bleng-1.2.3.tar.gz",
                 "bleng-android-maven-1.2.3.tar.gz",
                 "BlengFfiNative-1.2.3.xcframework.zip",
+                cli,
                 "release.json",
                 "SHA256SUMS",
                 "RELEASE.md",
             },
         )
-        self.assertEqual(dist.verify_release(self.root, complete=True)["assets"], 5)
+        self.assertEqual(dist.verify_release(self.root, complete=True)["assets"], 6)
+        self.assertIn(
+            f"{dist.sha256(release / cli)}  {cli}",
+            (release / "SHA256SUMS").read_text("utf-8"),
+        )
+        report = (release / "RELEASE.md").read_text("utf-8")
+        self.assertIn(f"tar xzf {cli}", report)
+        self.assertIn("./bleng-desktop-1.2.3-macos-arm64/bleng-desktop --help", report)
+        self.assertEqual(dist.stale_release(self.root), ("fresh", []))
         self.assertTrue(
             (self.root / "bleng-apple/1.2.3/swiftpm/BlengFfi/Package.swift").is_file()
         )
@@ -566,6 +591,7 @@ class ReleaseSmokeTests(unittest.TestCase):
             patch.object(android_aar, "ARTIFACT_PATH", aar.relative_to(repo))
         )
         dist.package_maven([repo], self.root)
+        self.pack_cli()
         release = dist.build_release(self.root, complete=True)
 
         # Tamper Android Maven tarball interior with a corrupted .module and rehash release.json + SHA256SUMS.

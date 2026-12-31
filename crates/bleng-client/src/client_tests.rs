@@ -1,10 +1,13 @@
 use super::*;
-use crate::serve::{OwnerSource, ServeOptions, serve_with};
+use bleng_server::serve::{OwnerSource, ServeOptions, serve_with};
 use bleng_wire::{
     BluetoothUuid, CharacteristicProperties, DeviceQueryKind, ErrorCategory, FailureDomain,
     GattCharacteristic, GattDescriptor, GattService, OperationFailure,
 };
+use futures_util::{SinkExt, StreamExt};
 use std::path::PathBuf;
+use tokio::net::UnixStream;
+use tokio_util::codec::Framed;
 
 /// The in-memory backend, injected the same way a foreign platform host injects its own.
 fn fake() -> OwnerSource {
@@ -36,7 +39,7 @@ async fn gatt_invalidation_does_not_consume_a_reply_or_a_subscription_terminal()
     let (client, server) = UnixStream::pair().unwrap();
     let mut writer = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
-        framed: Framed::new(client, ClientCodec::new()),
+        channel: Channel::from_stream(client),
         hello: HelloReport {
             client_id: "owner".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
@@ -411,7 +414,7 @@ async fn resolve_peer_watching_another_scan_does_not_send_scan_stop() {
     let (client, server) = UnixStream::pair().unwrap();
     let mut daemon_side = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
-        framed: Framed::new(client, ClientCodec::new()),
+        channel: Channel::from_stream(client),
         hello: HelloReport {
             client_id: "watcher".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
@@ -488,7 +491,7 @@ async fn resolve_peer_retries_scan_start_when_watch_hits_no_active_scan() {
     let (client, server) = UnixStream::pair().unwrap();
     let mut daemon_side = Framed::new(server, bleng_server::frame::ServerCodec::new());
     let mut session = Session {
-        framed: Framed::new(client, ClientCodec::new()),
+        channel: Channel::from_stream(client),
         hello: HelloReport {
             client_id: "retry".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,
@@ -609,7 +612,7 @@ async fn session_close_awaits_bye_before_dropping_socket() {
     });
 
     let session = Session {
-        framed: Framed::new(client_end, ClientCodec::new()),
+        channel: Channel::from_stream(client_end),
         hello: HelloReport {
             client_id: "c1".into(),
             contract_version: bleng_core::BLENG_CONTRACT_VERSION,

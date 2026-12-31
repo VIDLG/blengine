@@ -36,8 +36,7 @@ fn main() {
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by cargo"),
     );
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is set by cargo"));
-    // `examples/desktop/cli` -> `frontends/dashboard/dist`
-    let dist = manifest.join("../../../frontends/dashboard/dist");
+    let dist = manifest.join("../../frontends/dashboard/dist");
 
     println!("cargo:rerun-if-changed={}", dist.display());
     println!("cargo:rerun-if-changed=build.rs");

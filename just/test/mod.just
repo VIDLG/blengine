@@ -42,6 +42,8 @@ facade-contract:
 agent:
     python -m tools.rf.desktop_catalog
     cargo test --locked -p bleng-desktop-cli --test cli_mcp
+    cargo test --locked -p bleng-mcp --features lab --lib
+    cargo test --locked -p bleng-desktop-cli --features lab --test cli_mcp
 
 # Run all hardware-free Python tooling tests under `tools/tests/` (optional `-k` filter).
 tools filter="":

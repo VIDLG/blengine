@@ -13,14 +13,15 @@ BLEngine 是以纯 Rust 为核心的跨平台低功耗蓝牙（BLE Central）协
 
 ## 按角色快速导览（从哪里开始读？）
 
-| 你的目标 | 首选阅读入口 | 对应可运行示例 / 宿主 |
+| 你的目标 | 首选阅读入口 | 工具、示例或宿主 |
 |---|---|---|
 | 在 **React Native** 应用（iOS / Android）中接入蓝牙 | [`integrations/react-native-bleng/API.zh.md`](integrations/react-native-bleng/API.zh.md) | [`examples/react-native-bleng-quickstart/`](examples/react-native-bleng-quickstart/README.zh-CN.md) |
 | 在 **Flutter** 应用（Android / iOS / macOS）中接入蓝牙 | [`integrations/flutter-bleng/API.zh.md`](integrations/flutter-bleng/API.zh.md) | [`examples/flutter-bleng-quickstart/`](examples/flutter-bleng-quickstart/README.zh-CN.md) |
 | 在 **Tauri 2** 应用（macOS / iOS / Android）中接入蓝牙 | [`integrations/tauri-plugin-bleng/API.zh.md`](integrations/tauri-plugin-bleng/API.zh.md) | [`examples/tauri-quickstart/`](examples/tauri-quickstart/README.zh-CN.md) |
-| 通过 **CLI 命令行、编辑器扩展或本地浏览器** 调试蓝牙 | [`examples/desktop/README.zh-CN.md`](examples/desktop/README.zh-CN.md) | `examples/desktop/cli`（`bleng-desktop`） |
+| 通过 **CLI 或本地浏览器** 调试蓝牙 | [下载并运行 CLI](apps/bleng-cli/README.zh-CN.md#下载与运行) | `bleng-desktop` 或 `bleng-desktop serve` |
+| 用 **Rust** 查询已有守护进程 | [Rust 客户端](examples/rust-client/README.zh-CN.md) | `bleng-client` 通过 Unix Socket 接入 |
 | 在移动端与 Web 共用 **React Strict DOM** 组件 | [共享工作台界面](frontends/workbench-ui/README.zh-CN.md) | RN 示例、正式宿主与 Dashboard |
-| 接入 **DeepSeek Harness 或其他 MCP 客户端** | [CLI 内置 Rust MCP](examples/desktop/README.zh-CN.md#内置-mcp-服务) | `bleng-desktop mcp` |
+| 接入 **MCP 客户端** | [CLI 内置 MCP 服务](apps/bleng-cli/README.zh-CN.md#内置-mcp-服务) | [DeepSeek Harness](examples/deepseek-harness/README.zh-CN.md) · [Zed](examples/zed/README.zh-CN.md) |
 | **第一次接手维护** | [架构与设计取舍](docs/architecture/README.zh-CN.md) · [跟踪一次 GATT 读取](docs/architecture/read-path.zh-CN.md) | [修改与排障](docs/architecture/maintenance.zh-CN.md) |
 | 深入理解或修改 **四层纯 Rust 核心引擎与平台后端** | [`crates/README.zh-CN.md`](crates/README.zh-CN.md) · [`backends/README.zh-CN.md`](backends/README.zh-CN.md) | `crates/bleng` + `backends/{apple,android}` |
 | 运行 **离线自动化门禁或 18 场景真机射频（RF）套件** | [`docs/testing/README.zh-CN.md`](docs/testing/README.zh-CN.md) · [`tests/consumers/README.zh-CN.md`](tests/consumers/README.zh-CN.md) | `tests/consumers/{react-native,flutter,tauri}-bleng` |
@@ -122,11 +123,12 @@ sequenceDiagram
 
 | 目录路径 | 层级与职责概览 |
 |---|---|
-| [`crates/`](crates/README.zh-CN.md) | L0–L3 核心 Rust 库层：`bleng-core`、`bleng-backend-kit`、`bleng`、`bleng-ffi`、`bleng-wire`、`bleng-server`。 |
+| [`crates/`](crates/README.zh-CN.md) | L0–L3 核心 Rust 库层：`bleng-core`、`bleng-backend-kit`、`bleng`、`bleng-ffi`、`bleng-wire`、`bleng-server`、`bleng-client`、`bleng-mcp`。 |
+| [`apps/bleng-cli/`](apps/bleng-cli/README.zh-CN.md) | 唯一的桌面可执行程序：`bleng-desktop-cli` 包构建 `bleng-desktop`，提供单次命令、`serve`、`mcp` 和 `agent`。 |
 | [`backends/`](backends/README.zh-CN.md) | L1 蓝牙后端层：`apple`（macOS/iOS CoreBluetooth）、`android`（Android API 31+ Framework BLE）、`in-memory`（无硬件模拟电台）。 |
 | [`integrations/`](integrations/README.zh-CN.md) | 跨平台框架适配器：[`react-native-bleng`](integrations/react-native-bleng/README.zh-CN.md)（iOS + Android）、[`flutter-bleng`](integrations/flutter-bleng/README.zh-CN.md)（Android + iOS + macOS）、[`tauri-plugin-bleng`](integrations/tauri-plugin-bleng/README.zh-CN.md)（macOS + iOS + Android）。 |
 | [`frontends/`](frontends/README.zh-CN.md) | 共享前端层：[`dashboard`](frontends/dashboard/README.zh-CN.md)（React + Astryx 工作台面板）与 [`scene-contract`](frontends/scene-contract/README.zh-CN.md)（跨框架场景测试 ID 与状态投影契约）。 |
-| [`examples/`](examples/README.zh-CN.md) | 最小可运行示例（永不随包发布）：[`desktop/cli`](examples/desktop/README.zh-CN.md)、[`tauri-quickstart`](examples/tauri-quickstart/README.zh-CN.md)、[`react-native-bleng-quickstart`](examples/react-native-bleng-quickstart/README.zh-CN.md)、[`flutter-bleng-quickstart`](examples/flutter-bleng-quickstart/README.zh-CN.md)。 |
+| [`examples/`](examples/README.zh-CN.md) | 客户端示例及框架快速入门（不发布）：[`tauri-quickstart`](examples/tauri-quickstart/README.zh-CN.md)、[`react-native-bleng-quickstart`](examples/react-native-bleng-quickstart/README.zh-CN.md)、[`flutter-bleng-quickstart`](examples/flutter-bleng-quickstart/README.zh-CN.md)。 |
 | [`testkits/`](testkits/README.zh-CN.md) | 测试支撑层：[`bleng-testkit`](testkits/bleng-testkit/README.zh-CN.md)（脚本化后端探针与一致性检查器，仅限 `[dev-dependencies]` 引用）。 |
 | [`tests/`](tests/README.zh-CN.md) | 验证资产与测试宿主：Central 侧声明式场景 [`scenes/`](tests/scenes/README.zh-CN.md)、第一层直连 Rust RF 套件 [`rf-rust/`](tests/rf-rust/Cargo.toml)、历史外设契约 [`conformance/`](tests/conformance/README.zh-CN.md)、隔离消费者宿主 [`consumers/`](tests/consumers/README.zh-CN.md)（RN / Flutter / Tauri / Desktop / Packaged）及硬件测试外设 [`peripherals/`](tests/peripherals/README.zh-CN.md)（nRF52840 Rust/Embassy + `nrfix` 单轨协议）。 |
 | `api-snapshots/` | 经人工评审的 6 份公共 API 快照（`bleng-core-{rust,kotlin,swift}.txt` 与 `bleng-{rust,kotlin,swift}.txt`），作为 ABI 冻结的机械守卫。 |
@@ -144,13 +146,15 @@ sequenceDiagram
 | `bleng` | L2 统一 Tokio 异步运行时、有界观察流、错误映射与后端装配器。 |
 | `bleng-ffi` | L3 统一原生 FFI 镜像，通过静态 `BlengFfiNative.xcframework` 和 `dev.blengine:bleng` AAR 交付。 |
 | `bleng-wire` / `@blengine/bleng-wire` | L3 桌面守护进程客户端/服务端 JSON 线协议。 |
+| `bleng-server` / `bleng-client` | 服务端负责租约与分发；客户端 `Channel` 负责 Socket 或私有传输与握手，`Session` 封装单次操作流程。 |
+| `bleng-mcp` | 基于 `rmcp` 的 stdio 工具适配器，按授权范围开放 BLE 能力。 |
 | `@blengine/react-native-bleng` | React Native 跨平台包（基于 `ubrn` JSI，支持 iOS + Android）。 |
 | `flutter_bleng` | Flutter 跨平台 FFI 插件（基于 `uniffi-dart` `dart:ffi`，支持 Android + iOS + macOS）。 |
 | `@blengine/tauri-bleng` / `tauri-plugin-bleng` | Tauri 2 前端 TS 包与 Rust 插件（支持 macOS + iOS + Android）。 |
 
 ## 发布包下载
 
-已发布的 [v0.3.0 附件](https://github.com/VIDLG/blengine/releases/tag/v0.3.0) 保持原样。本工作树的布局从下一次发布起生效，公开附件为五个归档及 `SHA256SUMS`、`release.json`。包标识不变，`<v>` 表示去掉标签前缀 `v` 的版本号。
+已发布的 [v0.3.0 附件](https://github.com/VIDLG/blengine/releases/tag/v0.3.0) 保持原样。本工作树的布局从下一次发布起生效，公开附件为**六个归档**（五个 SDK 归档和一个独立 CLI 归档）及 `release.json`、`SHA256SUMS`。包标识不变，`<v>` 表示去掉标签前缀 `v` 的版本号。
 
 | 归档 | 用途 |
 |---|---|
@@ -159,10 +163,13 @@ sequenceDiagram
 | `flutter_bleng-<v>.tar.gz` | 解压得到 Flutter 插件 `flutter_bleng`。 |
 | `bleng-android-maven-<v>.tar.gz` | 将 Gradle 指向解压后的 Maven 仓库，在 Android 上解析 `dev.blengine:bleng`。 |
 | `BlengFfiNative-<v>.xcframework.zip` | SwiftPM 为 React Native iOS 及 Flutter iOS、macOS 下载并校验同一份原生二进制。 |
+| `bleng-desktop-<v>-macos-arm64.tar.gz` | 供 Apple Silicon Mac 使用的独立 `bleng-desktop`，无需安装 SDK，未做分发签名或公证。 |
+
+**CLI**：从同一次发布下载该归档和 `SHA256SUMS`。[用 `shasum` 校验并解压](apps/bleng-cli/README.zh-CN.md#下载与运行)后，运行 `./bleng-desktop doctor --backend fake --json` 做离线检查。MCP 客户端应启动 `bleng-desktop mcp`，而非使用守护进程协议的 `serve --stdio`。标准构建不含实验室参数。
 
 **Tauri** 还需从同版本 Git 标签或对应源码路径引入 [Rust 插件](integrations/tauri-plugin-bleng/README.zh-CN.md)。Apple 目标启用 `apple-backend`，Android 目标自动链接后端。宿主需注册插件并授予所需的 Tauri ACL 权限。Tauri 不使用移动端 UniFFI 二进制，也无需单独安装 `@blengine/bleng-core`。
 
-**React Native 与 Flutter** 共用精简的 Android AAR，内含 Java 接缝和 `libbleng_ffi.so`。生成的 Kotlin 绑定和 JNA 仅供内部测试。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试。Apple 原生附件只有 XCFramework ZIP。项目不提供独立 Swift 或 Kotlin SDK。
+**React Native 与 Flutter** 共用精简的 Android AAR，内含 Java 接缝和 `libbleng_ffi.so`。生成的 Kotlin 绑定和 JNA 仅供内部测试。完整 SwiftPM 工程保留在 `dist/bleng-apple/<version>/` 供本地和 CI 测试。Apple 原生 SDK 附件只有 XCFramework ZIP。项目不提供独立 Swift 或 Kotlin SDK。
 
 维护者按[发版要求与流程](docs/research/integrations/packaging.md#6-发版要求与流程)操作：同步 `VERSION`、填写双语 CHANGELOG、通过验证门禁、打 `v<version>` 标签，由 Release 工作流构建并上传附件。
 
@@ -207,7 +214,7 @@ pixi run just tauri::gate                    # Tauri 插件、工作台、快速
 `pixi run just package::all` 打包 React Native、Tauri guest 和 Flutter。`dist/@blengine/<name>/<version>/` 下的两个开发用 `.tgz` 文件保留 pnpm 原生的 `blengine-` 前缀。核心 TS 源码不单独打包。
 
 本地候选先构建 Apple 和 Android 原生产物，再依次用 `pixi run just` 执行 `package::apple`、
-`package::maven`、`package::all`、`package::release` 和 `package::verify`。分发时使用
+`package::maven`、`package::all`。在 macOS arm64 上准备好 Dashboard 依赖后执行 `desktop::cli-release` 和 `package::desktop-cli`。六项输入齐备后执行 `package::release` 和 `package::verify`。分发时使用
 `dist/release/<version>/` 下的压缩包，只有其中的 RN 和 Flutter 包才写入共享 XCFramework 的
 下载地址和校验和。开发包保留本地 SwiftPM 路径。首次缺少缓存时，`package::release-smoke --allow-registry`
 允许从 registry 获取第三方 npm 依赖，BLEngine 始终从导出目录安装。以上命令不会对外发布。
@@ -265,7 +272,7 @@ flowchart LR
 Android API 33 及以上允许在通知订阅稳定后读取同一特征。Apple 和 Android API 31–32 要求互斥访问。在 Apple 平台，重新发现 GATT 后若仍复用了此前订阅过的原生特征，读取可能继续受限，此时请重新连接并发现服务。详见[读取准入与 Android 清理](docs/architecture/read-path.zh-CN.md)。
 
 - **Apple（iOS + macOS CoreBluetooth）** 与 **Android（API 31+ Framework BLE）** 是当前活跃的生产后端，全面支撑 React Native、Flutter 与 Tauri 2。
-- **Desktop CLI / 守护进程 / 浏览器面板（macOS 优先）** 是活跃的本地工具与示例链路。
+- **桌面端**：macOS arm64 CLI 内嵌浏览器面板和 MCP 服务。Tauri 在进程内直接调用引擎，不经过守护进程。
 - **Windows / Linux 桌面后端**、旧版 BLESS/QEMU 虚拟机外设、Android 外设角色、独立原生 Swift/Kotlin SDK 包以及旧版 Appium/XCTest/UiAutomator2 外部驱动链路均已退役或延后，不作为当前阶段门禁。
 
 ## 核心文档索引

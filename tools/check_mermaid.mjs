@@ -15,6 +15,7 @@ const DEFAULT_PATHS = [
   "README.md",
   "README.zh-CN.md",
   "AGENTS.md",
+  "apps",
   "backends",
   "crates",
   "docs/README.md",

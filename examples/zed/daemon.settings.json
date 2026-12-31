@@ -1,0 +1,33 @@
+{
+  "context_servers": {
+    "blengine": {
+      "command": "bleng-desktop",
+      "args": [
+        "mcp",
+        "--daemon-socket",
+        "REPLACE_WITH_ABSOLUTE_SOCKET_PATH",
+        "--allow-service",
+        "REPLACE_WITH_APPROVED_SERVICE_UUID"
+      ]
+    }
+  },
+  "agent": {
+    "profiles": {
+      "blengine": {
+        "name": "BLEngine · Daemon scan",
+        "tools": {},
+        "enable_all_context_servers": false,
+        "context_servers": {
+          "blengine": {
+            "tools": {
+              "bleng_info": true,
+              "bleng_status": true,
+              "bleng_scan": true,
+              "bleng_close": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

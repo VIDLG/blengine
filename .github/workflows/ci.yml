@@ -48,9 +48,8 @@ jobs:
       - name: Rust Workspace & Conformance Tests
         run: pixi run just test::all
 
-      # cli_mcp exercises the actual desktop binary as part of test::all.
-      - name: Check embedded MCP catalog against the maintained RF inputs
-        run: pixi run --locked python -m tools.rf.desktop_catalog
+      - name: Exercise product and lab MCP builds against the maintained catalog
+        run: pixi run --locked just test::agent
 
       - name: TypeScript Schema, 6-File API Snapshots & Shared JS
         run: |

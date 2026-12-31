@@ -1,14 +1,18 @@
 //! Test the shipped binary over actual MCP stdio, outside the source tree.
 
 use serde_json::{Value, json};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 
-const CLI: &str = env!("CARGO_BIN_EXE_bleng-desktop");
+// Cargo may relink the binary with test-only features. The release job
+// exercises a pinned copy of the production build instead.
+fn executable() -> std::ffi::OsString {
+    std::env::var_os("BLENG_TEST_CLI").unwrap_or_else(|| env!("CARGO_BIN_EXE_bleng-desktop").into())
+}
 const BOUND: Duration = Duration::from_secs(12);
 
 struct Session {
@@ -20,7 +24,7 @@ struct Session {
 
 impl Session {
     async fn open(args: &[&str]) -> Self {
-        let mut child = Command::new(CLI)
+        let mut child = Command::new(executable())
             .arg("mcp")
             .args(args)
             .current_dir(std::env::temp_dir())
@@ -119,6 +123,14 @@ impl Session {
             .iter()
             .map(|tool| {
                 assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
+                for format in ["uint", "uint32", "uint64", "int16"] {
+                    assert!(
+                        !tool
+                            .to_string()
+                            .contains(&format!("\"format\":\"{format}\"")),
+                        "{tool}"
+                    );
+                }
                 assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
                 for hint in [
                     "readOnlyHint",
@@ -336,6 +348,25 @@ async fn standalone_tools_have_no_python_checkout_or_device_dependency() {
     client.close().await;
 }
 
+#[cfg(not(feature = "lab"))]
+#[test]
+fn shipped_cli_does_not_accept_laboratory_flags() {
+    for flag in [
+        "--lab-catalog",
+        "--lab-root",
+        "--offline-tests",
+        "--evidence",
+    ] {
+        let output = std::process::Command::new(executable())
+            .args(["mcp", flag])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
+    }
+}
+
+#[cfg(feature = "lab")]
 #[tokio::test]
 async fn offline_catalog_requires_an_explicit_opt_in() {
     let mut client = Session::open(&["--lab-catalog"]).await;
@@ -377,11 +408,12 @@ async fn offline_catalog_requires_an_explicit_opt_in() {
     client.close().await;
 }
 
+#[cfg(feature = "lab")]
 #[tokio::test]
 async fn lab_mounts_are_explicit_and_callers_cannot_supply_paths_or_commands() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
-        .nth(3)
+        .nth(2)
         .unwrap()
         .to_path_buf();
     let dir = root.to_str().unwrap();
@@ -427,7 +459,7 @@ async fn lab_mounts_are_explicit_and_callers_cannot_supply_paths_or_commands() {
 #[tokio::test]
 async fn shared_daemon_is_scoped_and_survives_mcp_exit() {
     let path = format!("/tmp/bleng-mcp-{}.sock", std::process::id());
-    let mut daemon = Command::new(CLI)
+    let mut daemon = Command::new(executable())
         .args(["serve", "--backend", "fake", "--socket", &path])
         .stdout(Stdio::null())
         .kill_on_drop(true)

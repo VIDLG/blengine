@@ -4,7 +4,7 @@
 
 基于 **React 19 + TypeScript + Astryx/StyleX**（默认启用 **React Compiler**）构建的共享 BLE 工作台前端界面。本包自身只生产静态资源 `dist/`，由两个宿主在编译期嵌入复用：
 
-- **桌面守护进程（[`examples/desktop/cli`](../../examples/desktop/README.zh-CN.md)）**：`bleng-desktop serve --http` 在同源 `/` 提供页面静态资源，并通过 `/ws` WebSocket 承载线协议；
+- **桌面守护进程（[`apps/bleng-cli`](../../apps/bleng-cli/README.zh-CN.md)）**：`bleng-desktop serve --http` 在同源 `/` 提供页面静态资源，并通过 `/ws` WebSocket 承载线协议；
 - **Tauri 自动化工作台（[`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md)）**：将其作为 `frontendDist`，直接通过 `transport.ts` 切换为 `@blengine/tauri-bleng` 进程内调用，复用同一套 DOM 控件与 `data-testid` 场景机器表面。
 
 > 注：最小快速开始示例 [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.zh-CN.md) 刻意使用自带的精简 `ui/`，不嵌入本工作台。

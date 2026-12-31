@@ -6,31 +6,17 @@ use std::{
     time::Duration,
 };
 
-use bleng_server::{
-    frame::ClientCodec,
-    serve::{self, OwnerSource, ServeOptions},
-};
-use bleng_wire::{
-    ClientRequest as Request, NotificationModeRequest, PROTOCOL_VERSION, ScanFilters, ScanState,
-    ServerFrame as Frame,
-};
-use futures_util::{SinkExt, StreamExt};
-use rmcp::schemars;
-use serde::Serialize;
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    task::JoinHandle,
-    time::{Instant, timeout, timeout_at},
-};
-use tokio_util::codec::Framed;
-
 use super::{
     Fault,
     ble::{Ble, Source, cleanup_fault},
 };
-
-trait Pipe: AsyncRead + AsyncWrite + Send + Unpin {}
-impl<T: AsyncRead + AsyncWrite + Send + Unpin> Pipe for T {}
+use bleng_client::Channel;
+use bleng_wire::{
+    ClientRequest as Request, NotificationModeRequest, ScanFilters, ScanState, ServerFrame as Frame,
+};
+use rmcp::schemars;
+use serde::Serialize;
+use tokio::time::{Instant, timeout_at};
 
 pub(super) fn reference() -> Result<String, Fault> {
     let mut bytes = [0; 16];
@@ -140,8 +126,7 @@ struct Subscription {
 }
 
 pub(super) struct Lease {
-    wire: Framed<Box<dyn Pipe>, ClientCodec>,
-    host: Option<JoinHandle<Result<(), serve::ServeError>>>,
+    channel: Channel,
     source: &'static str,
     service: Option<String>,
     pub devices: BTreeMap<String, String>,
@@ -152,31 +137,15 @@ pub(super) struct Lease {
 
 impl Lease {
     pub async fn open(ble: &Ble) -> Result<Self, Fault> {
-        let (pipe, host): (Box<dyn Pipe>, _) = match &ble.source {
-            Source::Local(backend) => {
-                let (client, server) = tokio::io::duplex(65536);
-                let options = ServeOptions {
-                    grace: Duration::ZERO,
-                    ..Default::default()
-                };
-                let host = tokio::spawn(serve::serve_stream(
-                    OwnerSource::Production(*backend),
-                    options,
-                    server,
-                ));
-                (Box::new(client), Some(host))
-            }
+        let channel = match &ble.source {
+            Source::Local(backend) => Channel::private(*backend),
             #[cfg(unix)]
-            Source::Daemon(path) => {
-                let socket = tokio::net::UnixStream::connect(path).await.map_err(|_| {
-                    Fault::new("daemon_unavailable", "Configured daemon unavailable")
-                })?;
-                (Box::new(socket), None)
-            }
+            Source::Daemon(path) => Channel::connect(path)
+                .await
+                .map_err(|_| Fault::new("daemon_unavailable", "Configured daemon unavailable"))?,
         };
         Ok(Self {
-            wire: Framed::new(pipe, ClientCodec::new()),
-            host,
+            channel,
             source: ble.info.source,
             service: ble.info.service_uuid.clone(),
             devices: BTreeMap::new(),
@@ -187,56 +156,25 @@ impl Lease {
     }
 
     pub async fn handshake(&mut self) -> Result<(), Fault> {
-        self.send(Request::Hello {
-            protocol_version: PROTOCOL_VERSION,
-            client_id: None,
-        })
-        .await?;
-        match self.raw().await? {
-            Frame::Hello {
-                protocol_version: PROTOCOL_VERSION,
-                connections,
-                subscriptions,
-                ..
-            } if connections.is_empty() && subscriptions.is_empty() => Ok(()),
-            _ => Err(Fault::transport()),
-        }
-    }
-
-    pub async fn finish(mut self) -> Result<(), Fault> {
-        // Even after local delivery overflow the carrier may still be healthy.
-        // Quit explicitly rather than leaving a daemon lease in its grace window.
-        let bye = timeout(Duration::from_secs(4), async {
-            self.send(Request::Quit).await?;
-            while !matches!(self.raw().await?, Frame::Bye) {}
-            Ok::<_, Fault>(())
-        })
-        .await
-        .is_ok_and(|reply| reply.is_ok());
-        drop(self.wire);
-        if let Some(host) = self.host {
-            if !matches!(timeout(Duration::from_secs(15), host).await, Ok(Ok(Ok(())))) {
-                return Err(cleanup_fault());
-            }
-        } else if !bye {
-            return Err(cleanup_fault());
-        }
-        Ok(())
-    }
-
-    pub async fn send(&mut self, request: Request) -> Result<(), Fault> {
-        self.wire
-            .send(request)
+        self.channel
+            .handshake()
             .await
+            .map(|_| ())
             .map_err(|_| Fault::transport())
     }
 
-    async fn raw(&mut self) -> Result<Frame, Fault> {
-        self.wire
-            .next()
+    pub async fn finish(self) -> Result<(), Fault> {
+        self.channel
+            .close(Duration::from_secs(4))
             .await
-            .and_then(Result::ok)
-            .ok_or_else(Fault::transport)
+            .map_err(|_| cleanup_fault())
+    }
+
+    pub async fn send(&mut self, request: Request) -> Result<(), Fault> {
+        self.channel
+            .send(request)
+            .await
+            .map_err(|_| Fault::transport())
     }
 
     fn invalidate(&mut self, connection: &str, session: Option<&str>) {
@@ -255,7 +193,12 @@ impl Lease {
     // The one-shot CLI can skip observations. A persistent client must route
     // them even when the foreground response belongs to another characteristic.
     pub async fn frame(&mut self) -> Result<Option<Frame>, Fault> {
-        match self.raw().await? {
+        match self
+            .channel
+            .receive()
+            .await
+            .map_err(|_| Fault::transport())?
+        {
             Frame::Adapter { .. } => {}
             Frame::ConnectionEnded { connection, .. } => self.ended(&connection),
             Frame::GattInvalidated {

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+lab = ["bleng-mcp/lab"]
 apple-backend = ["bleng/apple-backend", "bleng-server/apple-backend"]
 
 [dependencies]
@@ -20,16 +21,15 @@ bleng-core = { workspace = true, features = ["wire"] }
 bleng-server.workspace = true
 bleng-wire.workspace = true
 clap.workspace = true
-futures-util.workspace = true
-getrandom.workspace = true
-rmcp.workspace = true
-serde.workspace = true
+bleng-client.workspace = true
+bleng-mcp.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "sync", "process"] }
-tokio-util = { workspace = true, features = ["codec"] }
-
-[target.'cfg(unix)'.dependencies]
-rustix.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "io-std", "sync"] }
 
 [dev-dependencies]
-bleng-backend-in-memory.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-util = { workspace = true, features = ["codec"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix.workspace = true

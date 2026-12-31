@@ -12,6 +12,7 @@ aliases and fails on:
 * `crates/`, `backends/`, `integrations/`, `frontends/`, `examples/` or `tests/consumers/` reaching
   `testkits/` anywhere except `[dev-dependencies]` — a test double must never be a normal edge;
 * `testkits/` depending on anything but `crates/`, `backends/in-memory` and other `testkits/`;
+* `apps/` depending on `examples/` or `tests/`, or a library depending on `apps/`;
 * `examples/` depending on `tests/`;
 * `tests/consumers/` depending on `examples/` (consumers must stay self-contained);
 * any path dependency pointing outside the repository.
@@ -203,8 +204,8 @@ class LayeringTests(unittest.TestCase):
                 if Path(resolved).is_absolute() or not (ROOT / resolved).exists():
                     problems.append(f"{where}: the target is not in this repository")
                     continue
-                if tier in {"crates", "backends", "integrations", "frontends"}:
-                    if resolved.startswith(("examples/", "tests/consumers/")):
+                if tier in {"crates", "backends", "integrations", "frontends", "apps"}:
+                    if resolved.startswith(("apps/", "examples/", "tests/consumers/")):
                         problems.append(
                             f"{where}: a package tier may not depend on an app lane"
                         )
@@ -254,6 +255,8 @@ class LayeringTests(unittest.TestCase):
                             "crates/bleng",
                             "crates/bleng-wire",
                             "crates/bleng-server",
+                            "crates/bleng-client",
+                            "crates/bleng-mcp",
                             "crates/bleng-ffi",
                         }
                     ):
@@ -270,14 +273,33 @@ class LayeringTests(unittest.TestCase):
                     if owner.as_posix().startswith("crates/bleng/") and resolved in {
                         "crates/bleng-wire",
                         "crates/bleng-server",
+                        "crates/bleng-client",
+                        "crates/bleng-mcp",
                         "crates/bleng-ffi",
                     }:
                         problems.append(
                             f"{where}: L2 engine crate bleng must not depend upward on L3 crates"
                         )
                     if owner.as_posix().startswith(
+                        "crates/bleng-mcp/"
+                    ) and resolved not in {"crates/bleng-client", "crates/bleng-wire"}:
+                        problems.append(
+                            f"{where}: MCP must use the typed client and wire only"
+                        )
+                    if owner.as_posix().startswith(
+                        "crates/bleng-server/"
+                    ) and resolved in {"crates/bleng-client", "crates/bleng-mcp"}:
+                        problems.append(
+                            f"{where}: server must be independent of clients"
+                        )
+                    if owner.as_posix().startswith(
                         "integrations/tauri-plugin-bleng/"
-                    ) and resolved in {"crates/bleng-wire", "crates/bleng-server"}:
+                    ) and resolved in {
+                        "crates/bleng-wire",
+                        "crates/bleng-server",
+                        "crates/bleng-client",
+                        "crates/bleng-mcp",
+                    }:
                         problems.append(
                             f"{where}: tauri-plugin-bleng must not depend on daemon wire/server crates"
                         )
@@ -291,7 +313,8 @@ class LayeringTests(unittest.TestCase):
             for alias, targets in paths.items():
                 for target in targets:
                     if (
-                        "/examples/" in target
+                        "/apps/" in target
+                        or "/examples/" in target
                         or "/tests/" in target
                         or "/testkits/" in target
                     ):
@@ -303,7 +326,7 @@ class LayeringTests(unittest.TestCase):
         # import could compile locally but silently require a particular host.
         problems: list[str] = []
         pattern = re.compile(
-            r"from\s+[\"'][^\"']*(examples/|tests/consumers/|testkits/)[^\"']*[\"']"
+            r"from\s+[\"'][^\"']*(apps/|examples/|tests/consumers/|testkits/)[^\"']*[\"']"
         )
         roots = ("dashboard/src", "workbench-ui/src", "scene-contract")
         for source in sorted(

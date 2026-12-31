@@ -72,6 +72,9 @@ class DefaultScopeTests(unittest.TestCase):
         labels = {source.package for source in self.collected}
         self.assertNotIn(".", labels)
         for label in (
+            "apps/bleng-cli",
+            "crates/bleng-client",
+            "crates/bleng-mcp",
             "crates/bleng",
             "backends/apple",
             "integrations/tauri-plugin-bleng",

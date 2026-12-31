@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use bleng::BackendChoice;
+use bleng_client::BackendChoice;
 use futures_util::future::BoxFuture;
 use rmcp::schemars;
 use serde::Serialize;
@@ -12,9 +12,10 @@ use tokio::{
     time::timeout,
 };
 
-use super::{CliError, Fault, McpArgs, lease::Lease, operations::Operations};
+use super::{Config, Fault, McpError, lease::Lease, operations::Operations};
 
-pub(super) enum Source {
+#[derive(Clone)]
+pub enum Source {
     Local(BackendChoice),
     #[cfg(unix)]
     Daemon(std::path::PathBuf),
@@ -53,17 +54,11 @@ pub(super) struct Ble {
 }
 
 impl Ble {
-    pub fn new(args: &McpArgs, service_uuid: Option<String>) -> Result<Self, CliError> {
-        let source = Source::Local(args.backend.unwrap_or(BackendChoice::InMemory));
-        #[cfg(unix)]
-        let source = args
-            .daemon_socket
-            .clone()
-            .map(Source::Daemon)
-            .unwrap_or(source);
+    pub fn new(args: &Config, service_uuid: Option<String>) -> Result<Self, McpError> {
+        let source = args.source.clone();
         let label = match &source {
             Source::Local(BackendChoice::Android) => {
-                return Err(CliError::Usage("Android is not a desktop backend".into()));
+                return Err(McpError::Usage("Android is not a desktop backend".into()));
             }
             Source::Local(backend) => backend.label(),
             #[cfg(unix)]
@@ -71,7 +66,7 @@ impl Ble {
         };
         let interactive = label == "fake" || service_uuid.is_some();
         if args.allow_write && !interactive {
-            return Err(CliError::Usage(
+            return Err(McpError::Usage(
                 "--allow-write requires --allow-service outside fake".into(),
             ));
         }

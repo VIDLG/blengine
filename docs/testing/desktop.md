@@ -2,7 +2,7 @@
 
 [English](desktop.md) · [简体中文](desktop.zh-CN.md)
 
-How to build, run, and verify the desktop CLI/daemon (`examples/desktop/cli`), shared web UI
+How to build, run, and verify the desktop CLI/daemon (`apps/bleng-cli`), shared web UI
 (`frontends/dashboard`), Tauri 2 plugin (`integrations/tauri-plugin-bleng`), runnable Tauri sample
 (`examples/tauri-quickstart`), and automated Tauri workbench (`tests/consumers/tauri-bleng`).
 
@@ -21,12 +21,13 @@ flowchart LR
 
 | Surface | Path | Binary / Identifier | Embedded Frontend |
 |---|---|---|---|
-| **CLI & Local Daemon** | [`examples/desktop/cli`](../../examples/desktop/README.md) | `bleng-desktop` (`launchd`: `dev.blengine.desktop`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
+| **CLI & Local Daemon** | [`apps/bleng-cli`](../../apps/bleng-cli/README.md) | `bleng-desktop` (`launchd`: `dev.blengine.desktop`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
 | **Browser Consumer E2E** | [`tests/consumers/desktop`](../../tests/consumers/desktop/README.md) | Playwright Chrome runner | Connects to `bleng-desktop serve` |
 | **Tauri 2 Plugin** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` | None (pure adapter) |
 | **Tauri Quickstart** | [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.md) | `bleng-tauri-quickstart` (`dev.blengine.quickstart`) | Own minimal `ui/dist` |
 | **Tauri Workbench** | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.md) | `bleng-desktop-window` (`dev.blengine.workbench`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
 
+- **Release build**: `bleng-desktop-cli` builds one `bleng-desktop` executable. The [macOS arm64 archive](../../apps/bleng-cli/README.md#download-and-run) embeds Dashboard and MCP, without distribution signing, notarization or lab flags. `mcp` and `serve --stdio` use different protocols.
 - **Environment variables**: `BLENG_DESKTOP_BACKEND` (`fake` or `apple`; unknown values exit `2`) and
   `BLENG_DESKTOP_SOCKET` (fallback Unix domain socket path for both `serve` and CLI subcommands).
 - **Standalone Cargo workspaces**: `integrations/tauri-plugin-bleng`, `examples/tauri-quickstart`, and

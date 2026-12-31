@@ -1,4 +1,4 @@
-# Publish three integration archives and two shared native binaries. The full SwiftPM
+# Publish the five SDK archives and the Apple Silicon CLI. The full SwiftPM
 # tree is used for the Apple build and smoke test only.
 name: Release
 
@@ -112,9 +112,11 @@ jobs:
           retention-days: 7
 
   build-apple:
-    name: Build & Audit Apple XCFramework & SwiftPM
+    name: Build & Audit Apple XCFramework, SwiftPM & CLI
     needs: validate
     runs-on: macos-latest
+    outputs:
+      cli_sha256: ${{ steps.cli.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -143,29 +145,28 @@ jobs:
           pixi run -e apple-ci just package::verify
           pixi run -e apple-ci just package::apple-smoke
 
-      # A downloadable build for MCP clients, separate from the five SDK assets.
-      - name: Build and exercise the standalone macOS CLI over MCP stdio
+      - name: Build, exercise and package the standalone macOS CLI over MCP stdio
+        id: cli
+        env:
+          BLENG_DIST: dist-apple
+          VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           pixi run --locked -e apple-ci just desktop::web-deps
           pixi run --locked -e apple-ci just desktop::cli-release
+          export BLENG_TEST_CLI="${RUNNER_TEMP}/bleng-desktop"
+          cp .work/cargo-target/release/bleng-desktop "${BLENG_TEST_CLI}"
           pixi run --locked -e apple-ci cargo test --locked --release -p bleng-desktop-cli --features apple-backend --test cli_mcp
-          mkdir -p cli-artifact
-          tar -czf cli-artifact/bleng-desktop-macos-arm64.tar.gz LICENSE -C .work/cargo-target/release bleng-desktop
-          (cd cli-artifact && shasum -a 256 bleng-desktop-macos-arm64.tar.gz > SHA256SUMS)
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bleng-desktop-${{ needs.validate.outputs.version }}-macos-arm64
-          path: cli-artifact/
-          if-no-files-found: error
-          retention-days: 30
+          pixi run --locked -e apple-ci just package::desktop-cli "${BLENG_TEST_CLI}"
+          shasum -a 256 "dist-apple/bleng-desktop/${VERSION}/bleng-desktop-${VERSION}-macos-arm64.tar.gz" \
+            | awk '{print "sha256=" $1}' >> "${GITHUB_OUTPUT}"
 
       - uses: actions/upload-artifact@v7
         with:
           name: dist-apple
           path: dist-apple/
+          if-no-files-found: error
           retention-days: 7
 
   publish:
@@ -197,15 +198,18 @@ jobs:
       - name: Pack Cross-Platform npm & Flutter Packages
         run: pixi run just package::all
 
-      - name: Verify the five public archives, installation and checksums
+      - name: Verify the five SDK archives, macOS CLI, installation and checksums
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          CLI_SHA256: ${{ needs.build-apple.outputs.cli_sha256 }}
         run: |
           set -euo pipefail
           version="${RELEASE_VERSION}"
           pixi run just package::release
           pixi run python -m tools.packaging.dist verify dist --complete
           pixi run just package::release-smoke --allow-registry
+          # Bind the published archive to the executable exercised on macOS, not just the downloaded manifest.
+          echo "${CLI_SHA256}  dist/release/${version}/bleng-desktop-${version}-macos-arm64.tar.gz" | sha256sum -c -
           (cd "dist/release/${version}" && sha256sum -c SHA256SUMS)
           ls -lh "dist/release/${version}"
 
@@ -221,7 +225,9 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/release/${{ needs.validate.outputs.version }}/*.tgz
-            dist/release/${{ needs.validate.outputs.version }}/*.tar.gz
+            dist/release/${{ needs.validate.outputs.version }}/flutter_bleng-*.tar.gz
+            dist/release/${{ needs.validate.outputs.version }}/bleng-android-maven-*.tar.gz
+            dist/release/${{ needs.validate.outputs.version }}/bleng-desktop-${{ needs.validate.outputs.version }}-macos-arm64.tar.gz
             dist/release/${{ needs.validate.outputs.version }}/*.zip
             dist/release/${{ needs.validate.outputs.version }}/release.json
             dist/release/${{ needs.validate.outputs.version }}/SHA256SUMS

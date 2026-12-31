@@ -16,7 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ### Added
 
-- `bleng-desktop mcp` is a native Rust BLE client entry point: scan, connect, discover GATT, read and receive notifications on one lease. The default uses no radio or Python. Apple and daemon interactions require an operator-selected service; acknowledged writes require a separate opt-in. Operations have scoped tickets, typed results and errors. Lab tools are optional. `doctor` and `status` support JSON. The Release workflow retains a separate macOS arm64 CLI build artifact for 30 days, not part of the five SDK archives.
+- `bleng-desktop mcp` is a native Rust BLE client entry point: scan, connect, discover GATT, read and receive notifications on one lease. The default uses no radio or Python. Apple and daemon interactions require an operator-selected service; acknowledged writes require a separate opt-in. Operations have scoped tickets, typed results and errors. `doctor` and `status` support JSON. The macOS arm64 CLI is a permanent sixth release archive with the Dashboard and MCP built in. Laboratory tools require a separate developer build. DSH, Zed and Rust client examples are included in the repository.
 - Shared React Strict DOM views for the RN quickstart, RN test host and Web/Tauri workbench cover scanning, GATT, notifications, session controls and evidence. Native BLE, browser WebSocket and Tauri IPC remain separate; the browser still needs the local daemon.
 
 ### Changed

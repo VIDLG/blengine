@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use tokio::sync::Semaphore;
 
-use super::{CliError, Fault, process};
+use super::{Fault, McpError, process};
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -107,11 +107,11 @@ pub(super) struct Lab {
     verifier: Semaphore,
 }
 
-fn directory(path: &Path) -> Result<PathBuf, CliError> {
+fn directory(path: &Path) -> Result<PathBuf, McpError> {
     let path =
-        std::path::absolute(path).map_err(|_| CliError::Usage("invalid directory".into()))?;
+        std::path::absolute(path).map_err(|_| McpError::Usage("invalid directory".into()))?;
     if !path.is_dir() || path.ancestors().any(|p| p.is_symlink()) {
-        return Err(CliError::Usage(
+        return Err(McpError::Usage(
             "expected an existing directory without symlinks".into(),
         ));
     }
@@ -119,14 +119,14 @@ fn directory(path: &Path) -> Result<PathBuf, CliError> {
 }
 
 impl Lab {
-    pub(super) fn new(root: Option<PathBuf>, entries: Vec<String>) -> Result<Self, CliError> {
+    pub(super) fn new(root: Option<PathBuf>, entries: Vec<String>) -> Result<Self, McpError> {
         let root = root.as_deref().map(directory).transpose()?;
         if let Some(root) = &root
             && !["pixi.toml", "pixi.lock", "justfile", "tools/rf/evidence.py"]
                 .iter()
                 .all(|name| root.join(name).is_file())
         {
-            return Err(CliError::Usage(
+            return Err(McpError::Usage(
                 "--lab-root requires a trusted BLEngine checkout".into(),
             ));
         }
@@ -134,7 +134,7 @@ impl Lab {
         for entry in entries {
             let (alias, path) = entry
                 .split_once('=')
-                .ok_or_else(|| CliError::Usage("expected ALIAS=DIR".into()))?;
+                .ok_or_else(|| McpError::Usage("expected ALIAS=DIR".into()))?;
             if alias.len() > 32
                 || !alias.starts_with(|c: char| c.is_ascii_alphabetic())
                 || !alias
@@ -143,7 +143,7 @@ impl Lab {
                 || path.is_empty()
                 || approved.contains_key(alias)
             {
-                return Err(CliError::Usage(
+                return Err(McpError::Usage(
                     "expected a unique evidence alias and directory".into(),
                 ));
             }

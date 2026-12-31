@@ -17,8 +17,12 @@ members = [
     "crates/bleng-wire",
     "crates/bleng-server",
 
-    # Runnable desktop sample, dev-only conformance testkit, and direct Rust RF harness
-    "examples/desktop/cli",
+    "crates/bleng-client",
+    "crates/bleng-mcp",
+
+    # Product binary, consumer sample, dev-only testkit and direct Rust RF harness
+    "apps/bleng-cli",
+    "examples/rust-client",
     "testkits/bleng-testkit",
     "tests/rf-rust",
 ]
@@ -39,6 +43,8 @@ bleng-backend-in-memory = { path = "backends/in-memory" }
 bleng-backend-kit = { path = "crates/bleng-backend-kit" }
 bleng-core = { path = "crates/bleng-core" }
 bleng-server = { path = "crates/bleng-server" }
+bleng-client = { path = "crates/bleng-client" }
+bleng-mcp = { path = "crates/bleng-mcp" }
 bleng-testkit = { path = "testkits/bleng-testkit" }
 bleng-wire = { path = "crates/bleng-wire" }
 

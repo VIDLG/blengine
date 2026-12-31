@@ -42,9 +42,9 @@ pixi run just desktop::apple-native-basic-scenes \
 
 ## Why here and not in `frontends/dashboard`
 
-The dashboard package must not depend on `examples/` or `tests/consumers/` (see the layering
-rules in the repository `AGENTS.md`), and a browser suite that spawns the daemon binary is exactly
-such a dependency. The UI package keeps its unit and component tests
+The dashboard package must not depend on `apps/`, `examples/` or `tests/consumers/` (see the layering
+rules in the repository `AGENTS.md`). Spawning the [desktop executable](../../../apps/bleng-cli/README.md)
+from the dashboard tests would reverse that dependency. The UI package keeps its unit and component tests
 (`pixi run just desktop::web-gate`); the end-to-end suite lives with the consumer that runs a real
 binary.
 

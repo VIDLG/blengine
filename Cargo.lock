@@ -251,6 +251,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bleng-client"
+version = "0.6.0"
+dependencies = [
+ "bleng",
+ "bleng-backend-in-memory",
+ "bleng-core",
+ "bleng-server",
+ "bleng-wire",
+ "futures-util",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "bleng-core"
 version = "0.6.0"
 dependencies = [
@@ -271,16 +285,14 @@ name = "bleng-desktop-cli"
 version = "0.6.0"
 dependencies = [
  "bleng",
- "bleng-backend-in-memory",
+ "bleng-client",
  "bleng-core",
+ "bleng-mcp",
  "bleng-server",
  "bleng-wire",
  "clap",
  "futures-util",
- "getrandom 0.4.3",
- "rmcp",
  "rustix",
- "serde",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -300,6 +312,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bleng-mcp"
+version = "0.6.0"
+dependencies = [
+ "bleng-client",
+ "bleng-wire",
+ "futures-util",
+ "getrandom 0.4.3",
+ "rmcp",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "bleng-rf-rust"
 version = "0.6.0"
 dependencies = [
@@ -310,6 +339,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "bleng-rust-client-example"
+version = "0.6.0"
+dependencies = [
+ "bleng-client",
  "tokio",
 ]
 

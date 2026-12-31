@@ -1,19 +1,40 @@
-# Desktop lane: daemon, Tauri quickstart, and the shared dashboard
+# `bleng-desktop` — CLI, local daemon and MCP server
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-A **sample** desktop lane for BLEngine, macOS-first: the `bleng-desktop` CLI/daemon plus a Tauri
-quickstart app, both consuming the same Rust stack and the same React + Astryx dashboard. The
-automated Tauri workbench is a consumer, not a sample: `tests/consumers/tauri-bleng`.
+`apps/bleng-cli` is the desktop application. Its Cargo package `bleng-desktop-cli` builds one
+executable, `bleng-desktop`. Use it directly, run a shared daemon with `serve`, or let an MCP
+client launch `mcp`. There is no separate daemon or MCP download.
 
-It is **not** a product and **not** a published ABI:
+## Download and run
 
-- nothing here is packaged, signed, notarized or released — `tauri::quickstart-bundle` stays an
-  optional human demo step and is not part of any gate;
-- no crate here is published (`publish = false` at the workspace level), and none of them is
-  part of the frozen ABI;
-- the reusable half lives in `crates/`, the runnable sample in `examples/`, and the framework
-  adapter in `integrations/` — so an adapter never depends on a sample.
+On macOS arm64 (Apple Silicon), choose a [GitHub Release](https://github.com/VIDLG/blengine/releases)
+that lists `bleng-desktop-<v>-macos-arm64.tar.gz`. This is the **sixth formal archive**, alongside
+five SDK archives, `release.json` and `SHA256SUMS`. It is not a temporary Actions artifact or an SDK.
+There is **no distribution signing or notarization**. Follow your Mac's security policy or build locally.
+
+Download the CLI tarball and `SHA256SUMS` from the same release into an empty directory.
+Replace `<v>` with the version without the tag's `v`. Verify just the CLI entry before extracting:
+
+```sh
+archive='bleng-desktop-<v>-macos-arm64.tar.gz'
+awk -v file="$archive" '$2 == file {print $1 "  " file}' SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "$archive" &&
+  cd "${archive%.tar.gz}" &&
+  ./bleng-desktop doctor --backend fake --json
+```
+
+Expect `OK`, then a JSON report with `backend: fake` and zero cleanup counts. No radio is used.
+The directory also contains `README.md`, `LICENSE` and `manifest.json`. Run `./bleng-desktop --help`;
+use the executable's absolute path or put it on `PATH` for the commands below.
+
+| Goal | Command |
+|---|---|
+| Scan offline without a daemon | `bleng-desktop scan --backend fake --timeout 5 --json` |
+| Open the embedded Dashboard | `bleng-desktop serve --backend fake --http 127.0.0.1:7654` — open the printed URL, keeping its token private. Stop with Ctrl-C. |
+| Query that daemon from another terminal | `bleng-desktop status --json` on its default socket, or use the [Rust client](../../examples/rust-client/README.md). |
+| Use MCP from [DeepSeek Harness](../../examples/deepseek-harness/README.md) or [Zed](../../examples/zed/README.md) | Have the client launch `bleng-desktop mcp --backend fake`. `serve --stdio` is for framed daemon clients, not MCP. |
+| Use CoreBluetooth | `bleng-desktop doctor --backend apple --json` requires macOS Bluetooth permission. Fake results are never RF evidence. |
 
 ## Ownership
 
@@ -51,9 +72,10 @@ flowchart LR
 | `crates/bleng-wire` | `bleng-wire` (internal) | The daemon client wire protocol (`ClientRequest` / `ServerFrame`) and `@blengine/bleng-wire`, shared by the daemon, the CLI and the dashboard |
 | `crates/bleng` | `bleng` (internal) | Unified Tokio-native engine, per-command reservations, bounded observation lanes, resource-zero cleanup, and optional `provider` (`BackendChoice`) |
 | `crates/bleng-server` | `bleng-server` (internal) | The daemon: protocol dispatch, leases/grace/reattach, carriers (UDS, stdio, loopback HTTP+WS), fan-out |
-| `examples/desktop/cli` | `bleng-desktop-cli` (bin `bleng-desktop`) | The front end: one-shot CLI plus the `serve` daemon, and the launchd declaration |
-| `examples/desktop/cli/tests` | — | Integration tests that spawn the real binary (CLI ↔ daemon) |
-| `examples/desktop/cli/src/client.rs` | — | The one-shot session client (`bleng-desktop status|discover|gatt|…`), i.e. what an editor plugin does |
+| [`crates/bleng-client`](../../crates/bleng-client/src/lib.rs) | `bleng-client` | `Channel` handles Unix socket or private transport and the `hello` handshake. `Session` implements one-shot status, discovery and GATT flows. |
+| [`crates/bleng-mcp`](../../crates/bleng-mcp/src/lib.rs) | `bleng-mcp` | `rmcp` stdio tools, lease-scoped references, service and write authorization, and operation tickets. |
+| `apps/bleng-cli` | `bleng-desktop-cli` (bin `bleng-desktop`) | Argument parsing, output, backend selection, `serve`, `mcp`, launchd declarations and Dashboard embedding. |
+| `apps/bleng-cli/tests` | — | Integration tests that spawn the real binary. |
 | `examples/tauri-quickstart` | `bleng-tauri-quickstart` (bin `bleng-tauri-quickstart`, standalone workspace) | The Tauri **usage quickstart**: one desktop window, no scene apparatus |
 | `tests/consumers/tauri-bleng` | `bleng-tauri` (lib `bleng_tauri_lib`, desktop bin `bleng-desktop-window`, standalone workspace) | The Tauri **workbench**: the same plugin on macOS/iOS/Android, with the scene executor and the pinned surface |
 | `frontends/dashboard` | pnpm project | The shared front end (React + TypeScript + Astryx/StyleX), consumed by the daemon and the Tauri workbench (`examples/tauri-quickstart` keeps its own minimal `ui/`). One view per connection, shown one at a time |
@@ -68,7 +90,7 @@ flowchart LR
 | `crates/bleng-core`, `crates/bleng` | contracts, unified Bleng runtime, provider (`BackendChoice`), lanes, resource-zero | transport, clients, UI, per-client policy |
 | `crates/bleng-wire` | the typed daemon protocol | BLE semantics, transport |
 | `crates/bleng-server` | carriers, leases/grace/reattach, per-client bounded queues, fan-out | BLE semantics, a second assembly path, a dashboard |
-| `examples/desktop/cli` + `frontends/dashboard` | **front ends**: CLI/dashboard | any BLE logic of their own |
+| `apps/bleng-cli` + `frontends/dashboard` | **front ends**: CLI/dashboard | any BLE logic of their own |
 | `integrations/tauri-plugin-bleng` | the framework adapter (Tauri ↔ `Bleng`) | BLE logic, a second protocol, any dependency on `examples/` |
 
 So the order is **backend first, front ends second**, and the split is real:
@@ -93,7 +115,9 @@ front end over stdio/UDS. The browser front end has an automated real-browser la
 
 | You are adding | It goes in |
 |---|---|
-| a transport, lease/queue policy, carrier | `crates/bleng-server` |
+| a server carrier or lease/queue policy | `crates/bleng-server` |
+| client transport, handshake or one-shot flow | `crates/bleng-client` |
+| an MCP tool or capability scope | `crates/bleng-mcp` |
 | a protocol frame or wire field | `crates/bleng-wire` (+ daemon + UI types + `PROTOCOL_VERSION`) |
 | a BLE operation the desktop lane should expose | `crates/bleng` (+ `bleng-wire` + `bleng-server` + UI) |
 | a screen, control or rendering rule | `frontends/dashboard` |
@@ -134,23 +158,21 @@ frames this dashboard already understands.
 
 | Directory | Means | Example |
 |---|---|---|
-| `crates/` | reusable Rust library, `publish = false`, not part of the frozen ABI | `bleng-{wire,server}` |
-| `frontends/` | a UI package shared by samples and test hosts (React + Astryx is the standard) | `frontends/dashboard` |
-| `examples/` | a runnable sample; built and tested, never released | `examples/desktop/cli`, `examples/tauri-quickstart` |
+| `crates/` | reusable Rust libraries, not separately published | `bleng-{wire,server,client,mcp}` |
+| `apps/` | the shipped desktop executable | `apps/bleng-cli` |
+| `frontends/` | UI shared by the CLI and test hosts | `frontends/dashboard` |
+| `examples/` | client configurations and usage examples, not release artifacts | `examples/rust-client`, `examples/tauri-quickstart` |
 | `tests/consumers/` | a self-contained test host; consumes packages, never `examples/` | `tests/consumers/tauri-bleng` |
 | `integrations/` | a framework adapter | `integrations/tauri-plugin-bleng` |
 
-The rule is one-way: **an adapter, a UI package and a sample may depend on `crates/`; `crates/`
-never depends on `examples/` or `integrations/`.** `frontends/dashboard` may depend on `crates/`
-and `integrations/` but never on `examples/` or `tests/consumers/`; a consumer may consume
-`frontends/` but never `examples/`. Nothing under `crates/bleng-{wire,server}` is a
-foreign FFI contract: they own no DTO that a foreign language binds to, and none of them is
-snapshotted.
+The application consumes libraries and embeds the built Dashboard. Neither the libraries nor
+`frontends/dashboard` depend on `apps/`, `examples/` or `tests/consumers/`. The application does
+not depend on examples or test hosts. The desktop libraries are outside the UniFFI snapshot boundary.
 
 Three things fall out of that split:
 
 - the **session library** embeds no UI. A dashboard is passed to
-  `serve::serve_config_with_dashboard` by whoever built one (the sample CLI generates the
+  `serve::serve_config_with_dashboard` by whoever built one (the CLI generates the
   asset table in its own `build.rs`);
 - the **plugin** uses `bleng` and `bleng-core` directly on desktop and mobile.
 - the **Apple backend** is a plain Rust `BleBackend` from `backends/apple`, selected by
@@ -213,7 +235,7 @@ pixi run just test::agent
 pixi run just desktop::cli-release
 ```
 
-The second command embeds the Dashboard and MCP in one optimized binary at `.work/cargo-target/release/bleng-desktop` with the default Pixi setup. It includes the Apple backend on macOS. This produces a local candidate; it does not sign, notarize, publish or change the existing five SDK release archives. Copy the executable alone to a compatible host. Default MCP use needs no checkout, Python, Pixi, Node, daemon, account or model key.
+The second command embeds the Dashboard and MCP in one optimized binary at `.work/cargo-target/release/bleng-desktop` with the default Pixi setup. It includes the Apple backend on macOS. This builds a local candidate, not a release archive. On macOS arm64, `pixi run just package::desktop-cli` stages it for [release export](../../docs/research/integrations/packaging.md). Default MCP use needs no checkout, Python, Pixi, Node, daemon, account or model key.
 
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md) plugin entry (use an absolute executable path if the CLI is not on PATH):
 
@@ -232,7 +254,6 @@ The second command embeds the Dashboard and MCP in one optimized binary at `.wor
 
 For a DSH profile overlay put the entry under `insert`. Start with `mcp__blengine__bleng_info`. Zed and other stdio clients use the same executable and arguments. Arguments and results, including GATT bytes, may reach the model provider and incur charges. Treat bytes as untrusted data. Keep credentials in the client; shell access is unnecessary.
 
-On Apple Silicon, the [Release workflow](https://github.com/VIDLG/blengine/actions/workflows/release.yml) also keeps `bleng-desktop-<version>-macos-arm64` as a **30-day Actions build artifact**, not an SDK release attachment. Download from the matching tag run, unzip, run `shasum -a 256 -c SHA256SUMS` and extract `bleng-desktop-macos-arm64.tar.gz`. It is not distribution-signed or notarized. Follow host security policy or build locally.
 
 ### BLE session
 
@@ -252,6 +273,20 @@ One foreground exchange at a time; wait/cancel are independent. Limits per lease
 | `--backend apple` or `--daemon-socket PATH` (Unix) | Mutually exclusive. Only info/status/close unless scoped. Apple status can require Bluetooth authorization. |
 | `--allow-service UUID` | Grant interaction only with peers advertising this service and characteristics within that service. A service filter is **not** identity authentication. Use a controlled environment. |
 | `--allow-write` | Separately enable acknowledged characteristic writes. Requires a service scope outside local fake. |
+
+### Lab tools: source build only
+
+Standard builds, including the release archive, have **no lab flags**. From the repository root,
+build with `lab`, then point the MCP client at that build and grant only the options needed.
+The feature alone grants no lab tools. For example, to expose only the lab catalog:
+
+```sh
+pixi run cargo build --locked -p bleng-desktop-cli --features lab
+.work/cargo-target/debug/bleng-desktop mcp --backend fake --lab-catalog
+```
+
+| Lab build startup options | Additional tools |
+|---|---|
 | `--lab-catalog` or `--lab-root DIR` | Optional laboratory automation: `lab_list_scenes` and `lab_list_profiles` read the embedded testing catalog, not live devices. |
 | `--lab-root DIR --evidence ALIAS=DIR` | Repeat `--evidence` to allow selected sealed attempts. `lab_list_runs`, `lab_verify_evidence` and `lab_compare_runs` use aliases, never caller-supplied paths. Each verification launches the existing verifier afresh (20 s budget); comparison covers scene order and coverage, not performance. `hostGate` remains `not_assessed`. |
 | `--lab-root DIR --offline-tests` | `lab_run_offline` accepts only `engine`, `conformance`, `fixture-contracts`. Supply a `requestId`; repeating it with the same suite returns the retained job. `lab_list_jobs` lists the last 32 jobs. Pass `jobId` to `lab_job_status` or `lab_cancel_job`. One active job, 180 s deadline. An MCP wait timeout is not proof of rollback. |
@@ -300,19 +335,19 @@ bleng-desktop serve --backend apple --socket /tmp/bleng-desktop.sock
 # Run the clients in another shell.
 export BLENG_DESKTOP_SOCKET=/tmp/bleng-desktop.sock
 
-# RF-Test- matches either fixture. Use RF-Test-A or RF-Test-B to select one.
-bleng-desktop gatt --name RF-Test-                                  # tree + ids
-bleng-desktop read --name RF-Test- fff30000                         # "READ_1" (52 45 41 44 5f 31)
-bleng-desktop write --name RF-Test- fff10000 --hex 68656c6c6f
-bleng-desktop subscribe --name RF-Test- fff20000 --count 3 --timeout 10
-bleng-desktop phy --name RF-Test-                                   # query active TX/RX PHY
-bleng-desktop phy --name RF-Test- --request 2m                      # request LE 2M (or 1m|coded-s2|coded-s8)
-bleng-desktop devices connected --service fd600000-0000-4000-8000-000000000000
-bleng-desktop devices companion                                      # the platform's companion list
-bleng-desktop adapter                                               # snapshot
-bleng-desktop discover --service 1815 --timeout 5                   # advertise only that service
-bleng-desktop discover --name-prefix RF-Test --min-rssi -70 --json
-bleng-desktop gatt --name RF-Test- --auto-connect                   # standing link (real backends wait; the dev fake refuses)
+bleng-desktop adapter
+bleng-desktop discover --timeout 5 --json
+# Set PEER to the selected peripheral ID returned by this daemon.
+bleng-desktop gatt --peripheral "$PEER"
+bleng-desktop phy --peripheral "$PEER"
+
+# Use UUIDs from the discovered tree (for fixtures, the frozen session profile).
+bleng-desktop devices connected --service "$SERVICE_UUID"
+bleng-desktop read --peripheral "$PEER" "$READ_UUID"
+# Only with permission to change the subscription, peer data or link settings:
+bleng-desktop subscribe --peripheral "$PEER" "$NOTIFY_UUID" --count 3 --timeout 10
+bleng-desktop write --peripheral "$PEER" "$WRITE_UUID" --hex "$PAYLOAD_HEX"
+bleng-desktop phy --peripheral "$PEER" --request 2m
 
 bleng-desktop agent install --backend apple                         # write the launchd plist
 bleng-desktop agent status                                          # installed? answering?
@@ -321,16 +356,14 @@ bleng-desktop agent uninstall                                       # remove the
 
 Commands that connect to a peer take `--socket`, `--json` and either `--peripheral <id>` (from
 `bleng-desktop discover --json` on the same daemon) or `--name <substring>`, which scans, resolves and connects inside
-the same lease. Characteristic UUIDs accept the 16-bit short form: `fff1` resolves the
-Bluetooth base alias and `fff3` resolves a custom 128-bit UUID's leading 32 bits; an
-ambiguous match is an error that asks for `--service`, never a guess. The commands are
+the same lease. Use `discover --service`, `--name-prefix` or `--min-rssi` to narrow a scan.
+Characteristic UUIDs accept short forms; disambiguate a match with `--service`. The commands are
 one-shot: the link is opened and closed inside the invocation, so `devices connected`
 only sees connections held by *other* leases on that daemon.
 
-These are front ends — `examples/desktop/cli/src/client.rs` owns the flows, none of them
-assembles a host or re-implements a BLE operation. Tests: library-level flows over a real
-Unix socket and seven process-boundary CLI tests (`examples/desktop/cli/tests/cli_client.rs`);
-the launchd declaration has its own boundary tests (`examples/desktop/cli/tests/cli_agent.rs`).
+`bleng-client::Session` owns these one-shot flows. [Client tests](../../crates/bleng-client/src/client_tests.rs)
+exercise the library over a Unix socket. The [CLI](tests/cli_client.rs) and [launchd](tests/cli_agent.rs)
+tests exercise the process boundary.
 
 ## The daemon as a login item (macOS)
 
@@ -420,7 +453,7 @@ Everything below `src/main.rs` is the plugin's:
   `custom-protocol`, so neither app uses a Tauri dev server.
 
 What the automated gates prove: the plugin's setup, command, pull-lane and shutdown paths run
-against `tauri::test::MockRuntime`; the sample's Tauri transport calls the typed commands
+against `tauri::test::MockRuntime`; the workbench's Tauri transport calls the typed commands
 through the real `@tauri-apps/api`; `tauri::scenes` drives the dashboard inside a real window
 over `guest-js`; the capability resolves at build time; the binary links. What
 they do not prove — and a human must: window creation, webview asset loading, the real
@@ -428,7 +461,7 @@ IPC crossing, and any radio.
 
 ## Backends
 
-- `fake` / `in-memory`: the simulated radio from `backends/in-memory`, which this sample
+- `fake` / `in-memory`: the simulated radio from `backends/in-memory`, which the CLI
   links with `bleng`'s `in-memory-backend` feature. It advertises
   one fixed peripheral, accepts a connection to it, exposes one GATT
   service/characteristic with its own CCCD (`2902`), echoes writes on read, flips the
@@ -602,7 +635,7 @@ Rules that keep it safe to leave on:
 The daemon serves its **own** dashboard at `/` and the protocol at `/ws`.
 The dashboard is a **React + TypeScript + Astryx/StyleX** app (`frontends/dashboard`): Node is
 a *build-time* tool only — `pnpm run build` (or `just desktop::web`) emits `frontends/dashboard/dist`,
-which `examples/desktop/cli/build.rs` embeds into the binary, so the shipped artifact runs no Node
+which `apps/bleng-cli/build.rs` embeds into the binary, so the shipped artifact runs no Node
 and needs no build step. Without a UI build a placeholder page is embedded and `/ws`
 still works.
 
@@ -669,20 +702,10 @@ cargo run -p bleng-desktop-cli --bin bleng-desktop -- serve --backend fake --std
   dashboard is plain static files served by the daemon.
 - `scan` is a backend-level singleton; multi-client leases and reattach are live.
   `crates/bleng` and `crates/bleng-server` are internal (`publish = false`). CLI and daemon reuse
-  them via workspace path dependencies; nothing here needs publishing.
-
-## What is deliberately out of scope
-
-Because this is a sample, not a product:
-
-- **no packaging, signing, notarization or release.** `tauri::quickstart-bundle` exists only to
-  show the shape; it needs `cargo-tauri` (not installed here) and fails closed with the
-  exact command. It is not part of `tauri::gate` or any other gate;
-- **no publishing.** Every crate in this tree is `publish = false`, and nothing here is part
-  of the frozen ABI;
-- **no installed agent.** `bleng-desktop agent install` only *writes* the launchd plist;
-  loading it is a human action, and the agent attribution (TCC) belongs to the daemon
-  process, not to this sample.
+  them via workspace path dependencies. Shipping the executable does not publish these crates
+  to a registry or freeze their ABI.
+- The CLI archive contains no Tauri app and installs no background job. `bleng-desktop agent install`
+  writes the launchd plist; loading it is a human action. TCC attribution belongs to the daemon process.
 
 ## Next
 
@@ -700,7 +723,7 @@ contract exposes. What remains is human/device gated:
    low-level plugin, its archived example and its archived recipes were
    retired on 2026-11-28; the bundle's own TCC identity is still unproven (see below).
 2. Windows and Linux: `Daemon::serve_stream`, `serve::serve_stdio` and `protocol` are portable.
-   The socket carrier and `examples/desktop/cli/src/client.rs` still require Unix.
+   The socket carrier and `bleng-client`'s socket transport require Unix.
    Nothing was built for Windows (no target installed), so this is structural, not verified.
 3. Flutter (`integrations/flutter-bleng`, `examples/flutter-bleng-quickstart`, and
    `tests/consumers/flutter-bleng`) uses direct `dart:ffi` over `crates/bleng-ffi` rather than this
