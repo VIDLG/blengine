@@ -145,8 +145,8 @@ impl InitializationState {
     delegate::delegate! {
         to |command_id: CommandId| self.reserved_for_cmd(command_id)? {
             /// Returns a deliverable result without advancing or releasing the reservation.
-            /// None means either the command is not owned or its evidence is incomplete;
-            /// it is not a command-ownership probe. The actor owns waiter delivery.
+            /// A failed terminal is not directly deliverable: the actor must fault
+            /// the owner first. This is not a command-ownership probe.
             pub(in crate::runtime) fn waiter_result(&self) -> Option<WaiterOutcome>;
         }
     }
@@ -162,12 +162,12 @@ impl InitializationState {
         let Some(init) = self.reserved() else {
             return Ok(None);
         };
-        if !init.is_ready()? {
+        let Some(outcome) = init.outcome() else {
             return Ok(None);
-        }
-
-        let command_id = init.progress.command_id();
+        };
         init.progress.confirm_completed();
+        outcome?;
+        let command_id = init.progress.command_id();
         self.phase = InitializationPhase::Ready;
         Ok(Some(command_id))
     }
@@ -254,22 +254,17 @@ impl InitReservation {
     }
 
     fn waiter_result(&self) -> Option<WaiterOutcome> {
-        if let Err(error) = self.progress.terminal_result()? {
-            return Some(Err(error));
-        }
-        Some(Ok(WaiterSuccess::Initialized(
-            self.snapshot_evidence.clone()?,
-        )))
+        // Sending Operation(error) here would wake another executor before
+        // advance_after_settlement faults the owner. Let the fault wake it instead.
+        let snapshot = self.outcome()?.ok()?;
+        Some(Ok(WaiterSuccess::Initialized(snapshot.clone())))
     }
 
-    /// Checks readiness without cloning the snapshot or changing the phase.
-    /// Terminal failure must surface even when the snapshot is still missing.
-    fn is_ready(&self) -> Result<bool, WaiterError> {
-        let Some(terminal) = self.progress.terminal_result() else {
-            return Ok(false);
-        };
-        terminal?;
-        Ok(self.snapshot_evidence.is_some())
+    fn outcome(&self) -> Option<Result<&AdapterSnapshot, WaiterError>> {
+        match self.progress.terminal_result()? {
+            Ok(()) => self.snapshot_evidence.as_ref().map(Ok),
+            Err(error) => Some(Err(error)),
+        }
     }
 }
 

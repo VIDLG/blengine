@@ -24,6 +24,7 @@ fn initialization_failure_does_not_skip_other_roots_retirement() {
             connection_id: 40.into(),
         },
     );
+    let init_completion = reservations.attach_completion_observer(1.into());
     let scan_completion = reservations.attach_completion_observer(2.into());
     let connection_completion = reservations.attach_completion_observer(3.into());
     let error = BleEventError {
@@ -37,9 +38,15 @@ fn initialization_failure_does_not_skip_other_roots_retirement() {
     }
 
     assert_eq!(
+        reservations.waiter_result(1.into()),
+        None,
+        "a failed initialization must not wake the caller before the actor faults"
+    );
+    assert_eq!(
         reservations.advance_and_retire(),
         Err(WaiterError::Operation(error))
     );
+    assert!(init_completion.is_completed());
     for command_id in [2.into(), 3.into()] {
         assert!(reservations.commands.route(command_id).is_none());
         assert!(reservations.command_completion(command_id).is_none());

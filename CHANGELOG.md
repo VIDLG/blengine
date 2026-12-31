@@ -25,6 +25,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ### Fixed
 
+- A failed terminal after accepted initialization now consistently faults the owner before the waiter can observe an ordinary operation error.
 - Deferred backend batches wait for their own release. Late advertisements and stale stop callbacks no longer consume or end another scan's observations. Restored operation results respect deadlines and transport faults; cancellation has its own bounded queue budget.
 - RN scene reset retains cleanup failures. RN and Tauri discard stale descriptor results after a target change. Tauri no longer offers an unavailable manual restart after shutdown and creates its exit timeout inside the runtime.
 - Bound fixture event queues and report overflow explicitly. Direct Apple RF tests now cover aborting a captured ATT read and independently delayed write commands.
