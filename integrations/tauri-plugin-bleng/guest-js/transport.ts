@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { BlengOperation } from "./bleng-types";
 import { BlengError, isFailure } from "./errors";
 import {
   scanInteger,
@@ -10,9 +11,25 @@ import type {
   CancelOutcome,
   CancelView,
   Capability,
-  RunOptions,
   ScanFiltersInput,
 } from "./types";
+
+/**
+ * The subset of the standard `AbortSignal` accepted by {@link run}.
+ *
+ * A DOM/RN `AbortSignal` (from `new AbortController().signal`) is structurally assignable.
+ */
+export interface AbortSignalLike {
+  readonly aborted: boolean;
+  addEventListener(type: "abort", listener: () => void, options?: { once?: boolean }): void;
+  removeEventListener(type: "abort", listener: () => void): void;
+}
+
+/** Options accepted by {@link run}. */
+export interface BlengRunOptions {
+  timeoutMs?: number;
+  signal?: AbortSignalLike;
+}
 
 /** The plugin name, which is also its ACL key. Pinned by the Rust side and by tests. */
 export const PLUGIN_NAME = "bleng";
@@ -150,14 +167,17 @@ export async function invokeCommand<T>(
 }
 
 /**
- * Waits for a submitted {@link Capability}, forwarding an optional {@link AbortSignal} to
- * `capability.cancel()`.
+ * Waits for a submitted {@link BlengOperation} or {@link Capability}, forwarding an optional
+ * {@link AbortSignalLike} to `operation.cancel()`.
  */
-export async function run<T>(capability: Capability<T>, options: RunOptions = {}): Promise<T> {
+export async function run<T>(
+  operation: BlengOperation<T>,
+  options: BlengRunOptions = {},
+): Promise<T> {
   const { timeoutMs, signal } = options;
   validateOptionalDuration(timeoutMs, "timeoutMs", BlengError);
   const onAbort = () => {
-    void capability.cancel().catch(() => undefined);
+    void operation.cancel().catch(() => undefined);
   };
   if (signal !== undefined) {
     if (signal.aborted) {
@@ -167,7 +187,7 @@ export async function run<T>(capability: Capability<T>, options: RunOptions = {}
     }
   }
   try {
-    return await capability.wait(timeoutMs);
+    return await operation.wait(timeoutMs);
   } finally {
     signal?.removeEventListener("abort", onAbort);
   }

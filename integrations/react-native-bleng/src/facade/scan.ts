@@ -18,7 +18,7 @@ import type {
   ForeignScanBatch,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
-import { scanInteger } from '../shared-js'
+import { attachSymbolDispose, scanInteger } from '../shared-js'
 import type { LaneOwner } from './adapter'
 import { copyUint8Array, requireFilterBytes } from './bytes'
 import {
@@ -129,6 +129,11 @@ class CentralScanFacade implements BlengScan {
     this.cursor.detach()
   }
 }
+
+interface CentralScanFacade {
+  [Symbol.dispose](): void
+}
+attachSymbolDispose(CentralScanFacade.prototype, 'sync', 'detach')
 
 function toScanBatch(
   batch: ForeignScanBatch,

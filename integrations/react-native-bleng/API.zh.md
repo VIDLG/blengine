@@ -811,7 +811,7 @@ const stopEnd = watchEnd(
 `BlengFailureInfo`（`{ domain, code, message, platform? }`）：
 
 - `error.domain`：`'input' | 'submission' | 'operation' | 'observation' | 'delivery' | 'lifecycle'`。
-- `error.code`：**唯一适合用于控制流分支的稳定字段**（如 `'bleng.timeout'`、`'bleng.cancelled'`）。
+- `error.code`：**唯一适合用于控制流分支的稳定字段**（类型为 `BlengErrorCode`，并提供 `BLENG_ERROR_CODES` 常量表，如 `BLENG_ERROR_CODES.TIMEOUT` / `'bleng.timeout'`）。
 - `error.isTimeout`：等同于 `error.code === 'bleng.timeout'`（亦有独立守卫 `isBlengTimeout(error)`）。
 - `error.reason` / `failureReason(error)`：按 `code` 查表得到的稳定英文说明，仅用于展示/日志。
 - `error.platform`：底层诊断信息 `{ platform, code?, name?, message?, status?, attCode? }`。

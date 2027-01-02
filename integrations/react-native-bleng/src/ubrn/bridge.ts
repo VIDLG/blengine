@@ -1,15 +1,21 @@
-import { TurboModuleRegistry } from 'react-native'
-import type { Spec } from '../../specs/NativeBlengBridge'
+import { TurboModuleRegistry, type TurboModule } from 'react-native'
 import { bridgeFailure } from '../facade/errors'
 import { BlengOperationError } from '../operation'
+
+/** Runtime shape of `specs/NativeBlengBridge.ts` exposed to JS without coupling `src/` rootDir to `specs/`. */
+export interface NativeBlengBridgeSpec extends TurboModule {
+  install(): number
+  hold(ownerId: string): boolean
+  retire(ownerId: string): boolean
+}
 
 export interface RetainedOwnerHandle {
   ownerId(): bigint
 }
 
-export function resolveBridge(): Spec {
+export function resolveBridge(): NativeBlengBridgeSpec {
   try {
-    return TurboModuleRegistry.getEnforcing<Spec>('NativeBlengBridge')
+    return TurboModuleRegistry.getEnforcing<NativeBlengBridgeSpec>('NativeBlengBridge')
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     throw new Error(`[bleng-ubrn] NativeBlengBridge is not registered (${detail}).`)

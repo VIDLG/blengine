@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { PlatformErrorDetails } from "@blengine/tauri";
+import type { PlatformErrorDetails } from "@blengine/tauri/commands";
 
 import { platformIdentity } from "./failure";
 

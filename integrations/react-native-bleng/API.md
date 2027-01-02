@@ -917,7 +917,7 @@ Every refused submission or failed wait throws/rejects with `BlengOperationError
 canonical Rust `BlengFailureInfo` (`{ domain, code, message, platform? }`):
 
 - `error.domain` — `'input' | 'submission' | 'operation' | 'observation' | 'delivery' | 'lifecycle'`.
-- `error.code` — **the only field safe for control flow** (e.g. `'bleng.timeout'`, `'bleng.cancelled'`).
+- `error.code` — **the only field safe for control flow** (typed as `BlengErrorCode`, with canonical constants in `BLENG_ERROR_CODES`, e.g. `BLENG_ERROR_CODES.TIMEOUT` / `'bleng.timeout'`).
 - `error.isTimeout` — shorthand for `error.code === 'bleng.timeout'` (also `isBlengTimeout(error)`).
 - `error.reason` / `failureReason(error)` — stable English display sentence derived from `code`.
 - `error.platform` — diagnostic platform details `{ platform, code?, name?, message?, status?, attCode? }`.

@@ -17,6 +17,7 @@ import type {
   ForeignOwnerStart,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
+import { attachSymbolDispose } from '../shared-js'
 import {
   adapterBridgeFailure,
   centralClosedFailure,
@@ -76,6 +77,11 @@ class CentralAdapterObservationFacade implements BlengAdapterObservation {
     this.cursor.detach()
   }
 }
+
+interface CentralAdapterObservationFacade {
+  [Symbol.dispose](): void
+}
+attachSymbolDispose(CentralAdapterObservationFacade.prototype, 'sync', 'detach')
 
 function toAdapterEvent(value: ForeignAdapterObservation): BlengAdapterEvent {
   switch (value.tag) {

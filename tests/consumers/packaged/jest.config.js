@@ -1,7 +1,7 @@
-// A downstream consumer's jest setup, and the two facts worth copying into an App:
+// A downstream consumer's jest setup, proving the precompiled ESM `dist/` tarballs load and run:
 //
-// 1. the packed packages ship TypeScript *source*, so `@blengine` must pass the transform —
-//    without it jest dies on the first `export type` (a real integrator problem);
+// 1. the packed `@blengine/*` packages ship precompiled ESM JavaScript + `.d.ts` declarations,
+//    so Jest (running in CJS mode) transforms `@blengine/*` ESM imports via `@swc/jest`;
 // 2. under pnpm every package lives in `node_modules/.pnpm/<hash>/node_modules/<name>`, so the
 //    allowlist has to name both layouts or it silently matches nothing.
 //

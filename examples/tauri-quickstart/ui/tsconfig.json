@@ -17,6 +17,7 @@
     "types": ["vite/client", "node"],
     "paths": {
       "@/*": ["./src/*"],
+      "@blengine/tauri/commands": ["../../../integrations/tauri-plugin-bleng/guest-js/commands.ts"],
       "@blengine/tauri": ["../../../integrations/tauri-plugin-bleng/guest-js/index.ts"],
 
       "@tauri-apps/api/*": ["./node_modules/@tauri-apps/api/*"]

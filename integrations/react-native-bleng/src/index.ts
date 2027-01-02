@@ -9,6 +9,7 @@ export type {
 
 export type {
   BlengCancelOutcome,
+  BlengErrorCode,
   BlengFailureDomain,
   BlengFailureInfo,
   BlengPlatform,
@@ -91,7 +92,7 @@ export {
   run,
 } from './operation'
 export type { AbortSignalLike, BlengRunOptions } from './operation'
-export { failureReason } from './reason'
+export { BLENG_ERROR_CODES, failureReason } from './reason'
 export { BlengProvider, useBlengCentral } from './provider'
 export { closeBlengCentral, createBlengCentral, getBlengCentral } from './central'
 export { shareLane } from './share'

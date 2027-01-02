@@ -98,7 +98,7 @@
 
 - `BlengPlatformDetails`
 - `BlengFailureInfo`
-- 联合/别名：`BlengFailureDomain`、`BlengPlatform`、`BlengCancelOutcome`
+- 联合/别名：`BlengFailureDomain`、`BlengPlatform`、`BlengErrorCode`、`BlengCancelOutcome`
 
 ### `BlengGatt.ts`
 
@@ -178,7 +178,7 @@
 `getBlengCentral()`、`BlengProvider`、`BlengCentral`。
 JS 便利面（`src/index.ts` 的非规格再导出，冻结时一并算）：
 - `./operation`（D7 的 async/await 派生层）：`DEFAULT_OPERATION_TIMEOUT_MS`、`AbortSignalLike`、`BlengRunOptions`、`BlengOperationError`、`isBlengError`、`isBlengTimeout`、`run`
-- `./reason`：`failureReason`
+- `./reason`：`BLENG_ERROR_CODES`、`failureReason`
 - `./provider`：`BlengProvider`、`useBlengCentral`
 - `./central`：`closeBlengCentral`、`createBlengCentral`、`getBlengCentral`
 - `./share`：`shareLane`、`ShareableLane`、`SharedLane`、`ShareLaneOptions`

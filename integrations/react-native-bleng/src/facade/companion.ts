@@ -9,6 +9,7 @@ import type {
   ForeignCompanionPresenceObservation,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
+import { attachSymbolDispose } from '../shared-js'
 import type { LaneOwner } from './adapter'
 import {
   adapterBridgeFailure,
@@ -67,6 +68,11 @@ class CentralCompanionPresenceFacade implements BlengCompanionPresence {
     this.cursor.detach()
   }
 }
+
+interface CentralCompanionPresenceFacade {
+  [Symbol.dispose](): void
+}
+attachSymbolDispose(CentralCompanionPresenceFacade.prototype, 'sync', 'detach')
 
 function toCompanionPresenceEvent(
   value: ForeignCompanionPresenceObservation,

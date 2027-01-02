@@ -43,6 +43,7 @@ JSON_MANIFESTS = (
 NPM_LOCKFILES = (
     "examples/react-native-bleng-quickstart/package-lock.json",
     "integrations/react-native-bleng/package-lock.json",
+    "integrations/tauri-plugin-bleng/guest-js/package-lock.json",
     "tests/consumers/react-native-bleng/package-lock.json",
 )
 

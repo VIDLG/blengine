@@ -1,25 +1,63 @@
+import type {
+  BlengErrorCode,
+  BlengFailureInfo,
+  BlengPlatformDetails,
+} from "./bleng-types";
+import { failureReason } from "./reason";
 import type { Failure, FailureDomain, PlatformErrorDetails } from "./types";
 
-/**
- * Structured error thrown by `@blengine/tauri` commands and validation.
- *
- * Extends `Error` so stack traces and error boundaries work out of the box while implementing
- * {@link Failure} (`domain`, `code`, `message`, optional `platform`).
- */
-export class BlengError extends Error implements Failure {
-  readonly domain: FailureDomain;
-  readonly code: string;
-  readonly platform?: PlatformErrorDetails;
+function toBlengPlatformDetails(
+  platform: PlatformErrorDetails | BlengPlatformDetails,
+): BlengPlatformDetails {
+  const details: BlengPlatformDetails = { platform: platform.platform };
+  if (platform.code != null) details.code = platform.code;
+  if (platform.name != null) details.name = platform.name;
+  if (platform.message != null) details.message = platform.message;
+  if (platform.status != null) details.status = platform.status;
+  if (platform.attCode != null) details.attCode = platform.attCode;
+  return details;
+}
 
-  constructor(failure: Failure) {
+export function toBlengFailureInfo(failure: Failure | BlengFailureInfo): BlengFailureInfo {
+  const info: BlengFailureInfo = {
+    domain: failure.domain,
+    code: failure.code,
+    message: failure.message,
+  };
+  if (failure.platform !== undefined) {
+    info.platform = toBlengPlatformDetails(failure.platform);
+  }
+  return info;
+}
+
+/**
+ * Structured error thrown by `@blengine/tauri` commands, `BlengCentral`, and validation.
+ *
+ * Extends `Error` so stack traces and error boundaries work out of the box while matching
+ * `@blengine/react-native`'s `BlengOperationError` (`failure`, `code`, `reason`, `domain`,
+ * `platform`, `isTimeout`) identically.
+ */
+export class BlengError extends Error {
+  readonly domain: FailureDomain;
+  readonly code: BlengErrorCode;
+  readonly failure: BlengFailureInfo;
+
+  constructor(failure: Failure | BlengFailureInfo) {
     super(failure.message);
     this.name = "BlengError";
     this.domain = failure.domain;
     this.code = failure.code;
-    if (failure.platform !== undefined) {
-      this.platform = failure.platform;
-    }
+    this.failure = toBlengFailureInfo(failure);
     Object.setPrototypeOf(this, new.target.prototype);
+  }
+
+  get platform(): BlengPlatformDetails | undefined {
+    return this.failure.platform;
+  }
+
+  /** Stable English sentence for display/logs; never use it for control flow. */
+  get reason(): string {
+    return failureReason(this.failure);
   }
 
   /** True when this error is a caller wait deadline (`bleng.timeout`). */
@@ -28,7 +66,10 @@ export class BlengError extends Error implements Failure {
   }
 }
 
-/** True when `error` is a {@link BlengError} raised by this package. */
+/** Cross-platform alias matching `@blengine/react-native`'s `BlengOperationError`. */
+export { BlengError as BlengOperationError };
+
+/** True when `error` is a {@link BlengError} / {@link BlengOperationError} raised by this package. */
 export function isBlengError(error: unknown): error is BlengError {
   return error instanceof BlengError;
 }

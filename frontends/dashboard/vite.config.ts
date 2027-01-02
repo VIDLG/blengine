@@ -77,6 +77,9 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
       // The plugin's typed JS surface, consumed by source: this sample demonstrates the
       // adapter, so it must not depend on a published copy that would drift from `guest-js/`.
+      "@blengine/tauri/commands": fileURLToPath(
+        new URL("../../integrations/tauri-plugin-bleng/guest-js/commands.ts", import.meta.url),
+      ),
       "@blengine/tauri": fileURLToPath(
         new URL("../../integrations/tauri-plugin-bleng/guest-js/index.ts", import.meta.url),
       ),

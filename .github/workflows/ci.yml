@@ -136,6 +136,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             integrations/react-native-bleng/package-lock.json
+            integrations/tauri-plugin-bleng/guest-js/package-lock.json
             tests/consumers/react-native-bleng/package-lock.json
 
       - name: Verify Checked-In ubrn Binding Checksums
@@ -148,11 +149,15 @@ jobs:
       - name: Install Package & Formal Host Dependencies
         run: |
           npm --prefix integrations/react-native-bleng ci --ignore-scripts --no-audit --no-fund
+          npm --prefix integrations/tauri-plugin-bleng/guest-js ci --ignore-scripts --no-audit --no-fund
           npm --prefix tests/consumers/react-native-bleng ci --ignore-scripts --no-audit --no-fund
 
-      - name: Package Typecheck, Host Autolinking & Jest Suite
+      - name: Package Typecheck, Build, Host Autolinking & Jest Suite
         run: |
           npm --prefix integrations/react-native-bleng run typecheck
+          npm --prefix integrations/react-native-bleng run build
+          npm --prefix integrations/tauri-plugin-bleng/guest-js run typecheck
+          npm --prefix integrations/tauri-plugin-bleng/guest-js run build
           npm --prefix tests/consumers/react-native-bleng run typecheck
           npm --prefix tests/consumers/react-native-bleng test -- --ci
 

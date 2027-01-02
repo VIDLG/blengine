@@ -14,6 +14,7 @@ import type { BlengPeripheral, BlengScan, BlengScanOptions } from '../types/Blen
 import { Central } from '../generated/bleng_ffi'
 import type { CentralLike, ForeignOwnerStart } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
+import { attachSymbolDispose } from '../shared-js'
 import { initializeUbrnBindings } from '../ubrn/bootstrap'
 import { holdUbrnCentral, releaseRetirementHold } from '../ubrn/bridge'
 import {
@@ -269,6 +270,11 @@ class CentralOwner implements BlengCentral {
     }
   }
 }
+
+interface CentralOwner {
+  [Symbol.asyncDispose](): Promise<void>
+}
+attachSymbolDispose(CentralOwner.prototype, 'async', 'close')
 
 async function shutdownCentral(central: CentralLike): Promise<ShutdownOutcome> {
   try {

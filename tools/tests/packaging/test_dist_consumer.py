@@ -123,14 +123,15 @@ class ConsumerPathTests(unittest.TestCase):
     def test_guest_packs_both_local_projections(self) -> None:
         guest = PROJECT_ROOT / SOURCES["@blengine/tauri"]
         package = json.loads((guest / "package.json").read_text("utf-8"))
+        self.assertIn("dist/", package["files"])
+        self.assertEqual(package["main"], "./dist/index.js")
+        self.assertEqual(package["types"], "./dist/index.d.ts")
         ts_sources = "\n".join(
-            (guest / rel).read_text("utf-8")
-            for rel in package["files"]
-            if rel.endswith(".ts")
+            path.read_text("utf-8") for path in sorted(guest.glob("*.ts"))
         )
-        for module in ("core-types", "shared-js"):
+        for module in ("core-types", "shared-js", "bleng-types", "reason"):
             with self.subTest(module=module):
-                self.assertIn(f"{module}.ts", package["files"])
+                self.assertTrue((guest / f"{module}.ts").is_file())
                 self.assertIn(f'from "./{module}"', ts_sources)
         self.assertNotIn("@blengine/bleng-core", ts_sources)
 
@@ -162,7 +163,8 @@ class ProgramTests(unittest.TestCase):
         # load time, so this is where a packaging defect would surface).
         for name, file in (
             ("@blengine/react-native", "react-native.test.ts"),
-            ("@blengine/tauri", "tauri.test.ts"),
+            ("@blengine/tauri", "tauri-central.test.ts"),
+            ("@blengine/tauri/commands", "tauri.test.ts"),
         ):
             with self.subTest(package=name):
                 test = (CONSUMER / "src" / file).read_text("utf-8")

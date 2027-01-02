@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { BlengAdapterSnapshot } from './BlengCentral'
 import type { BlengEnd } from './BlengEnd'
 import type { BlengEventsOptions } from './BlengOperation'
@@ -34,4 +35,5 @@ export interface BlengAdapterObservation {
   events(options?: BlengEventsOptions): AsyncIterable<BlengAdapterEvent>
   /** Ends observation only. Never alters adapter state or other observers. */
   detach(): void
+  [Symbol.dispose](): void
 }

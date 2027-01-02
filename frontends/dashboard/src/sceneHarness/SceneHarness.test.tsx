@@ -12,7 +12,7 @@ import type {
   ScanLane,
   StartView,
   SubscriptionLane,
-} from "@blengine/tauri";
+} from "@blengine/tauri/commands";
 import type { TauriBlengClient } from "./client";
 import { SceneHarnessController } from "./controller";
 import { SceneHarnessView } from "./SceneHarness";

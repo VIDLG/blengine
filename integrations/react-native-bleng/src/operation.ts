@@ -1,4 +1,4 @@
-import type { BlengFailureInfo, BlengPlatformDetails } from './types/BlengFailure'
+import type { BlengErrorCode, BlengFailureInfo, BlengPlatformDetails } from './types/BlengFailure'
 import type { BlengOperation } from './types/BlengOperation'
 import { failureReason } from './reason'
 import { validateOptionalDuration } from './shared-js'
@@ -49,7 +49,7 @@ export class BlengOperationError extends Error {
   }
 
   /** The only field safe for control flow. */
-  get code(): string {
+  get code(): BlengErrorCode {
     return this.failure.code
   }
 

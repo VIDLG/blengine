@@ -1,4 +1,4 @@
-import * as bleng from "@blengine/tauri";
+import * as bleng from "@blengine/tauri/commands";
 
 /**
  * Typed subset of `@blengine/tauri` driven by the Tauri RF scene harness.

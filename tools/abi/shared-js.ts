@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 // Private facade logic. Each package supplies its own error type and transport callbacks.
 type InputError = new (failure: { domain: 'input'; code: string; message: string }) => Error
 
@@ -178,4 +179,27 @@ export function pullEvents<T>(
       }
     },
   }
+}
+
+/**
+ * Installs `[Symbol.dispose]` or `[Symbol.asyncDispose]` on a prototype or object instance when
+ * the host JS runtime defines the standard disposable symbol, enabling TypeScript `using` /
+ * `await using` without breaking Hermes or older WebView runtimes.
+ */
+export function attachSymbolDispose<T extends object>(
+  target: T,
+  mode: 'sync' | 'async',
+  method: 'detach' | 'close',
+): T {
+  const sym = mode === 'sync' ? Symbol.dispose : Symbol.asyncDispose
+  if (typeof sym === 'symbol') {
+    Object.defineProperty(target, sym, {
+      value(this: { detach?: () => void; close?: () => Promise<void> }) {
+        return method === 'detach' ? this.detach?.() : this.close?.()
+      },
+      configurable: true,
+      writable: true,
+    })
+  }
+  return target
 }

@@ -1,27 +1,38 @@
 {
   "name": "@blengine/tauri",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "Typed JavaScript surface of tauri-plugin-bleng: one BLE owner, invoked directly.",
+  "sideEffects": false,
+  "description": "Typed JavaScript surface of tauri-plugin-bleng: unified BlengCentral and direct Tauri commands.",
   "files": [
-    "index.ts",
-    "types.ts",
-    "errors.ts",
-    "codec.ts",
-    "transport.ts",
-    "lanes.ts",
-    "watch.ts",
-    "core-types.ts",
-    "shared-js.ts"
+    "dist/"
   ],
-  "main": "index.ts",
-  "types": "index.ts",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./commands": {
+      "types": "./dist/commands.d.ts",
+      "import": "./dist/commands.js",
+      "default": "./dist/commands.js"
+    }
+  },
+  "scripts": {
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json && node scripts/postbuild-esm.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "peerDependencies": {
     "@tauri-apps/api": "^2.12.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "typescript": "6.0.3"
   }
 }

@@ -1,4 +1,4 @@
-import type { PlatformErrorDetails, Platform } from "@blengine/tauri";
+import type { PlatformErrorDetails, Platform } from "@blengine/tauri/commands";
 
 /**
  * The platform's own diagnosis, rendered the way the engine renders it.

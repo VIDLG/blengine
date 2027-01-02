@@ -78,6 +78,9 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
+      "@blengine/tauri/commands": fileURLToPath(
+        new URL("../../../integrations/tauri-plugin-bleng/guest-js/commands.ts", import.meta.url),
+      ),
       "@blengine/tauri": fileURLToPath(
         new URL("../../../integrations/tauri-plugin-bleng/guest-js/index.ts", import.meta.url),
       ),

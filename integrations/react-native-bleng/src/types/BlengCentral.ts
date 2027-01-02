@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { BlengAdapterObservation } from './BlengAdapterObservation'
 import type { BlengCompanionPresence } from './BlengCompanionPresence'
 import type { BlengOperation } from './BlengOperation'
@@ -117,4 +118,5 @@ export interface BlengCentral {
    * a clean close is a no-op; a terminal cleanup failure is retained.
    */
   close(): Promise<void>
+  [Symbol.asyncDispose](): Promise<void>
 }

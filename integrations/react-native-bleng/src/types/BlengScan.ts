@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { BlengConnection } from './BlengConnection'
 import type { BlengEnd } from './BlengEnd'
 import type { BlengCancelOutcome } from './BlengFailure'
@@ -134,4 +135,5 @@ export interface BlengScan {
   beginStop(): BlengOperation<void>
   /** Ends local observation only; native scanning stays independent until stopped. */
   detach(): void
+  [Symbol.dispose](): void
 }

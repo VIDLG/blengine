@@ -7,11 +7,15 @@ default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
 
 # Pack `@blengine/react-native` into `dist/` and verify it.
 rn:
+    test -x integrations/react-native-bleng/node_modules/.bin/tsc || npm --prefix integrations/react-native-bleng ci --ignore-scripts --no-audit --no-fund
+    npm --prefix integrations/react-native-bleng run build
     python -m tools.packaging.dist npm integrations/react-native-bleng --dist {{ quote(dist_root) }}
 
 # Pack `@blengine/tauri` guest with its verified package-local TypeScript projection.
 tauri-guest:
     python -m tools.abi.shared_js check
+    test -x integrations/tauri-plugin-bleng/guest-js/node_modules/.bin/tsc || npm --prefix integrations/tauri-plugin-bleng/guest-js ci --ignore-scripts --no-audit --no-fund
+    npm --prefix integrations/tauri-plugin-bleng/guest-js run build
     python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{ quote(dist_root) }}
 
 # Pack `flutter_bleng` into `dist/` and verify it.

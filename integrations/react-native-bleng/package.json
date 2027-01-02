@@ -1,6 +1,6 @@
 {
   "name": "@blengine/react-native",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "license": "MIT",
   "private": true,
   "description": "React Native ubrn (uniffi-bindgen-react-native) BLE bridge for BLEngine",
@@ -11,9 +11,24 @@
     "directory": "integrations/react-native-bleng"
   },
   "sideEffects": false,
-  "main": "src/index.ts",
-  "types": "src/index.ts",
-  "react-native": "src/index.ts",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "react-native": "./dist/index.js",
+  "exports": {
+    ".": {
+      "react-native": "./dist/index.js",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./react": {
+      "react-native": "./dist/provider.js",
+      "types": "./dist/provider.d.ts",
+      "import": "./dist/provider.js",
+      "default": "./dist/provider.js"
+    }
+  },
   "codegenConfig": {
     "name": "BlengBridge",
     "type": "modules",
@@ -25,9 +40,9 @@
   "swiftpmConfig": {
     "name": "BlengReactNative"
   },
-  "//files": "An allowlist, not a blocklist: this directory is a working tree (a Gradle cache and a generated TypeDoc site live here), and a package must ship only what an integrator compiles. The ubrn bindings are checked in because consumers never run the generator.",
+  "//files": "An allowlist, not a blocklist: this directory is a working tree (a Gradle cache and a generated TypeDoc site live here), and a package must ship only what an integrator compiles. The ubrn bindings are compiled into dist/ and checked in under src/generated because consumers never run the generator.",
   "files": [
-    "src/",
+    "dist/",
     "specs/",
     "cpp/",
     "ios/",
@@ -44,6 +59,7 @@
     "README.zh-CN.md"
   ],
   "scripts": {
+    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json && node scripts/postbuild-esm.mjs",
     "typecheck": "tsc --noEmit",
     "generate": "sh scripts/regenerate-ubrn.sh",
     "generate:ubrn": "sh scripts/regenerate-ubrn.sh",
@@ -53,6 +69,11 @@
   "peerDependencies": {
     "react": "*",
     "react-native": "*"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/react": "19.3.0",

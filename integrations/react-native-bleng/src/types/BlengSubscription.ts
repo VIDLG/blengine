@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { BlengEnd } from './BlengEnd'
 import type { BlengCancelOutcome } from './BlengFailure'
 import type { BlengEventsOptions, BlengOperation } from './BlengOperation'
@@ -36,6 +37,7 @@ export interface BlengSubscription {
   beginDisable(): BlengOperation<void>
   /** Ends observation only; the native subscription and an explicit disable stay independent. */
   detach(): void
+  [Symbol.dispose](): void
 }
 
 export interface BlengSubscriptionValueEvent {

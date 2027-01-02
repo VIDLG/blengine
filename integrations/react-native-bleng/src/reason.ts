@@ -1,4 +1,59 @@
-import type { BlengFailureInfo } from './types/BlengFailure'
+import type { BlengErrorCode, BlengFailureInfo } from './types/BlengFailure'
+
+/**
+ * Canonical stable failure codes for control-flow branching on `error.code`.
+ *
+ * Mirrors Rust's failure taxonomy across `@blengine/react-native` and `@blengine/tauri`.
+ */
+export const BLENG_ERROR_CODES = {
+  TIMEOUT: 'bleng.timeout',
+  CANCELLED: 'bleng.cancelled',
+  PERMISSION: 'bleng.permission',
+  ADAPTER_UNAVAILABLE: 'bleng.adapter_unavailable',
+  NOT_FOUND: 'bleng.not_found',
+  CONNECTION: 'bleng.connection',
+  GATT: 'bleng.gatt',
+  PROTOCOL: 'bleng.protocol',
+  INVALID_STATE: 'bleng.invalid_state',
+  INVALID_REQUEST: 'bleng.invalid_request',
+  OPERATION_ABORTED: 'bleng.operation_aborted',
+  CLOSED: 'bleng.closed',
+  RESOURCE_EXHAUSTED: 'bleng.resource_exhausted',
+  RESOURCE_BUSY: 'bleng.resource_busy',
+  BACKEND: 'bleng.backend',
+  INTERNAL: 'bleng.internal',
+  BUSY_GATT: 'bleng.busy.gatt',
+  NOT_SUPPORTED: 'bleng.dispatch_rejected.not_supported',
+  DISPATCH_INVALID_REQUEST: 'bleng.dispatch_rejected.invalid_request',
+  DISPATCH_INVALID_STATE: 'bleng.dispatch_rejected.invalid_state',
+  BACKEND_UNAVAILABLE: 'bleng.dispatch_rejected.backend_unavailable',
+  DISPATCH_CLOSED: 'bleng.dispatch_rejected.closed',
+  CENTRAL_ALREADY_STARTED: 'central.already_started',
+  CENTRAL_BUSY: 'central.busy',
+  CENTRAL_CLOSED: 'central.closed',
+  CENTRAL_TIMEOUT: 'central.timeout',
+  CENTRAL_UNAVAILABLE: 'central.unavailable',
+  CENTRAL_RESOURCES_NOT_ZERO: 'central.resources_not_zero',
+  CENTRAL_STARTUP_CLEANUP_FAILED: 'central.startup_cleanup_failed',
+  CENTRAL_RETIREMENT_CLEANUP_FAILED: 'central.retirement_cleanup_failed',
+  CENTRAL_PLATFORM_FAILURE: 'central.platform_failure',
+  DELIVERY_PULL_BUSY: 'delivery.pull_busy',
+  DELIVERY_BUSY: 'delivery.busy',
+  DELIVERY_DETACHED: 'delivery.detached',
+  DELIVERY_OWNER_RETIRED: 'delivery.owner_retired',
+  DELIVERY_UNAVAILABLE: 'delivery.unavailable',
+  DELIVERY_ADVERTISEMENT_OVERFLOW: 'delivery.advertisement_overflow',
+  DELIVERY_BYTE_OVERFLOW: 'delivery.byte_overflow',
+  DELIVERY_VALUE_OVERFLOW: 'delivery.value_overflow',
+  DELIVERY_SNAPSHOT_OVERFLOW: 'delivery.snapshot_overflow',
+  DELIVERY_PRESENCE_OVERFLOW: 'delivery.presence_overflow',
+  ADAPTER_OWNER_RETIRED: 'adapter.owner_retired',
+  COMPANION_PRESENCE_OWNER_RETIRED: 'companion.presence_owner_retired',
+  BOND_PROGRESS_OVERFLOW: 'bond_progress.overflow',
+  OWNER_UNINITIALIZED: 'owner_uninitialized',
+  INVALID_TIMEOUT: 'invalid_timeout',
+  BRIDGE_FAILURE: 'bridge_failure',
+} as const satisfies Record<string, BlengErrorCode>
 
 /**
  * Canonical, display-oriented reason for a stable failure `code`.

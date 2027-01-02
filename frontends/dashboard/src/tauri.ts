@@ -4,8 +4,8 @@ import {
   type NotificationEvent,
   type ScanEvent,
   type StartView,
-} from "@blengine/tauri";
-import * as bleng from "@blengine/tauri";
+} from "@blengine/tauri/commands";
+import * as bleng from "@blengine/tauri/commands";
 
 import { acceptsGatt, invalidateGatt, newerResourceId, type GattEpoch } from "@/gattEpoch";
 import {

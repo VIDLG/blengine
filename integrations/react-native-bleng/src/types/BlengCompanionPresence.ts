@@ -1,3 +1,4 @@
+/// <reference lib="esnext.disposable" preserve="true" />
 import type { BlengEnd } from './BlengEnd'
 import type { BlengEventsOptions } from './BlengOperation'
 
@@ -45,4 +46,5 @@ export interface BlengCompanionPresence {
   events(options?: BlengEventsOptions): AsyncIterable<BlengCompanionPresenceEvent>
   /** Ends observation only. Never changes the companion association or platform presence state. */
   detach(): void
+  [Symbol.dispose](): void
 }

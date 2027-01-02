@@ -12,6 +12,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-02
+
+### Added
+
+- Unified cross-platform `BlengCentral` TypeScript surface (`createBlengCentral`, `getBlengCentral`, `closeBlengCentral`, `BlengOperationError`, `BLENG_ERROR_CODES`, `BlengErrorCode`, `failureReason`, `shareLane`, `watchAdapter`, `watchEnd`, `run`, and all `Bleng*` contract types) across both `@blengine/react-native` and `@blengine/tauri`, verified by compile-time mutual assignability and runtime consumer tests.
+- Added `Symbol.asyncDispose` (`BlengCentral`) and `Symbol.dispose` (`BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence`) with Hermes-safe runtime attachment, plus the `@blengine/react-native/react` subpath and optional `react` peer metadata.
+- Added downstream integration skill [`skills/blengine/SKILL.md`](skills/blengine/SKILL.md).
+
+### Changed
+
+- Precompiled both `@blengine/react-native` and `@blengine/tauri` to standard ESM `dist/*.js` + `dist/*.d.ts` declarations with explicit package `exports`, retiring raw TypeScript source distribution.
+- Scoped `@blengine/tauri` primary exports exclusively to the unified cross-platform `BlengCentral` surface and moved low-level Tauri IPC commands (`COMMANDS`, `PLUGIN_NAME`, `checkPermissions`, `requestPermissions`, string-handle operations) to `@blengine/tauri/commands`.
+
 ## [0.7.0] - 2027-01-02
 
 ### Changed

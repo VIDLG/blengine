@@ -10,7 +10,7 @@ import {
   type ScanLane,
   type SubscriptionLane,
   type WriteType,
-} from "@blengine/tauri";
+} from "@blengine/tauri/commands";
 import {
   CANCELLED_CODE,
   CCCD_UUID,

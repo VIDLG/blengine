@@ -1,4 +1,4 @@
-import type { GattView } from "@blengine/tauri";
+import type { GattView } from "@blengine/tauri/commands";
 import type { CharacteristicProperties } from "@blengine/bleng-core";
 import {
   GATT_ADDRESSABLE_LIMIT,

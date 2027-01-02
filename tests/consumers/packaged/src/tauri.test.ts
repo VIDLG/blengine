@@ -13,8 +13,8 @@ import {
   isFailure,
   isIdle,
   run,
-} from '@blengine/tauri'
-import type { Capability, Failure, ScanFiltersInput } from '@blengine/tauri'
+} from '@blengine/tauri/commands'
+import type { Capability, Failure, ScanFiltersInput } from '@blengine/tauri/commands'
 
 import { invoke } from "@tauri-apps/api/core"
 

@@ -52,6 +52,7 @@ import type {
   ForeignNotificationBatch,
 } from '../generated/bleng_ffi'
 import { BlengOperationError } from '../operation'
+import { attachSymbolDispose } from '../shared-js'
 import { copyUint8Array, requireWriteBytes } from './bytes'
 import {
   bridgeFailure,
@@ -465,6 +466,11 @@ class CentralSubscriptionFacade implements BlengSubscription {
     this.cursor.detach()
   }
 }
+
+interface CentralSubscriptionFacade {
+  [Symbol.dispose](): void
+}
+attachSymbolDispose(CentralSubscriptionFacade.prototype, 'sync', 'detach')
 
 function toBondProgress(value: ForeignBondProgress): BlengBondProgress {
   switch (value.tag) {

@@ -1,41 +1,43 @@
-import { BlengError, isBlengTimeout } from "./errors";
-import { WATCH_TIMEOUT_MS, call } from "./transport";
 import type {
-  AdapterNextView,
-  AdapterView,
-  ConnectionEndedView,
-  StartView,
-  StopListening,
-} from "./types";
+  BlengAdapterEvent,
+  BlengAdapterObservation,
+  BlengCentral,
+  BlengConnection,
+  BlengEnd,
+} from "./bleng-types";
+import { isBlengTimeout } from "./errors";
+import { WATCH_TIMEOUT_MS } from "./transport";
+
+/** Stops a local watch loop. Never cancels a native BLE operation. */
+export type StopWatching = () => void;
 
 /**
- * Adapter state changes, as JavaScript sugar over `adapterNext`.
- *
- * Pass `fromVersion` from `initialize()`/`status()` to avoid missing transitions between seeding
- * the UI and starting this watcher; when omitted, reads the current version from `status()`.
+ * Delivers every adapter change after the call for a {@link BlengCentral}, matching
+ * `@blengine/react-native`'s `watchAdapter`.
  */
-export async function watchAdapter(
-  onEvent: (adapter: AdapterView) => void,
-  fromVersion?: number,
+export function watchAdapter(
+  central: BlengCentral,
+  listener: (event: BlengAdapterEvent) => void,
   onError?: (error: unknown) => void,
-): Promise<StopListening> {
-  if (fromVersion !== undefined && (!Number.isSafeInteger(fromVersion) || fromVersion < 0)) {
-    throw new BlengError({
-      domain: "input",
-      code: "invalid_id",
-      message: "adapter version must be a non-negative integer",
-    });
+): StopWatching {
+  let lane: BlengAdapterObservation;
+  try {
+    lane = central.beginAdapterObservation();
+  } catch (error) {
+    try {
+      onError?.(error);
+    } catch {
+      // Isolate callback exceptions.
+    }
+    return () => {};
   }
-  let version = fromVersion ?? (await call<StartView>("status")).adapterVersion;
+
   let stopped = false;
   void (async () => {
     while (!stopped) {
-      let next: AdapterNextView;
+      let event: BlengAdapterEvent;
       try {
-        next = await call<AdapterNextView>("adapter_next", {
-          after: version,
-          timeoutMs: WATCH_TIMEOUT_MS,
-        });
+        event = await lane.nextEvent(WATCH_TIMEOUT_MS);
       } catch (error) {
         if (stopped) return;
         if (isBlengTimeout(error)) continue;
@@ -47,64 +49,127 @@ export async function watchAdapter(
         }
         return;
       }
-      version = next.version;
-      if (!stopped) {
-        try {
-          onEvent(next.adapter);
-        } catch {
-          // Isolate subscriber errors so they never kill the adapter watch loop.
-        }
+      if (stopped) return;
+      if (event.kind === "ended") stopped = true;
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber exceptions so the pull loop never triggers an unhandled rejection.
       }
     }
   })();
+
   return () => {
+    if (stopped) return;
     stopped = true;
+    try {
+      lane.detach();
+    } catch {
+      // Best-effort observation cleanup.
+    }
   };
 }
 
-/**
- * A link's end, as JavaScript sugar over `connectionEnd`.
- *
- * The end is a retained fact: this resolves with it once, even when it happened before the watcher
- * started. A timeout is idle and retried; retirement or an unknown link stops the watcher and
- * forwards the error to `onError` when supplied.
- */
-export async function watchEnd(
-  connection: string,
-  onEvent: (event: ConnectionEndedView) => void,
-  onError?: (error: unknown) => void,
-): Promise<StopListening> {
-  let stopped = false;
+interface EndSubscriber {
+  active: boolean;
+  listener: (ended: BlengEnd) => void;
+  onError?: (error: unknown) => void;
+}
+
+interface EndCoordinator {
+  subscribers: Set<EndSubscriber>;
+  settled?: BlengEnd;
+  running: boolean;
+}
+
+const endCoordinators = new WeakMap<BlengConnection, EndCoordinator>();
+
+function startEndPump(connection: BlengConnection, coordinator: EndCoordinator): void {
+  if (coordinator.running || coordinator.settled !== undefined) {
+    return;
+  }
+  coordinator.running = true;
   void (async () => {
-    while (!stopped) {
-      let end: ConnectionEndedView;
-      try {
-        end = await call<ConnectionEndedView>("connection_end", {
-          connection,
-          timeoutMs: WATCH_TIMEOUT_MS,
-        });
-      } catch (error) {
-        if (stopped) return;
-        if (isBlengTimeout(error)) continue;
-        stopped = true;
+    try {
+      while (coordinator.subscribers.size > 0 && coordinator.settled === undefined) {
+        let ended: BlengEnd;
         try {
-          onError?.(error);
-        } catch {
-          // Isolate error-handler exceptions.
+          ended = await connection.awaitEnd(WATCH_TIMEOUT_MS);
+        } catch (error) {
+          if (isBlengTimeout(error)) {
+            continue;
+          }
+          const targets = Array.from(coordinator.subscribers);
+          coordinator.subscribers.clear();
+          for (const sub of targets) {
+            if (!sub.active) continue;
+            sub.active = false;
+            try {
+              sub.onError?.(error);
+            } catch {
+              // Isolate error-handler exceptions.
+            }
+          }
+          return;
+        }
+        coordinator.settled = ended;
+        const targets = Array.from(coordinator.subscribers);
+        coordinator.subscribers.clear();
+        for (const sub of targets) {
+          if (!sub.active) continue;
+          sub.active = false;
+          try {
+            sub.listener(ended);
+          } catch {
+            // Isolate subscriber exceptions.
+          }
         }
         return;
       }
-      if (!stopped) {
-        try {
-          onEvent(end);
-        } catch {
-          // Isolate subscriber errors from watcher teardown.
-        }
+    } finally {
+      coordinator.running = false;
+      if (coordinator.subscribers.size > 0 && coordinator.settled === undefined) {
+        startEndPump(connection, coordinator);
       }
-      return;
     }
   })();
+}
+
+/**
+ * Delivers one {@link BlengConnection}'s retained end as a callback, matching
+ * `@blengine/react-native`'s `watchEnd`.
+ */
+export function watchEnd(
+  connection: BlengConnection,
+  listener: (ended: BlengEnd) => void,
+  onError?: (error: unknown) => void,
+): StopWatching {
+  let coordinator = endCoordinators.get(connection);
+  if (coordinator === undefined) {
+    coordinator = { subscribers: new Set(), running: false };
+    endCoordinators.set(connection, coordinator);
+  }
+  const settled = coordinator.settled;
+  if (settled !== undefined) {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      try {
+        listener(settled);
+      } catch {
+        // Isolate subscriber exceptions.
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
+  const subscriber: EndSubscriber =
+    onError === undefined ? { active: true, listener } : { active: true, listener, onError };
+  coordinator.subscribers.add(subscriber);
+  startEndPump(connection, coordinator);
   return () => {
-    stopped = true;
+    subscriber.active = false;
+    coordinator.subscribers.delete(subscriber);
   };
 }
