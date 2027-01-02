@@ -81,7 +81,7 @@ flowchart LR
 | `tests/consumers/tauri-bleng` | `bleng-tauri` (lib `bleng_tauri_lib`, desktop bin `bleng-desktop-window`, standalone workspace) | The Tauri **workbench**: the same plugin on macOS/iOS/Android, with the scene executor and the pinned surface |
 | `frontends/dashboard` | pnpm project | The shared front end (React + TypeScript + Astryx/StyleX), consumed by the daemon and the Tauri workbench (`examples/tauri-quickstart` keeps its own minimal `ui/`). One view per connection, shown one at a time |
 | `frontends/dashboard/src/transport.ts` | — | The only place that knows how frames travel: WebSocket in the daemon's page, and `tauri.ts` (typed plugin calls folded back into frames) in a Tauri webview |
-| `frontends/dashboard/src/tauri.ts` | — | Sample-level adapter from the plugin's typed API (`@blengine/tauri-bleng`) to this dashboard's frames; a real Tauri app would call `@blengine/tauri-bleng` directly |
+| `frontends/dashboard/src/tauri.ts` | — | Sample-level adapter from the plugin's typed API (`@blengine/tauri`) to this dashboard's frames; a real Tauri app would call `@blengine/tauri` directly |
 | `tests/scenes` | — | Canonical scene plans and evidence rules. Neither app embeds a plan; a plan is a test asset |
 
 ### Layers (front end / back end)

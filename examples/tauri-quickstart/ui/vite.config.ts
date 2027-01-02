@@ -58,7 +58,7 @@ function externalizeLayerStatement(): Plugin {
 // React + Astryx is the standard for every front end in this repository (`frontends/README`), so
 // the sample uses it too: what an integrator copies should be the shape the product ships.
 //
-// `@blengine/tauri-bleng` is aliased to its source, like the dashboard: this sample demonstrates
+// `@blengine/tauri` is aliased to its source, like the dashboard: this sample demonstrates
 // the adapter in this checkout, so it must not install a published copy that could drift from
 // `guest-js/`. Because `guest-js` lives outside this package, Node resolution cannot walk to this
 // project's `node_modules`, which is why the plugin's only peer dependency is aliased too.
@@ -78,7 +78,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),
-      "@blengine/tauri-bleng": fileURLToPath(
+      "@blengine/tauri": fileURLToPath(
         new URL("../../../integrations/tauri-plugin-bleng/guest-js/index.ts", import.meta.url),
       ),
 

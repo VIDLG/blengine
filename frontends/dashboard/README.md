@@ -13,7 +13,7 @@ The Tauri **quickstart** (`examples/tauri-quickstart`) deliberately does **not**
 it has its own minimal front end in `examples/tauri-quickstart/ui/`, so a sample of "call the guest
 API" does not ship the workbench's machine surface.
 
-It depends on `crates/` (the generated protocol types) and `integrations/` (`@blengine/tauri-bleng`), never
+It depends on `crates/` (the generated protocol types) and `integrations/` (`@blengine/tauri`), never
 on `apps/`, `examples/` or `tests/consumers/`.
 
 ## Components
@@ -117,7 +117,7 @@ flowchart LR
     Dist -->|"frontendDist"| TW["Tauri Workbench"]
     Src --> Seam["src/transport.ts"]
     Seam -->|"Browser (#token)"| WS["WebSocket (/ws)"]
-    Seam -->|"__TAURI_INTERNALS__"| IPC["@blengine/tauri-bleng invoke"]
+    Seam -->|"__TAURI_INTERNALS__"| IPC["@blengine/tauri invoke"]
 ```
 
 `src/transport.ts` is the only place that knows how frames travel:

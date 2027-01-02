@@ -1,6 +1,6 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "name": "@blengine/react-native-bleng",
+  "name": "@blengine/react-native",
   "entryPoints": ["src/index.ts"],
   "tsconfig": "tsconfig.json",
   "out": "site/api",

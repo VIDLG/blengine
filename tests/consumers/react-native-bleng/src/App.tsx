@@ -5,8 +5,8 @@ import {
   ActionLedger, RETIREMENT_WARNING, SessionEvidence, SessionHeader, SessionSnapshot, WorkbenchNote,
 } from '@blengine/workbench-ui'
 import { initialWindowMetrics, SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import { createBlengCentral } from '@blengine/react-native-bleng'
-import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
+import { createBlengCentral } from '@blengine/react-native'
+import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native'
 import {
   GattPanel, ManualScanDetails, NotifyPanel, ScanConfiguration, ScanSummary,
 } from './ManualScan'

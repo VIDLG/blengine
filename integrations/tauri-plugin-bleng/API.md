@@ -1,4 +1,4 @@
-# `@blengine/tauri-bleng` — API
+# `@blengine/tauri` — API
 
 [English](API.md) · [简体中文](API.zh.md)
 
@@ -10,7 +10,7 @@ the `bleng-desktop` CLI uses for both one-shot commands and `serve`.
 > `tools/tests/tauri/test_api_docs.py`: every command in [`commands.txt`](commands.txt) must
 > appear in both copies, and the section shape must match, so neither can rot silently.
 
-**TL;DR** — the same three shapes as `@blengine/react-native-bleng`: a **capability**
+**TL;DR** — the same three shapes as `@blengine/react-native`: a **capability**
 (`begin*()` → `{ wait, cancel }`), a **cursor** (a lane you pull with `nextEvent`), and a
 **retained pull** (the adapter snapshot with its version, and a link's retained end). One
 difference, and only one: a webview cannot hold a Rust handle across an `invoke`, so a capability
@@ -36,7 +36,7 @@ This example waits for each submitted operation to settle. A `bleng.timeout` on 
 retries the same wait. Each event pull gets one ten-second window.
 
 ```ts
-import * as bleng from "@blengine/tauri-bleng";
+import * as bleng from "@blengine/tauri";
 
 async function receipt<T>(wait: () => Promise<T>): Promise<T> {
   for (;;) {
@@ -586,8 +586,8 @@ interface Failure {
 
 ### Under the hood: `Capability<T>`, `run()`, `BlengError` & object shapes
 
-Because Tauri `invoke` already returns a rejecting `Promise`, `@blengine/tauri-bleng` shares the exact same
-direct-return + throwing mental model as `@blengine/react-native-bleng` and `flutter_bleng`. Every one-shot `begin*()` command wraps the
+Because Tauri `invoke` already returns a rejecting `Promise`, `@blengine/tauri` shares the exact same
+direct-return + throwing mental model as `@blengine/react-native` and `flutter_bleng`. Every one-shot `begin*()` command wraps the
 numeric Rust operation id into one plain `Capability<T>` object. `run()` validates the budget before
 handling even an already-aborted signal. Invalid budgets neither wait nor cancel. Once the wait
 settles, including on a caller deadline, a later abort cannot cancel a retry.

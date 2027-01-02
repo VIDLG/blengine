@@ -4,12 +4,12 @@
 
 面向 Tauri 2（支持 **macOS**、**iOS** 与 **Android**）的类型化蓝牙插件，由两部分组成：
 - Rust 插件主体（`tauri-plugin-bleng`）：在宿主进程内直接通过 `bleng::provider` 装配并持有单一 `bleng::Bleng` 引擎实例；
-- 前端 TypeScript 包（`guest-js/`，即 `@blengine/tauri-bleng`）：向 WebView 暴露与 React Native / Flutter 机械对齐的命令、有界拉取游标与结构化错误。
+- 前端 TypeScript 包（`guest-js/`，即 `@blengine/tauri`）：向 WebView 暴露与 React Native / Flutter 机械对齐的命令、有界拉取游标与结构化错误。
 
 完整 JavaScript/TypeScript 调用接口详见 [`API.zh.md`](API.zh.md)（[English](API.md)），并由 `tools/tests/tauri/test_api_docs.py` 与 `commands.txt` 自动锁定校验。
 
 ```ts
-import * as bleng from "@blengine/tauri-bleng";
+import * as bleng from "@blengine/tauri";
 
 await bleng.initialize();
 const scan = await bleng.beginScan();
@@ -43,11 +43,11 @@ try {
 
 已发布的 `v0.3.0` 附件保持原样。从下一次发布起，按以下步骤配套使用同一版本的两部分。
 
-1. 在前端安装 `tauri-bleng-<v>.tgz`（包名 `@blengine/tauri-bleng`）及其对等依赖 `@tauri-apps/api`。归档仅含 guest，随附生成的类型，无 `@blengine/bleng-core` 传递依赖。
+1. 在前端安装 `tauri-bleng-<v>.tgz`（包名 `@blengine/tauri`）及其对等依赖 `@tauri-apps/api`。归档仅含 guest，随附生成的类型，无 `@blengine/bleng-core` 传递依赖。
 2. 在宿主的 Cargo 依赖中从同版本 Git 标签或对应源码树的 `integrations/tauri-plugin-bleng` 路径引入 `tauri-plugin-bleng`。macOS 和 iOS 启用 `apple-backend`，Android 目标自动链接后端。按下文的宿主装配示例，将 `BackendChoice` 传给 `tauri_plugin_bleng::init` 注册插件。Tauri 不使用移动端 UniFFI 二进制。
 3. 在调用插件的 WebView 对应的 Tauri capability 中授予所需的 `bleng` ACL 权限。`bleng:default` 覆盖常规命令。若需从前端关闭引擎，还须显式授予 `bleng:allow-shutdown` 或 `bleng:admin`。
 
-开发时，`pixi run just package::tauri-guest` 将 `guest-js/` 打包为 `dist/@blengine/tauri-bleng/<version>/blengine-tauri-bleng-<version>.tgz`。Dashboard 通过别名引用仓库源码。[发布导出](../../docs/research/integrations/packaging.md)时去掉 pnpm 文件名前缀，包名不变。
+开发时，`pixi run just package::tauri-guest` 将 `guest-js/` 打包为 `dist/@blengine/tauri/<version>/blengine-tauri-<version>.tgz`。Dashboard 通过别名引用仓库源码。[发布导出](../../docs/research/integrations/packaging.md)时去掉 pnpm 文件名前缀，包名不变。
 
 ABI 尚未冻结，向注册中心发布须单独评审。Rust 插件保持 `publish = false`，依赖仓库内的 Rust crate 与 Android Java 接缝（`backends/android/java`）。通过路径引用时请保留同版本完整源码树。
 
@@ -57,7 +57,7 @@ Tauri WebView 与宿主 Rust 代码本来就在同一个进程内，`invoke` 直
 
 ```mermaid
 flowchart LR
-    Web["@blengine/tauri-bleng"] -->|"ACL 鉴权命令"| Cmd["tauri-plugin-bleng"]
+    Web["@blengine/tauri"] -->|"ACL 鉴权命令"| Cmd["tauri-plugin-bleng"]
     Cmd -->|"同进程 Rust 直调"| Eng["L2: crates/bleng"]
     Cmd -.->|"Android 启动初始化"| Kt["BlengPlugin + Seam"]
     Eng --> Core["L0: bleng-core"]

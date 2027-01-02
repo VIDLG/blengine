@@ -163,9 +163,7 @@ class VersionTests(unittest.TestCase):
             for name, spec in declared["dependencies"].items()
             if spec.startswith("file:")
         }
-        self.assertEqual(
-            set(local), {"@blengine/react-native-bleng", "@blengine/tauri-bleng"}
-        )
+        self.assertEqual(set(local), {"@blengine/react-native", "@blengine/tauri"})
         for name, spec in local.items():
             with self.subTest(package=name):
                 self.assertEqual(FILE_SPEC.findall(spec), [version()])

@@ -1,16 +1,16 @@
 import React from 'react'
 import { render, screen, userEvent } from '@testing-library/react-native'
-import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native'
 import type {
   BlengAdapterSnapshot, BlengConnection, BlengFailureInfo,
   BlengPeripheral, BlengScan, BlengScanAdvertisement, BlengScanEvent, BlengCentral,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import App from './App'
 
 // Only the native factory is replaced: the package's own error/helper layer is the real one, so
 // the App's dispatch, ledger and projection are exercised exactly as they ship.
-jest.mock('@blengine/react-native-bleng', () => ({
-  ...jest.requireActual('@blengine/react-native-bleng'),
+jest.mock('@blengine/react-native', () => ({
+  ...jest.requireActual('@blengine/react-native'),
   createBlengCentral: jest.fn(),
 }))
 const createCentral = jest.mocked(createBlengCentral)

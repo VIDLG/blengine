@@ -1,5 +1,5 @@
 // Behavior of the *packed* React Native package, not of its source checkout: this file imports
-// `@blengine/react-native-bleng`, which resolves to the installed tarball. A missing file, a
+// `@blengine/react-native`, which resolves to the installed tarball. A missing file, a
 // hand-edited barrel or a dependency the tarball forgot shows up here, where `tsc` alone would
 // still be happy.
 import {
@@ -9,8 +9,8 @@ import {
   isBlengTimeout,
   run,
   shareLane,
-} from '@blengine/react-native-bleng'
-import type { BlengFailureInfo } from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
+import type { BlengFailureInfo } from '@blengine/react-native'
 
 function failure(code: string, message = 'native display text'): BlengFailureInfo {
   return { domain: 'delivery', code, message }

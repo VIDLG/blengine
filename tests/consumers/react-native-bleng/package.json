@@ -1,6 +1,6 @@
 {
-  "name": "@blengine/react-native-bleng-host",
-  "version": "0.6.0",
+  "name": "@blengine/react-native-host",
+  "version": "0.7.0",
   "private": true,
   "description": "Formal downstream React Native consumer for the BLEngine package",
   "scripts": {
@@ -11,7 +11,7 @@
     "ios": "react-native run-ios"
   },
   "dependencies": {
-    "@blengine/react-native-bleng": "file:../../../integrations/react-native-bleng",
+    "@blengine/react-native": "file:../../../integrations/react-native-bleng",
     "react": "19.3.0",
     "react-native": "0.89.0",
     "react-native-safe-area-context": "5.11.1",

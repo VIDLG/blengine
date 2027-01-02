@@ -148,9 +148,9 @@ sequenceDiagram
 | `bleng-wire` / `@blengine/bleng-wire` | L3 桌面守护进程客户端/服务端 JSON 线协议。 |
 | `bleng-server` / `bleng-client` | 服务端负责租约与分发；客户端 `Channel` 负责 Socket 或私有传输与握手，`Session` 封装单次操作流程。 |
 | `bleng-mcp` | 基于 `rmcp` 的 stdio 工具适配器，按授权范围开放 BLE 能力。 |
-| `@blengine/react-native-bleng` | React Native 跨平台包（基于 `ubrn` JSI，支持 iOS + Android）。 |
+| `@blengine/react-native` | React Native 跨平台包（基于 `ubrn` JSI，支持 iOS + Android）。 |
 | `flutter_bleng` | Flutter 跨平台 FFI 插件（基于 `uniffi-dart` `dart:ffi`，支持 Android + iOS + macOS）。 |
-| `@blengine/tauri-bleng` / `tauri-plugin-bleng` | Tauri 2 前端 TS 包与 Rust 插件（支持 macOS + iOS + Android）。 |
+| `@blengine/tauri` / `tauri-plugin-bleng` | Tauri 2 前端 TS 包与 Rust 插件（支持 macOS + iOS + Android）。 |
 
 ## 发布包下载
 
@@ -158,8 +158,8 @@ sequenceDiagram
 
 | 归档 | 用途 |
 |---|---|
-| `react-native-bleng-<v>.tgz` | 安装 React Native 包 `@blengine/react-native-bleng`。 |
-| `tauri-bleng-<v>.tgz` | 安装自带生成类型的 `@blengine/tauri-bleng` JavaScript guest。 |
+| `bleng-react-native-<v>.tgz` | 安装 React Native 包 `@blengine/react-native`。 |
+| `bleng-tauri-<v>.tgz` | 安装自带生成类型的 `@blengine/tauri` JavaScript guest。 |
 | `flutter_bleng-<v>.tar.gz` | 解压得到 Flutter 插件 `flutter_bleng`。 |
 | `bleng-android-maven-<v>.tar.gz` | 将 Gradle 指向解压后的 Maven 仓库，在 Android 上解析 `dev.blengine:bleng`。 |
 | `BlengFfiNative-<v>.xcframework.zip` | SwiftPM 为 React Native iOS 及 Flutter iOS、macOS 下载并校验同一份原生二进制。 |

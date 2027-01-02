@@ -8,9 +8,9 @@ machine and no second protocol**.
 
 | Adapter | Platforms | Package / Surface |
 |---|---|---|
-| [`react-native-bleng/`](react-native-bleng/README.md) | iOS + Android | `@blengine/react-native-bleng` — typed JS/TS surface over `bleng-ffi` via `ubrn` JSI ([`API.md`](react-native-bleng/API.md) · [`API.zh.md`](react-native-bleng/API.zh.md)) |
+| [`react-native-bleng/`](react-native-bleng/README.md) | iOS + Android | `@blengine/react-native` — typed JS/TS surface over `bleng-ffi` via `ubrn` JSI ([`API.md`](react-native-bleng/API.md) · [`API.zh.md`](react-native-bleng/API.zh.md)) |
 | [`flutter-bleng/`](flutter-bleng/README.md) | Android + iOS + macOS | `flutter_bleng` — typed Dart surface over `bleng-ffi` via `uniffi-dart` `dart:ffi` ([`API.md`](flutter-bleng/API.md) · [`API.zh.md`](flutter-bleng/API.zh.md)) |
-| [`tauri-plugin-bleng/`](tauri-plugin-bleng/README.md) | macOS + iOS + Android | `tauri-plugin-bleng` + `@blengine/tauri-bleng` — typed Tauri 2 commands directly over `crates/bleng` ([`API.md`](tauri-plugin-bleng/API.md) · [`API.zh.md`](tauri-plugin-bleng/API.zh.md)) |
+| [`tauri-plugin-bleng/`](tauri-plugin-bleng/README.md) | macOS + iOS + Android | `tauri-plugin-bleng` + `@blengine/tauri` — typed Tauri 2 commands directly over `crates/bleng` ([`API.md`](tauri-plugin-bleng/API.md) · [`API.zh.md`](tauri-plugin-bleng/API.zh.md)) |
 
 ## Dependency direction
 
@@ -47,9 +47,9 @@ AAR on Android.
 
 ## Which surface to choose
 
-- **React Native app (iOS / Android)** → [`@blengine/react-native-bleng`](react-native-bleng/README.md).
+- **React Native app (iOS / Android)** → [`@blengine/react-native`](react-native-bleng/README.md).
 - **Flutter app (Android / iOS / macOS)** → [`flutter_bleng`](flutter-bleng/README.md).
-- **Tauri 2 app (macOS / iOS / Android)** → [`tauri-plugin-bleng`](tauri-plugin-bleng/README.md) + `@blengine/tauri-bleng`.
+- **Tauri 2 app (macOS / iOS / Android)** → [`tauri-plugin-bleng`](tauri-plugin-bleng/README.md) + `@blengine/tauri`.
 - **CLI tool, editor plugin, or browser host** → use [`bleng-desktop`](../apps/bleng-cli/README.md). `serve` runs the `bleng-wire` daemon; `mcp` exposes scoped tools over MCP stdio.
 
 ## Shared design invariants across all three adapters

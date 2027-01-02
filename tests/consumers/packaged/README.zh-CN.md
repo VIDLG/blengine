@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-此消费者只安装两个 BLEngine npm 包，即 `@blengine/react-native-bleng` 和 `@blengine/tauri-bleng`。
+此消费者只安装两个 BLEngine npm 包，即 `@blengine/react-native` 和 `@blengine/tauri`。
 Tauri 前端包已内置自动生成的契约类型。应用窗口可以直接从包入口导入 `AdapterSnapshot`、
 `ScanFilters` 和 `GattService` 等类型，无需额外安装类型包，也无需工作区别名或依赖覆盖。
 
@@ -22,8 +22,8 @@ pixi run just package::release-smoke         # 离线测试已有的发布产物
 
 | 包名 | 开发压缩包 | 发布文件 |
 |---|---|---|
-| `@blengine/react-native-bleng` | `blengine-react-native-bleng-<version>.tgz` | `react-native-bleng-<version>.tgz` |
-| `@blengine/tauri-bleng` | `blengine-tauri-bleng-<version>.tgz` | `tauri-bleng-<version>.tgz` |
+| `@blengine/react-native` | `blengine-react-native-<version>.tgz` | `react-native-bleng-<version>.tgz` |
+| `@blengine/tauri` | `blengine-tauri-<version>.tgz` | `tauri-bleng-<version>.tgz` |
 
 仓库中的 `package.json` 指向 `dist/@blengine/<name>/<version>/` 下的开发压缩包。打包测试会对照
 `VERSION` 和源码包清单校验这两个路径。每次测试都从没有锁文件和 `node_modules` 的新目录开始，

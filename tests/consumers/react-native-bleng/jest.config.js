@@ -23,7 +23,7 @@ module.exports = {
     '^@testing-library/react-native$': '<rootDir>/node_modules/@testing-library/react-native',
     '^react$': '<rootDir>/node_modules/react',
     '^react/(.*)$': '<rootDir>/node_modules/react/$1',
-    '^@blengine/react-native-bleng$': '<rootDir>/../../../integrations/react-native-bleng/src/index.ts',
+    '^@blengine/react-native$': '<rootDir>/../../../integrations/react-native-bleng/src/index.ts',
     '^@blengine/scene-contract$': '<rootDir>/../../../frontends/scene-contract/index.ts',
     '^@blengine/workbench-ui$': '<rootDir>/../../../frontends/workbench-ui/src/index.ts',
     '^react-strict-dom$': '<rootDir>/node_modules/react-strict-dom/dist/native/index.js',

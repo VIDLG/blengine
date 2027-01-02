@@ -15,7 +15,7 @@
 - `react-native-ble-plx` 3.5.1
 - `react-native-ble-manager` 12.5.3
 - `react-native-ble-nitro` 1.15.1
-- `@blengine/react-native-bleng`：当前 `ubrn` API；权威签名以 [`API.zh.md`](../../../integrations/react-native-bleng/API.zh.md) 为准。
+- `@blengine/react-native`：当前 `ubrn` API；权威签名以 [`API.zh.md`](../../../integrations/react-native-bleng/API.zh.md) 为准。
 
 竞品代码块是对应版本的代表性调用形状，不是完整 App recipe；真正复制到应用前仍应以锁定版本
 自己的 TypeScript overload 和平台说明为准。BLEngine 代码块使用当前公开 API。

@@ -1,4 +1,4 @@
-# `@blengine/tauri-bleng` — API
+# `@blengine/tauri` — API
 
 [English](API.md) · [简体中文](API.zh.md)
 
@@ -10,7 +10,7 @@ JavaScript 门面，每个命令都落在 `bleng::Bleng` 上——与 `bleng-des
 > 钉住：[`commands.txt`](commands.txt) 里的每个命令都必须出现在两份副本里，章节结构也必须一致，
 > 所以任何一份都无法静默腐坏。
 
-**TL;DR** — 与 `@blengine/react-native-bleng` 相同的三种形状：**capability**（`begin*()` →
+**TL;DR** — 与 `@blengine/react-native` 相同的三种形状：**capability**（`begin*()` →
 `{ wait, cancel }`）、**cursor（游标，lane）**（用 `nextEvent` 拉取）、**保留型拉取**（带版本的
 adapter 快照，以及链路的保留终点）。只有一处不同：webview 无法跨 `invoke` 持有 Rust handle，
 所以 capability 以 `{ operation }` 传递，本包的 guest 包装把它们还原成 `{ wait, cancel }`。
@@ -34,7 +34,7 @@ adapter 快照，以及链路的保留终点）。只有一处不同：webview �
 等待回执遇到 `bleng.timeout` 时，继续等待同一个操作。每次拉取事件只等十秒。
 
 ```ts
-import * as bleng from "@blengine/tauri-bleng";
+import * as bleng from "@blengine/tauri";
 
 async function receipt<T>(wait: () => Promise<T>): Promise<T> {
   for (;;) {
@@ -538,8 +538,8 @@ interface Failure {
 
 ### 底层实现：`Capability<T>`、`run()`、`BlengError` 与返回对象结构
 
-由于 Tauri 的 `invoke` 原生即返回会 reject 的 `Promise`，`@blengine/tauri-bleng` 与
-`@blengine/react-native-bleng`、`flutter_bleng` 共享完全一致的“直接返回能力 + 失败抛错”心智模型。每个单次 `begin*()` 只是把 Rust 返回的数字操作 id 包装成
+由于 Tauri 的 `invoke` 原生即返回会 reject 的 `Promise`，`@blengine/tauri` 与
+`@blengine/react-native`、`flutter_bleng` 共享完全一致的“直接返回能力 + 失败抛错”心智模型。每个单次 `begin*()` 只是把 Rust 返回的数字操作 id 包装成
 一个 `Capability<T>` 对象。`run()` 先校验预算，再处理信号，即使信号已中止也一样。非法预算不会触发
 等待或取消。本次等待结束后（包括调用方超时），旧信号不会取消后续重试。
 

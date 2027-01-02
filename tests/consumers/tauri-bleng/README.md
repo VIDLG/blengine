@@ -28,7 +28,7 @@ minimal human-clickable demo lives separately in
 
 | Carrier | Entry points | Backend | What it proves |
 |---|---|---|---|
-| **macOS window (fake)** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory` (`fake`) | Real Tauri window, `@blengine/tauri-bleng` IPC, and all 20 deterministic scene plans |
+| **macOS window (fake)** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory` (`fake`) | Real Tauri window, `@blengine/tauri` IPC, and all 20 deterministic scene plans |
 | **macOS window (radio)** | `just tauri::scenes-radio` / `apple-native-basic-scenes` | `backends/apple` (pure-Rust CoreBluetooth) | Live Mac Bluetooth controller + thin UI RF smoke against a Rust `nrfix gatt` DK-A (+ LaunchServices `.app` bundle TCC gates; full 16-scene macOS BLE RF runs in `just rf::rust-apple`) |
 | **Android & iOS mobile** | Software fake gate: `just tauri::{android,ios}-scenes`; Physical RF: `just rf::{scene,sequence} tauri {android,ios}` | `fake` (simulator/software gate) or `backends/android` & `backends/apple` (physical RF) | Simulator/APK command routing (`fake`) and unified 18-scene physical-phone RF (`tools.rf`) |
 

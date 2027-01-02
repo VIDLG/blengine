@@ -4,8 +4,8 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "paths": {
-      "@blengine/react-native-bleng": ["../../../integrations/react-native-bleng/src/index.ts"],
-      "@blengine/react-native-bleng/*": ["../../../integrations/react-native-bleng/*"],
+      "@blengine/react-native": ["../../../integrations/react-native-bleng/src/index.ts"],
+      "@blengine/react-native/*": ["../../../integrations/react-native-bleng/*"],
       "@blengine/scene-contract": ["../../../frontends/scene-contract/index.ts"],
       "@blengine/workbench-ui": ["../../../frontends/workbench-ui/src/index.ts"],
       "@testing-library/react-native": ["./node_modules/@testing-library/react-native"],

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
-import { isBlengError } from '@blengine/react-native-bleng'
+import { isBlengError } from '@blengine/react-native'
 
 export interface HarnessNode {
   text?: () => string

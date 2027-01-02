@@ -10,8 +10,8 @@ for store distribution, or published (`AGENTS.md` / `PLAN.md` §1.6).
 |---|---|---|---|
 | [`mcp/`](mcp/README.md) | [DeepSeek Harness](mcp/deepseek-harness/README.md) · [Zed Agent](mcp/zed/README.md) | MCP over stdio | Launch `bleng-desktop mcp` for passive scanning, service-scoped GATT or an explicit offline demo. |
 | [`rust-client/`](rust-client/README.md) | `bleng-client` | Unix | Query an existing daemon over its socket without opening a second BLE owner. |
-| [`tauri-quickstart/`](tauri-quickstart/README.md) | `@blengine/tauri-bleng` + `tauri-plugin-bleng` | macOS + iOS + Android | Minimal single-window Tauri 2 app with its own standalone `ui/` |
-| [`react-native-bleng-quickstart/`](react-native-bleng-quickstart/README.md) | `@blengine/react-native-bleng` | iOS + Android | Minimal React Native screen (React Compiler clean: scan → connect → discover → read → subscribe → disconnect → close) |
+| [`tauri-quickstart/`](tauri-quickstart/README.md) | `@blengine/tauri` + `tauri-plugin-bleng` | macOS + iOS + Android | Minimal single-window Tauri 2 app with its own standalone `ui/` |
+| [`react-native-bleng-quickstart/`](react-native-bleng-quickstart/README.md) | `@blengine/react-native` | iOS + Android | Minimal React Native screen (React Compiler clean: scan → connect → discover → read → subscribe → disconnect → close) |
 | [`flutter-bleng-quickstart/`](flutter-bleng-quickstart/README.md) | `flutter_bleng` | Android + iOS + macOS | Minimal Flutter app exercising `createBlengCentral()` over `dart:ffi` |
 
 ## Ownership boundary

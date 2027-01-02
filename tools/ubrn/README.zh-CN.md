@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-[`@blengine/react-native-bleng`](../../integrations/react-native-bleng/README.zh-CN.md) 的 TypeScript 与 C++ JSI 绑定代码由 `uniffi-bindgen-react-native`（`ubrn`）直接从 `crates/bleng-ffi` 生成。由于上游 `ubrn` 仍停留在 UniFFI `0.31`，且本工程包含经典的 JSI C++ 回调跨线程安全、热重载隔离与缓冲区生命周期修复，绑定统一由我们锁定的分支仓库 [`VIDLG/uniffi-bindgen-react-native`](https://github.com/VIDLG/uniffi-bindgen-react-native)（Tag `0.32.2-vidlg.1`）生成，**严禁手工编辑生成目录**。
+[`@blengine/react-native`](../../integrations/react-native-bleng/README.zh-CN.md) 的 TypeScript 与 C++ JSI 绑定代码由 `uniffi-bindgen-react-native`（`ubrn`）直接从 `crates/bleng-ffi` 生成。由于上游 `ubrn` 仍停留在 UniFFI `0.31`，且本工程包含经典的 JSI C++ 回调跨线程安全、热重载隔离与缓冲区生命周期修复，绑定统一由我们锁定的分支仓库 [`VIDLG/uniffi-bindgen-react-native`](https://github.com/VIDLG/uniffi-bindgen-react-native)（Tag `0.32.2-vidlg.1`）生成，**严禁手工编辑生成目录**。
 
 ## 生成文件与手写源码边界
 

@@ -8,7 +8,7 @@ BLEngine 在整个 Apple 生态只有**唯一一套**低功耗蓝牙实现：[`b
 
 - **macOS 桌面 CLI 与守护进程（`bleng-desktop`）**：通过 `bleng/apple-backend` 静态链接并输出至独立目录 `.work/cargo-target/apple`。
 - **Tauri 2（`tauri-plugin-bleng`）**：同时驱动 macOS 桌面窗口（`.work/cargo-target/tauri-apple`）与 iOS 宿主（`--features apple-backend`）。
-- **React Native iOS（`@blengine/react-native-bleng`）** 与 **Flutter iOS / macOS（`flutter_bleng`）**：在两组件原生镜像 `BlengFfi`（`bleng_core` + `bleng_ffi`）内部通过 `Central.nativeApple` 直接装配。三份 SwiftPM 清单引用同一静态 `BlengFfiNative.xcframework`。Flutter 两端均通过生成的 `CBlengFfiAnchor` 保留符号。macOS 切片支持 macOS 12+ 的 arm64 和 x86_64。
+- **React Native iOS（`@blengine/react-native`）** 与 **Flutter iOS / macOS（`flutter_bleng`）**：在两组件原生镜像 `BlengFfi`（`bleng_core` + `bleng_ffi`）内部通过 `Central.nativeApple` 直接装配。三份 SwiftPM 清单引用同一静态 `BlengFfiNative.xcframework`。Flutter 两端均通过生成的 `CBlengFfiAnchor` 保留符号。macOS 切片支持 macOS 12+ 的 arm64 和 x86_64。
 
 ## 离线与真机门禁地图
 

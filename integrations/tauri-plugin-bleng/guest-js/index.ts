@@ -1,7 +1,7 @@
 /**
  * The typed JavaScript surface of `tauri-plugin-bleng`.
  *
- * The same three shapes as `@blengine/react-native-bleng`, in the same vocabulary:
+ * The same three shapes as `@blengine/react-native`, in the same vocabulary:
  *
  * - **capability** — `begin*()` submits and resolves with `{ operation, wait, cancel }`; `wait`
  *   consumes the single terminal, `cancel` only requests cancellation;

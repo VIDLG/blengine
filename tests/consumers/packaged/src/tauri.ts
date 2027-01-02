@@ -6,7 +6,7 @@ import {
   beginDiscoverGatt,
   initialize,
   isFailure,
-} from '@blengine/tauri-bleng'
+} from '@blengine/tauri'
 import type {
   AdapterSnapshot,
   DeviceRecord,
@@ -14,7 +14,7 @@ import type {
   GattService,
   ScanFilters,
   ScanFiltersInput,
-} from '@blengine/tauri-bleng'
+} from '@blengine/tauri'
 
 const serviceUuids: ScanFilters['serviceUuids'] = []
 const filters: ScanFiltersInput = { serviceUuids, allowDuplicates: false }

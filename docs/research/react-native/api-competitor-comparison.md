@@ -1,6 +1,6 @@
-# `@blengine/react-native-bleng` 与竞品 BLE 库的 API 对比
+# `@blengine/react-native` 与竞品 BLE 库的 API 对比
 
-> **历史调研基线（2026-11 / Nitro 时代）：** 文中关于 `HybridObject`、`pendingOperation`、`BlengFailureInfo` 联合等对标细节对应早期 Nitro 架构阶段。2026-12 起 `@blengine/react-native-bleng` 已收口为 `ubrn` JSI + 统一 `BlengOperation<T>` / `readonly` 属性 / `events()` `AsyncIterable` / 异常抛错模型；现行 API 请以 [`integrations/react-native-bleng/API.zh.md`](../../../integrations/react-native-bleng/API.zh.md) 为准。
+> **历史调研基线（2026-11 / Nitro 时代）：** 文中关于 `HybridObject`、`pendingOperation`、`BlengFailureInfo` 联合等对标细节对应早期 Nitro 架构阶段。2026-12 起 `@blengine/react-native` 已收口为 `ubrn` JSI + 统一 `BlengOperation<T>` / `readonly` 属性 / `events()` `AsyncIterable` / 异常抛错模型；现行 API 请以 [`integrations/react-native-bleng/API.zh.md`](../../../integrations/react-native-bleng/API.zh.md) 为准。
 
 本文对比本仓库的 React Native BLE API 与 workspace 内三个主流/新兴竞品的**公开 API 设计**，回答三个问题：
 
@@ -14,7 +14,7 @@
 
 | 库 | 版本 | 证据来源 |
 |---|---|---|
-| `@blengine/react-native-bleng`（本仓库） | `0.0.1`，ABI **未冻结** | `integrations/react-native-bleng/specs/*.ts`、`src/index.ts`、`API.md` |
+| `@blengine/react-native`（本仓库） | `0.0.1`，ABI **未冻结** | `integrations/react-native-bleng/specs/*.ts`、`src/index.ts`、`API.md` |
 | `react-native-ble-plx` | 3.5.1 | `contrib/react-native-ble-plx/src/index.d.ts`、`BleManager.js` |
 | `react-native-ble-manager` | 12.5.3 | `contrib/react-native-ble-manager/src/index.ts`、`docs/methods.markdown` |
 | `react-native-ble-nitro` | 1.15.1 | `contrib/react-native-ble-nitro/src/manager.ts`、`src/specs/NativeBleNitro.nitro.ts` |

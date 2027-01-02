@@ -5,7 +5,7 @@
 ## 评审范围
 
 - `crates/bleng-ffi` 的唯一镜像包含 `bleng_core` 和 `bleng_ffi` 两个 UniFFI 组件。六份 [API 快照](../../../api-snapshots/)记录两组件在 Rust、Kotlin 和 Swift 上的形状。
-- React Native 的公开入口为 `@blengine/react-native-bleng` 的 `createBlengCentral()`，原生桥为 `NativeBlengBridge`。见 [TypeScript 公共入口](../../../integrations/react-native-bleng/src/index.ts)。
+- React Native 的公开入口为 `@blengine/react-native` 的 `createBlengCentral()`，原生桥为 `NativeBlengBridge`。见 [TypeScript 公共入口](../../../integrations/react-native-bleng/src/index.ts)。
 - Tauri 和 Flutter 的对应能力由 `binding::api-parity` 和 `test::facade-contract` 检查。各自的句柄、传输和平台限制以对应的 [Tauri API](../../../integrations/tauri-plugin-bleng/API.zh.md) 和 [Flutter API](../../../integrations/flutter-bleng/API.zh.md) 为准。
 - 测试工作台、夹具协议、租约及运行证据独立维护。版本取自 [VERSION](../../../VERSION)。
 

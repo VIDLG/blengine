@@ -9,13 +9,13 @@ const resolveModule = (require as typeof require & {
 }).resolve
 const { dirname } = require('node:path') as { dirname(path: string): string }
 const consumerDirectory = dirname(resolveModule('../package.json'))
-const packageSourceDirectory = dirname(resolveModule('@blengine/react-native-bleng'))
+const packageSourceDirectory = dirname(resolveModule('@blengine/react-native'))
 for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
 }
 const { BlengOperationError, shareLane } = jest.requireActual<
-  typeof import('@blengine/react-native-bleng')
->('@blengine/react-native-bleng')
+  typeof import('@blengine/react-native')
+>('@blengine/react-native')
 
 type LaneEvent =
   | { kind: 'value'; value: number }

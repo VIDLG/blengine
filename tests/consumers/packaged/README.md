@@ -2,8 +2,8 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-This consumer installs two BLEngine npm packages, `@blengine/react-native-bleng` and
-`@blengine/tauri-bleng`. The Tauri guest includes its generated contract types. A downstream
+This consumer installs two BLEngine npm packages, `@blengine/react-native` and
+`@blengine/tauri`. The Tauri guest includes its generated contract types. A downstream
 window imports types such as `AdapterSnapshot`, `ScanFilters` and `GattService` from the guest
 entry point. No separate schema package, workspace alias or dependency override is needed.
 
@@ -24,8 +24,8 @@ the filenames from the development manifests or `release.json`.
 
 | Package | Development tarball | Release asset |
 |---|---|---|
-| `@blengine/react-native-bleng` | `blengine-react-native-bleng-<version>.tgz` | `react-native-bleng-<version>.tgz` |
-| `@blengine/tauri-bleng` | `blengine-tauri-bleng-<version>.tgz` | `tauri-bleng-<version>.tgz` |
+| `@blengine/react-native` | `blengine-react-native-<version>.tgz` | `react-native-bleng-<version>.tgz` |
+| `@blengine/tauri` | `blengine-tauri-<version>.tgz` | `tauri-bleng-<version>.tgz` |
 
 The checked-in `package.json` points to development tarballs under
 `dist/@blengine/<name>/<version>/`. The packaging tests check those paths against `VERSION`

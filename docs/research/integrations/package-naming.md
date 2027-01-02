@@ -8,14 +8,14 @@
 
 | 包标识或目标 | 公开归档 | 内容 |
 |---|---|---|
-| `@blengine/react-native-bleng` | `react-native-bleng-<v>.tgz` | React Native 双端桥接与生成绑定 |
-| `@blengine/tauri-bleng` | `tauri-bleng-<v>.tgz` | Tauri guest，自带生成类型，无 `@blengine/bleng-core` 传递依赖 |
+| `@blengine/react-native` | `bleng-react-native-<v>.tgz` | React Native 双端桥接与生成绑定 |
+| `@blengine/tauri` | `bleng-tauri-<v>.tgz` | Tauri guest，自带生成类型，无 `@blengine/bleng-core` 传递依赖 |
 | [`flutter_bleng`](../../../integrations/flutter-bleng/pubspec.yaml) | `flutter_bleng-<v>.tar.gz` | Flutter 插件（`publish_to: none`），iOS 和 macOS 的 SwiftPM 产品名为 `flutter-bleng` |
 | `dev.blengine:bleng` | `bleng-android-maven-<v>.tar.gz` | RN 和 Flutter 共用的 Maven 仓库。精简 AAR 含 `libbleng_ffi.so`、Java 接缝与生命周期支持 |
 | `BlengFfiNative` | `BlengFfiNative-<v>.xcframework.zip` | RN 和 Flutter 的 SwiftPM 清单直接引用的静态二进制目标 |
 | [`bleng-desktop`](../../../apps/bleng-cli/README.zh-CN.md) | `bleng-desktop-<v>-macos-arm64.tar.gz` | Cargo 包 `bleng-desktop-cli` 的唯一可执行文件，含 Dashboard 与 MCP，无分发签名或公证 |
 
-`package::all` 只打包表中前三项。开发包沿用包名建目录，`dist/@blengine/<name>/<version>/` 下保留 pnpm 原生文件名 `blengine-react-native-bleng-<v>.tgz` 和 `blengine-tauri-bleng-<v>.tgz`，仅在发布导出时去掉 `blengine-` 前缀。原生目录沿用 `dist/bleng-android/<version>/` 与 `dist/bleng-apple/<version>/`。CLI 由 `package::desktop-cli` 打包到 `dist/bleng-desktop/<version>/`。详见[打包布局](packaging.md)。
+`package::all` 只打包表中前三项。开发包沿用包名建目录，`dist/@blengine/<name>/<version>/` 下保留 pnpm 原生文件名 `blengine-react-native-<v>.tgz` 和 `blengine-tauri-<v>.tgz`，发布导出时统一为 `<产品>-<平台>-<v>.tgz`（`bleng-react-native-<v>.tgz` 和 `bleng-tauri-<v>.tgz`）。原生目录沿用 `dist/bleng-android/<version>/` 与 `dist/bleng-apple/<version>/`。CLI 由 `package::desktop-cli` 打包到 `dist/bleng-desktop/<version>/`。详见[打包布局](packaging.md)。
 
 | 用途 | 名称与使用范围 |
 |---|---|

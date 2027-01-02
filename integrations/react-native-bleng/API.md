@@ -1,10 +1,10 @@
-# `@blengine/react-native-bleng` — API
+# `@blengine/react-native` — API
 
 [English](API.md) · [简体中文](API.zh.md)
 
 Typed BLE Central for React Native. One Rust engine owns every operation; this package is the
 ubrn (`uniffi-bindgen-react-native`) JSI bridge to it, sharing the exact same direct-return +
-throwing mental model as `flutter_bleng` and `@blengine/tauri-bleng`.
+throwing mental model as `flutter_bleng` and `@blengine/tauri`.
 
 > This is the English mirror of [`API.zh.md`](API.zh.md). Both files are pinned by
 > `tools/tests/react_native/test_api_docs.py`: a capability missing from either copy fails the
@@ -56,7 +56,7 @@ resolves with the clean value/event (or rejects with `BlengOperationError`).
 Six steps, zero wrapper boilerplate, no hidden state. Each line maps to a section below.
 
 ```ts
-import { createBlengCentral, isBlengError, isBlengTimeout } from '@blengine/react-native-bleng'
+import { createBlengCentral, isBlengError, isBlengTimeout } from '@blengine/react-native'
 
 const HEART_RATE = '180d' // 16-bit, 32-bit and full 128-bit UUIDs are all accepted
 
@@ -247,7 +247,7 @@ peer walks back into range or powers back on), and **always re-run `beginDiscove
 `beginSubscription()`** on the new connection:
 
 ```ts
-import { isBlengTimeout, run } from '@blengine/react-native-bleng'
+import { isBlengTimeout, run } from '@blengine/react-native'
 
 async function maintainLink(
   peripheral: BlengPeripheral,
@@ -487,7 +487,7 @@ canonicalized to lowercase hyphenated 128-bit form.
 ### React and Fast Refresh
 
 ```tsx
-import { BlengProvider, useBlengCentral } from '@blengine/react-native-bleng'
+import { BlengProvider, useBlengCentral } from '@blengine/react-native'
 
 <BlengProvider>
   <Screen />
@@ -515,7 +515,7 @@ import {
   useBlengCentral,
   type BlengScan,
   type BlengScanAdvertisement,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 
 function ScanScreen() {
   const central = useBlengCentral()
@@ -789,7 +789,7 @@ the operation's own `wait()`, and cancellation only happens when `cancel()` is c
 aborts. Dropping a promise never cancels native work.
 
 ```ts
-import { BlengOperationError, isBlengError, isBlengTimeout, run } from '@blengine/react-native-bleng'
+import { BlengOperationError, isBlengError, isBlengTimeout, run } from '@blengine/react-native'
 
 // 1. Simple case — await directly:
 const value = await characteristic.beginRead().wait(5_000)
@@ -799,7 +799,7 @@ const op = connection.beginDiscoverGatt()
 setTimeout(() => void op.cancel(), 3_000)
 const session = await op.wait(10_000)
 
-// 3. AbortSignal binding (identical to `@blengine/tauri-bleng`):
+// 3. AbortSignal binding (identical to `@blengine/tauri`):
 const controller = new AbortController()
 const conn = await run(peripheral.beginConnect(), {
   timeoutMs: 10_000,
@@ -869,7 +869,7 @@ if (outcome === 'requested') {
 ## Sharing one lane
 
 ```ts
-import { shareLane } from '@blengine/react-native-bleng'
+import { shareLane } from '@blengine/react-native'
 
 const shared = shareLane(scan, {
   timeoutMs: 5_000,
@@ -890,7 +890,7 @@ cancels native work.
 ## Push-style helpers
 
 ```ts
-import { watchAdapter, watchEnd } from '@blengine/react-native-bleng'
+import { watchAdapter, watchEnd } from '@blengine/react-native'
 
 render(await central.initialize())
 const stopAdapter = watchAdapter(
@@ -957,14 +957,14 @@ canonical Rust `BlengFailureInfo` (`{ domain, code, message, platform? }`):
 
 ## Coming from other React Native BLE libraries
 
-| aspect | ble-plx / ble-manager / ble-nitro | `@blengine/react-native-bleng` |
+| aspect | ble-plx / ble-manager / ble-nitro | `@blengine/react-native` |
 |---|---|---|
 | scan results | callback / event emitter | pull lane (`nextEvent`, discriminated `kind`) |
 | single-shot commands | bare Promise (cancel hidden) | `BlengOperation<T>` (`wait(ms?)` + `cancel()` + optional `run(op, { signal })`) |
 | error shape | ad-hoc / string | `BlengOperationError` (`domain`, stable `code`, `platform?`) |
 | wait budget | implicit | bounded per-call `timeoutMs` (default 10 s) |
 | identity | `device.id` string | opaque owner-scoped capability (`BlengPeripheral`) |
-| cross-platform parity | RN-only | 100% aligned with `flutter_bleng` and `@blengine/tauri-bleng` |
+| cross-platform parity | RN-only | 100% aligned with `flutter_bleng` and `@blengine/tauri` |
 
 ## Not in this API
 

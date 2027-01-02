@@ -4,7 +4,7 @@
 
 `ts-rs` generates the Bleng model, filter and failure types from `crates/bleng-core`. This is
 internal TypeScript source shared by `@blengine/bleng-wire` and `frontends/dashboard`. Starting
-with the release after `v0.3.0`, `@blengine/tauri-bleng` bundles its generated types. Core has
+with the release after `v0.3.0`, `@blengine/tauri` bundles its generated types. Core has
 no separate tarball and the guest has no transitive core dependency.
 
 Regenerate `index.ts` after a reviewed contract change. Never edit it by hand.

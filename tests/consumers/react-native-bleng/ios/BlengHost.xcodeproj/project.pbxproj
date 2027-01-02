@@ -746,8 +746,8 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(BUILT_PRODUCTS_DIR)/include/BlengFfiNative",
-					"$(SRCROOT)/../node_modules/@blengine/react-native-bleng/cpp/generated",
-					"$(SRCROOT)/../node_modules/@blengine/react-native-bleng/cpp/includes",
+					"$(SRCROOT)/../node_modules/@blengine/react-native/cpp/generated",
+					"$(SRCROOT)/../node_modules/@blengine/react-native/cpp/includes",
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LIBRARY_SEARCH_PATHS = (
@@ -777,8 +777,8 @@
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(BUILT_PRODUCTS_DIR)/include/BlengFfiNative",
-					"$(SRCROOT)/../node_modules/@blengine/react-native-bleng/cpp/generated",
-					"$(SRCROOT)/../node_modules/@blengine/react-native-bleng/cpp/includes",
+					"$(SRCROOT)/../node_modules/@blengine/react-native/cpp/generated",
+					"$(SRCROOT)/../node_modules/@blengine/react-native/cpp/includes",
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
 				LIBRARY_SEARCH_PATHS = (

@@ -23,7 +23,7 @@ flowchart LR
 |---|---|---|---|
 | **CLI & Local Daemon** | [`apps/bleng-cli`](../../apps/bleng-cli/README.md) | `bleng-desktop` (`launchd`: `dev.blengine.desktop`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
 | **Browser Consumer E2E** | [`tests/consumers/desktop`](../../tests/consumers/desktop/README.md) | Playwright Chrome runner | Connects to `bleng-desktop serve` |
-| **Tauri 2 Plugin** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` | None (pure adapter) |
+| **Tauri 2 Plugin** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.md) | `tauri-plugin-bleng` + `@blengine/tauri` | None (pure adapter) |
 | **Tauri Quickstart** | [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.md) | `bleng-tauri-quickstart` (`dev.blengine.quickstart`) | Own minimal `ui/dist` |
 | **Tauri Workbench** | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.md) | `bleng-desktop-window` (`dev.blengine.workbench`) | [`frontends/dashboard`](../../frontends/dashboard/README.md) |
 

@@ -13,7 +13,7 @@ surface:
   `.work/cargo-target/apple`.
 - **Tauri 2 (`tauri-plugin-bleng`)**: macOS (`bleng-desktop-window`, `.work/cargo-target/tauri-apple`)
   and iOS (`--features apple-backend`).
-- **React Native iOS (`@blengine/react-native-bleng`)** & **Flutter iOS / macOS (`flutter_bleng`)**:
+- **React Native iOS (`@blengine/react-native`)** & **Flutter iOS / macOS (`flutter_bleng`)**:
   assembled via `Central.nativeApple` inside the two-component `BlengFfi` native image
   (`bleng_core` + `bleng_ffi`). All three SwiftPM manifests reference the same static
   `BlengFfiNative.xcframework`. Flutter retains the symbols with a generated `CBlengFfiAnchor`

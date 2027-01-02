@@ -19,7 +19,7 @@
 
 | 运行载体 | 执行入口 | 装配后端 | 验证的契约边界 |
 |---|---|---|---|
-| **macOS 桌面窗口（离线模拟）** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory`（`fake`） | 真实 Tauri 窗口、`@blengine/tauri-bleng` IPC 与全部 20 条确定性场景闭环 |
+| **macOS 桌面窗口（离线模拟）** | `just tauri::scene <name>` / `just tauri::scenes` | `backends/in-memory`（`fake`） | 真实 Tauri 窗口、`@blengine/tauri` IPC 与全部 20 条确定性场景闭环 |
 | **macOS 桌面窗口（真实蓝牙）** | `just tauri::scenes-radio` / `apple-native-basic-scenes` | `backends/apple`（纯 Rust CoreBluetooth） | Mac 内置蓝牙控制器 + 对接单轨 Rust `nrfix gatt` DK-A 的轻量 UI 冒烟（含 `.app` LaunchServices 打包权限门禁；完整 21 场景 macOS 射频归口至 `just rf::rust-apple`） |
 | **Android 与 iOS 移动端** | 离线模拟门：`just tauri::{android,ios}-scenes`；真机射频：`just rf::{scene,sequence} tauri {android,ios}` | `fake`（模拟器/软件门）或 `backends/android` / `backends/apple`（真机 RF） | 移动壳命令通路（`fake`）以及与 RN、Flutter 完全对齐的 18 场景真机射频（`tools.rf`） |
 

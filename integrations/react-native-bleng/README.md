@@ -1,4 +1,4 @@
-# `@blengine/react-native-bleng` — React Native JSI integration
+# `@blengine/react-native` — React Native JSI integration
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -40,7 +40,7 @@ flowchart TD
     AND -->|"hold / retire"| RET
 ```
 
-`@blengine/react-native-bleng` projects the exact same Rust core and two-component foreign FFI image
+`@blengine/react-native` projects the exact same Rust core and two-component foreign FFI image
 (`crates/bleng-ffi`: `bleng_core` + `bleng_ffi`) used by `flutter_bleng`, with zero hand-written C++
 BLE business logic and zero JSON bridge serialization:
 
@@ -63,13 +63,13 @@ BLE business logic and zero JSON bridge serialization:
   detects `Package.swift` directly).
 - **Mechanical API & failure parity**: `tools/abi/parity.py` (`pixi run just binding::api-parity`)
   verifies every callable capability and `BlengFailureInfo` (`domain`, `code`, `message`) projection
-  against `@blengine/tauri-bleng` and `flutter_bleng`.
+  against `@blengine/tauri` and `flutter_bleng`.
 
 ## Platform delivery & local staging
 
 | Platform | Prebuilt native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | `dev.blengine:bleng:0.6.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | `dev.blengine:bleng:0.7.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS** (SwiftPM) | `BlengFfiNative.xcframework` binary target (`.work/staged/apple-bleng`) | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 On Apple, `backends/apple` (`bleng-backend-apple`, pure-Rust CoreBluetooth via `objc2`) is linked

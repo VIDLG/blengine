@@ -12,7 +12,7 @@ module.exports = mergeConfig(getDefaultConfig(__dirname), {
   resolver: {
     blockList: [moduleRoot, workbenchRoot].map(root => new RegExp(`${root}/node_modules/.*`)),
     extraNodeModules: {
-      '@blengine/react-native-bleng': moduleRoot,
+      '@blengine/react-native': moduleRoot,
       '@babel/runtime': path.join(hostNodeModules, '@babel/runtime'),
       react: path.join(hostNodeModules, 'react'),
       'react-native': path.join(hostNodeModules, 'react-native'),

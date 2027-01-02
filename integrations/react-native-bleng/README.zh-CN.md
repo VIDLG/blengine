@@ -1,4 +1,4 @@
-# `@blengine/react-native-bleng` — React Native JSI 集成包
+# `@blengine/react-native` — React Native JSI 集成包
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
@@ -39,20 +39,20 @@ flowchart TD
     AND -->|"hold / retire"| RET
 ```
 
-`@blengine/react-native-bleng` 与 `flutter_bleng` 共享完全相同的纯 Rust 核心与两组件跨语言 FFI 原生镜像（`crates/bleng-ffi`：`bleng_core` + `bleng_ffi`），无任何手写 C++ 蓝牙状态机，也无 JSON 桥接序列化开销：
+`@blengine/react-native` 与 `flutter_bleng` 共享完全相同的纯 Rust 核心与两组件跨语言 FFI 原生镜像（`crates/bleng-ffi`：`bleng_core` + `bleng_ffi`），无任何手写 C++ 蓝牙状态机，也无 JSON 桥接序列化开销：
 
 - **JSI 原生宿主对象直连（`src/generated/` 与 `cpp/generated/`）**：由仓库锁定的 [`VIDLG/uniffi-bindgen-react-native`](../../tools/ubrn/README.zh-CN.md) 生成，在首次调用 `initialize()` 时按需挂载进当前 Hermes 运行时。任何原始 UniFFI 指针、数值型 `ConnectionId` 或内部命令 ID 均不会暴露给 JS。
 - **极薄原生挂载与引擎销毁回收层**：
   - **iOS（`ios/NativeBlengBridge.mm`）**：Objective-C++ TurboModule，负责向 Hermes 注册两个生成模块并将 `hold`/`retire` 直接转发给镜像 C 接口（`bleng_central_retain` / `bleng_central_retire`）；其析构函数在 RN 宿主销毁时自动触发当前会话退役。
   - **Android（`android/.../NativeBlengBridgeModule.kt` + `cpp/bleng_bridge.cpp`）**：标准单层 Android Library 模块（支持 RN CLI 直接 Autolinking），加载 `libbleng_ffi.so`、单进程一次性调用 `BlengSeam.initialize(applicationContext)`、通过 `CallInvokerHolder` 安装 JSI 对象，并在 `invalidate()` 时执行会话退役。
 - **SwiftPM（React Native >= 0.89）**：以 `Package.swift` + `swiftpmConfig`（基于 `BlengFfiNative` 二进制目标的 SwiftPM 自动链接）作为唯一 iOS 集成路径；CocoaPods 交付已退役（`BlengReactNative.podspec` 仅保留 14 行用于 `@react-native-community/cli-config-apple` 21.x 自动链接发现占位，待上游 CLI 直接识别 `Package.swift` 后移除）。
-- **多端 API 与错误码机械对齐**：由 `tools/abi/parity.py`（`pixi run just binding::api-parity`）机械校验本包与 `@blengine/tauri-bleng`、`flutter_bleng` 的公开能力集合及 `BlengFailureInfo`（`domain`、`code`、`message`）错误码投影一致。
+- **多端 API 与错误码机械对齐**：由 `tools/abi/parity.py`（`pixi run just binding::api-parity`）机械校验本包与 `@blengine/tauri`、`flutter_bleng` 的公开能力集合及 `BlengFailureInfo`（`domain`、`code`、`message`）错误码投影一致。
 
 ## 各平台原生交付物与本地准备
 
 | 平台 | 消费的预编译原生产物 | 本地构建与准备命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.6.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven `dev.blengine:bleng:0.7.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS**（SwiftPM） | `BlengFfiNative.xcframework` 二进制目标（`.work/staged/apple-bleng`） | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 Apple 端将纯 Rust CoreBluetooth 后端 `backends/apple`（`objc2`）直接静态编译进 `libbleng_ffi.a`，由 `Central.nativeApple` 进程内装配；Android 端将 `backends/android` 与 `BlengSeam.java` 统一打包在单一 `dev.blengine:bleng` AAR 中，由 `Central.nativeAndroid` 装配。

@@ -1,4 +1,4 @@
-import type { BlengFailureInfo } from '@blengine/react-native-bleng'
+import type { BlengFailureInfo } from '@blengine/react-native'
 
 // Same pure-JS boundary stubs as `operation.test.ts`: load the real source, no native module.
 const reactNativeMock = {
@@ -10,12 +10,12 @@ const resolveModule = (require as typeof require & {
 }).resolve
 const { dirname } = require('node:path') as { dirname(path: string): string }
 const consumerDirectory = dirname(resolveModule('../package.json'))
-const packageSourceDirectory = dirname(resolveModule('@blengine/react-native-bleng'))
+const packageSourceDirectory = dirname(resolveModule('@blengine/react-native'))
 for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
 }
 const { BlengOperationError, failureReason } =
-  jest.requireActual<typeof import('@blengine/react-native-bleng')>('@blengine/react-native-bleng')
+  jest.requireActual<typeof import('@blengine/react-native')>('@blengine/react-native')
 
 function failure(code: string, message = 'native display text'): BlengFailureInfo {
   return { domain: 'submission', code, message }

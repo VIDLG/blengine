@@ -19,10 +19,10 @@ from tools.tests.packaging.release_fixtures import (
 )
 from tools.tests.support.packaging import read_tar_text, write_tarball
 
-RN = "@blengine/react-native-bleng"
-TAURI = "@blengine/tauri-bleng"
-RN_ARCHIVE = "react-native-bleng-1.2.3.tgz"
-TAURI_ARCHIVE = "tauri-bleng-1.2.3.tgz"
+RN = "@blengine/react-native"
+TAURI = "@blengine/tauri"
+RN_ARCHIVE = "bleng-react-native-1.2.3.tgz"
+TAURI_ARCHIVE = "bleng-tauri-1.2.3.tgz"
 
 
 class ReleaseSmokeTests(unittest.TestCase):
@@ -500,7 +500,7 @@ class ReleaseSmokeTests(unittest.TestCase):
         with self.assertRaises(dist.PackageError):
             release_smoke.smoke(self.root)
         self.export(release_smoke.PACKAGES[:-1])
-        with self.assertRaisesRegex(dist.PackageError, "tauri-bleng"):
+        with self.assertRaisesRegex(dist.PackageError, "@blengine/tauri"):
             release_smoke.smoke(self.root, allow_registry=True)
         self.run_pnpm.assert_not_called()
 

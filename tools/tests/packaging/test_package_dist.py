@@ -568,7 +568,7 @@ class DistPackagesTests(unittest.TestCase):
         self.manifest(
             "@blengine/bleng-core/0.0.0"
         )  # retired cache from an earlier checkout
-        self.manifest("@blengine/tauri-bleng/0.0.1")
+        self.manifest("@blengine/tauri/0.0.1")
         self.manifest("bleng-apple/0.0.1/swiftpm/BlengFfi")
         self.manifest("weird/1.0.0/repo")
         self.manifest("release/0.0.1")
@@ -577,7 +577,7 @@ class DistPackagesTests(unittest.TestCase):
                 path.relative_to(self.dist).as_posix()
                 for path in package_dist.dist_packages(self.dist)
             ],
-            ["@blengine/tauri-bleng/0.0.1", "bleng-android/0.0.1"],
+            ["@blengine/tauri/0.0.1", "bleng-android/0.0.1"],
         )
 
 
@@ -603,18 +603,18 @@ class ReleaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.dist = Path(tempfile.mkdtemp())
         # One npm package and one archive-only package, which is what a release has to cover.
-        self.npm = self.dist / "@blengine/tauri-bleng" / "1.2.3"
+        self.npm = self.dist / "@blengine/tauri" / "1.2.3"
         self.npm.mkdir(parents=True)
         files = clean_tree()
-        files["package.json"] = json.dumps(declared(name="@blengine/tauri-bleng"))
-        write_tarball(self.npm / "blengine-tauri-bleng-1.2.3.tgz", files)
+        files["package.json"] = json.dumps(declared(name="@blengine/tauri"))
+        write_tarball(self.npm / "blengine-tauri-1.2.3.tgz", files)
         (self.npm / "manifest.json").write_text(
             json.dumps(
                 {
                     "kind": "npm",
-                    "name": "@blengine/tauri-bleng",
+                    "name": "@blengine/tauri",
                     "version": "1.2.3",
-                    "tarball": "blengine-tauri-bleng-1.2.3.tgz",
+                    "tarball": "blengine-tauri-1.2.3.tgz",
                 }
             ),
             encoding="utf-8",
@@ -665,7 +665,7 @@ class ReleaseTests(unittest.TestCase):
     def test_each_package_becomes_one_asset_with_checksums(self) -> None:
         release = package_dist.build_release(self.dist)
         self.assertEqual(release.name, "1.2.3")
-        self.assertTrue((release / "tauri-bleng-1.2.3.tgz").is_file())
+        self.assertTrue((release / "bleng-tauri-1.2.3.tgz").is_file())
         self.assertTrue((release / "bleng-android-maven-1.2.3.tar.gz").is_file())
         sums = (release / "SHA256SUMS").read_text("utf-8").splitlines()
         # Two package assets + the machine-readable index; every listed file is checked.
@@ -709,7 +709,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(
             native["sha256"], package_dist.sha256(release / native["asset"])
         )
-        npm = entries["tauri-bleng-1.2.3.tgz"]
+        npm = entries["bleng-tauri-1.2.3.tgz"]
         self.assertEqual(npm["kind"], "npm")
         self.assertNotIn("extract_to", npm)
 
@@ -1927,7 +1927,7 @@ class PubPackageTests(unittest.TestCase):
                     json.dumps(
                         {
                             "kind": "npm",
-                            "name": "@blengine/tauri-bleng",
+                            "name": "@blengine/tauri",
                             "version": bad_version,
                             "tarball": "pkg.tgz",
                             "sha256": "0" * 64,
@@ -2029,7 +2029,7 @@ class PubPackageTests(unittest.TestCase):
                 json.dumps(
                     {
                         "kind": "npm",
-                        "name": "@blengine/tauri-bleng",
+                        "name": "@blengine/tauri",
                         "version": "1.0.0",
                         "source": "a" * 300,
                     }
@@ -2365,7 +2365,7 @@ class PubPackageTests(unittest.TestCase):
                 json.dumps(
                     {
                         "kind": "npm",
-                        "name": "@blengine/tauri-bleng",
+                        "name": "@blengine/tauri",
                         "version": "1.0.0",
                         "source": "bad\x00path",
                     }

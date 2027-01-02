@@ -166,9 +166,9 @@ sequenceDiagram
 | `bleng-wire` / `@blengine/bleng-wire` | Daemon client/server wire protocol. |
 | `bleng-server` / `bleng-client` | Server-side leases and dispatch / client-side `Channel` (socket or private transport, handshake) and one-shot `Session` flows. |
 | `bleng-mcp` | `rmcp` adapter for stdio tools and scoped BLE capabilities. |
-| `@blengine/react-native-bleng` | React Native package (`ubrn` JSI bridge, iOS + Android). |
+| `@blengine/react-native` | React Native package (`ubrn` JSI bridge, iOS + Android). |
 | `flutter_bleng` | Flutter FFI plugin (`uniffi-dart` `dart:ffi` bridge, Android + iOS + macOS). |
-| `@blengine/tauri-bleng` / `tauri-plugin-bleng` | Tauri 2 guest JS package and Rust plugin (macOS + iOS + Android). |
+| `@blengine/tauri` / `tauri-plugin-bleng` | Tauri 2 guest JS package and Rust plugin (macOS + iOS + Android). |
 
 ## Release downloads
 
@@ -178,8 +178,8 @@ plus `release.json` and `SHA256SUMS`. Package IDs stay the same. Use the version
 
 | Archive | What to use it for |
 |---|---|
-| `react-native-bleng-<v>.tgz` | Install `@blengine/react-native-bleng` for React Native. |
-| `tauri-bleng-<v>.tgz` | Install the `@blengine/tauri-bleng` JavaScript guest with its generated types. |
+| `bleng-react-native-<v>.tgz` | Install `@blengine/react-native` for React Native. |
+| `bleng-tauri-<v>.tgz` | Install the `@blengine/tauri` JavaScript guest with its generated types. |
 | `flutter_bleng-<v>.tar.gz` | Extract the `flutter_bleng` Flutter plugin. |
 | `bleng-android-maven-<v>.tar.gz` | Point Gradle at the extracted Maven repository for `dev.blengine:bleng` on Android. |
 | `BlengFfiNative-<v>.xcframework.zip` | SwiftPM fetches and verifies this shared binary for React Native iOS and Flutter iOS/macOS. |

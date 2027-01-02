@@ -62,7 +62,7 @@ invoking working directory.
   2. `ba7cf26` — JSI C++ callback thread-safety, per-runtime reload isolation, `PromiseGuard`, and `COwnedMutableBuffer` fixes;
   3. `bb50ec6` — fork version bump (`0.32.2-vidlg.1`).
 - **Runtime package (`@ubjs/core@0.31.0-8`):** the fork does not alter `typescript/` (`@ubjs/core`),
-  so `@blengine/react-native-bleng` continues to consume the published npm `@ubjs/core@0.31.0-8`.
+  so `@blengine/react-native` continues to consume the published npm `@ubjs/core@0.31.0-8`.
 - **Upstream tracking issues (`jhugman/uniffi-bindgen-react-native`):**
   - [#548](https://github.com/jhugman/uniffi-bindgen-react-native/issues/548) — classic JSI C++ callback thread-safety, teardown deadlock, and `CMutableBuffer` leaks (referencing `ba7cf26`).
   - [#549](https://github.com/jhugman/uniffi-bindgen-react-native/issues/549) — UniFFI `0.33.0` upgrade tracking (referencing `2c2a724` alongside upstream `#449` for `0.32`).

@@ -120,7 +120,7 @@ const mockControl = {
 }
 
 const { NativeModules } = require('react-native')
-const { createBlengCentral, BlengOperationError, isBlengTimeout, run } = require('@blengine/react-native-bleng')
+const { createBlengCentral, BlengOperationError, isBlengTimeout, run } = require('@blengine/react-native')
 
 async function createStartedCentral() {
   const central = createBlengCentral()

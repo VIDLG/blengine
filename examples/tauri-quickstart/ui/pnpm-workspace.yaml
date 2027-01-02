@@ -1,6 +1,6 @@
 # pnpm settings (pnpm >= 11 reads settings from this file, not from package.json).
 #
-# @blengine/tauri-bleng is deliberately not a dependency here: `vite.config.ts` aliases it to
+# @blengine/tauri is deliberately not a dependency here: `vite.config.ts` aliases it to
 # `integrations/tauri-plugin-bleng/guest-js`, so this sample never installs a published copy that
 # could drift from the adapter.
 #

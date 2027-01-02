@@ -22,7 +22,7 @@ def _write_cache(root: Path, *, module_path: Path) -> Path:
                 "root": str(root / "tests" / "consumers" / "react-native-bleng"),
                 "reactNativePath": str(root / "node_modules" / "react-native"),
                 "dependencies": {
-                    "@blengine/react-native-bleng": {
+                    "@blengine/react-native": {
                         "root": str(
                             root / "node_modules" / "@blengine" / "react-native-bleng"
                         ),

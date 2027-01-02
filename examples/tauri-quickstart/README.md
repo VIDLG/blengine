@@ -33,7 +33,7 @@ follows the system scheme. Every control is an Astryx component and every rule i
 through its `xstyle` prop, so the app carries no hand-written CSS at all; `main.tsx` imports
 Astryx's own reset/component/theme CSS directly, and the build moves Astryx's layer-order statement
 out of `index.html` (the window CSP allows no inline style) into the emitted stylesheet. It imports
-`@blengine/tauri-bleng` (aliased to the source in `integrations/tauri-plugin-bleng/guest-js`, so a
+`@blengine/tauri` (aliased to the source in `integrations/tauri-plugin-bleng/guest-js`, so a
 change to the adapter fails this build instead of drifting), calls
 `initialize`/`beginScan`/`beginConnect`/`beginDisconnect`, and renders the result. It is **not** the
 workbench's dashboard: the pinned machine surface that the scene executor drives lives in
@@ -138,8 +138,8 @@ The adapter is the whole BLE surface: on desktop and iOS the plugin assembles on
 `setup`, and on Android it ships the platform half and assembles the Rust Android backend there.
 The JS side calls the typed commands (`initialize`, `beginScan` → `waitUntilStarted` →
 `nextEvent`, `beginConnect` → `wait`, `beginSubscription` → `waitUntilEnabled` → `nextEvent`, …)
-through `@blengine/tauri-bleng`. Every stream is a bounded cursor the page pulls — there are no
-event topics. The sample's own `ui/` imports that surface from source (`@blengine/tauri-bleng` is
+through `@blengine/tauri`. Every stream is a bounded cursor the page pulls — there are no
+event topics. The sample's own `ui/` imports that surface from source (`@blengine/tauri` is
 aliased to `guest-js`), so the app adds no BLE code of its own.
 
 Releasing the owner is explicit: on `RunEvent::Exit` the app calls

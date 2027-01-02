@@ -174,7 +174,7 @@
 - `BlengSubscriptionEndedEvent`
 - 联合/别名：`BlengNotificationModeRequest`、`BlengNotificationMode`、`BlengSubscriptionEvent`
 
-入口标识（D9）：包名 `@blengine/react-native-bleng`、`createBlengCentral()`、
+入口标识（D9）：包名 `@blengine/react-native`、`createBlengCentral()`、
 `getBlengCentral()`、`BlengProvider`、`BlengCentral`。
 JS 便利面（`src/index.ts` 的非规格再导出，冻结时一并算）：
 - `./operation`（D7 的 async/await 派生层）：`DEFAULT_OPERATION_TIMEOUT_MS`、`AbortSignalLike`、`BlengRunOptions`、`BlengOperationError`、`isBlengError`、`isBlengTimeout`、`run`

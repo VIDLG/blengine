@@ -45,7 +45,7 @@ flowchart TD
 ```
 
 `flutter_bleng` shares the exact same Rust core and single foreign FFI image (`crates/bleng-ffi`) as
-`@blengine/react-native-bleng`, adding zero second BLE state machine and zero `MethodChannel` data
+`@blengine/react-native`, adding zero second BLE state machine and zero `MethodChannel` data
 marshalling:
 
 - **Single unified Rust FFI image (`crates/bleng-ffi`)**: exports strictly `bleng_core` (pure value
@@ -67,13 +67,13 @@ marshalling:
     remaining token when the Flutter engine detaches.
 - **Mechanical API & failure parity**: `tools/abi/parity.py` (`pixi run just binding::api-parity`)
   verifies `flutter_bleng`'s public method vocabulary and `central.*` / `delivery.*` / `input.*`
-  failure projections against `@blengine/react-native-bleng` and `@blengine/tauri-bleng`.
+  failure projections against `@blengine/react-native` and `@blengine/tauri`.
 
 ## Platform delivery & prerequisites
 
 | Platform | Native artifact consumed | Local staging command |
 |---|---|---|
-| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.6.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | Local Maven `dev.blengine:bleng:0.7.0` AAR (`.work/staged/android-bleng-maven`) | `pixi run just ffi::android-bleng-build` |
 | **iOS and macOS** | SwiftPM binary target `apple/BlengFfiNative.xcframework` relative to each `Package.swift` | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 > Apple delivery (iOS / macOS) uses **Swift Package Manager** (`ios/flutter_bleng/Package.swift`

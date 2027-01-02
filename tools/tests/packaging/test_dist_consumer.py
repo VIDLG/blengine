@@ -27,8 +27,8 @@ CONSUMER = PROJECT_ROOT / "tests" / "consumers" / "packaged"
 
 # The packed package -> the directory whose `package.json` declares its name and version.
 SOURCES = {
-    "@blengine/react-native-bleng": "integrations/react-native-bleng",
-    "@blengine/tauri-bleng": "integrations/tauri-plugin-bleng/guest-js",
+    "@blengine/react-native": "integrations/react-native-bleng",
+    "@blengine/tauri": "integrations/tauri-plugin-bleng/guest-js",
 }
 
 
@@ -36,7 +36,7 @@ def expected_spec(name: str, version: str) -> str:
     """The `file:` spec pnpm produces for `pnpm pack` of `name@version`.
 
     pnpm drops the leading `@` and joins scope and name with `-`, so
-    `@blengine/tauri-bleng@0.0.0` packs as `blengine-tauri-bleng-0.0.0.tgz`.
+    `@blengine/tauri@0.0.0` packs as `blengine-tauri-0.0.0.tgz`.
     """
     stem = name.removeprefix("@").replace("/", "-")
     return f"file:../../../dist/{name}/{version}/{stem}-{version}.tgz"
@@ -95,7 +95,7 @@ class ConsumerPathTests(unittest.TestCase):
             directory.mkdir(parents=True)
             tarball = directory / Path(spec).name
             package: dict = {"name": name, "version": version, "main": "index.ts"}
-            if name == "@blengine/tauri-bleng":
+            if name == "@blengine/tauri":
                 package["dependencies"] = {"@blengine/bleng-core": version}
             write_tarball(
                 tarball,
@@ -121,7 +121,7 @@ class ConsumerPathTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_guest_packs_both_local_projections(self) -> None:
-        guest = PROJECT_ROOT / SOURCES["@blengine/tauri-bleng"]
+        guest = PROJECT_ROOT / SOURCES["@blengine/tauri"]
         package = json.loads((guest / "package.json").read_text("utf-8"))
         ts_sources = "\n".join(
             (guest / rel).read_text("utf-8")
@@ -138,8 +138,8 @@ class ConsumerPathTests(unittest.TestCase):
 class ProgramTests(unittest.TestCase):
     def test_each_program_imports_only_its_package(self) -> None:
         for name, file in (
-            ("@blengine/react-native-bleng", "react-native.ts"),
-            ("@blengine/tauri-bleng", "tauri.ts"),
+            ("@blengine/react-native", "react-native.ts"),
+            ("@blengine/tauri", "tauri.ts"),
         ):
             with self.subTest(package=name):
                 program = (CONSUMER / "src" / file).read_text("utf-8")
@@ -161,8 +161,8 @@ class ProgramTests(unittest.TestCase):
         # and keeps its behavior (the RN barrel and the guest both import native/API modules at
         # load time, so this is where a packaging defect would surface).
         for name, file in (
-            ("@blengine/react-native-bleng", "react-native.test.ts"),
-            ("@blengine/tauri-bleng", "tauri.test.ts"),
+            ("@blengine/react-native", "react-native.test.ts"),
+            ("@blengine/tauri", "tauri.test.ts"),
         ):
             with self.subTest(package=name):
                 test = (CONSUMER / "src" / file).read_text("utf-8")
@@ -178,7 +178,7 @@ class JestConfigTests(unittest.TestCase):
         # A `moduleNameMapper` entry for `@blengine/...` would resolve the source tree and turn
         # this lane into a second source consumer.
         self.assertNotIn("'^@blengine", self.config)
-        self.assertNotIn("'@blengine/tauri-bleng':", self.config)
+        self.assertNotIn("'@blengine/tauri':", self.config)
 
     def test_only_native_and_transport_modules_are_stubbed(self) -> None:
         for stub in (

@@ -1,4 +1,4 @@
-import type { BlengGattSession } from '@blengine/react-native-bleng'
+import type { BlengGattSession } from '@blengine/react-native'
 
 // Scene probes supply just the service fields they read. Keep the session methods fully typed.
 export function mockGattSession<Service>(

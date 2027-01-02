@@ -30,7 +30,7 @@ import {
   type ScanLane,
   type StartView,
   type StopListening,
-} from "@blengine/tauri-bleng";
+} from "@blengine/tauri";
 
 /**
  * The smallest honest use of the adapter: initialize once, scan, connect to a row, disconnect.

@@ -17,14 +17,14 @@ import {
   createBlengCentral,
   isBlengError,
   isBlengTimeout,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import type {
   BlengCentral,
   BlengConnection,
   BlengScan,
   BlengScanAdvertisement,
   BlengSubscription,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 
 /** One bounded budget for every wait on this screen. */
 const TIMEOUT = 5_000

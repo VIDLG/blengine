@@ -168,7 +168,7 @@ const {
   createBlengCentral,
   getBlengCentral,
   closeBlengCentral,
-} = require('@blengine/react-native-bleng')
+} = require('@blengine/react-native')
 const { BlengOperationError } = require('../src/operation')
 
 async function createStartedCentral() {

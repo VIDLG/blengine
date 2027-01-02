@@ -28,7 +28,7 @@ from tools.platform.ios.preflight import rn_device_bundle_id as signed_bundle_id
 ROOT = Path(__file__).resolve().parents[2]
 HOST_ROOT = ROOT / "tests/consumers/react-native-bleng"
 IOS_ROOT = HOST_ROOT / "ios"
-FORMAL_PACKAGE_ROOT = HOST_ROOT / "node_modules/@blengine/react-native-bleng"
+FORMAL_PACKAGE_ROOT = HOST_ROOT / "node_modules/@blengine/react-native"
 FORMAL_PACKAGE_SWIFT = FORMAL_PACKAGE_ROOT / "Package.swift"
 FORMAL_SPM_IMAGE = FORMAL_PACKAGE_ROOT / "apple/BlengFfiNative.xcframework"
 RN_STAGED_ROOT = (

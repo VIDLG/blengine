@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-Minimal reference screen for [`@blengine/react-native-bleng`](../../integrations/react-native-bleng/README.md):
+Minimal reference screen for [`@blengine/react-native`](../../integrations/react-native-bleng/README.md):
 **scan → connect → discover GATT → read → subscribe → disconnect → close**, written in the exact
 idiomatic shape documented in [`API.md`](../../integrations/react-native-bleng/API.md) without
 custom retry, caching, or auto-reconnect policy.

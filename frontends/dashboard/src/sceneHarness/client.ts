@@ -1,7 +1,7 @@
-import * as bleng from "@blengine/tauri-bleng";
+import * as bleng from "@blengine/tauri";
 
 /**
- * Typed subset of `@blengine/tauri-bleng` driven by the Tauri RF scene harness.
+ * Typed subset of `@blengine/tauri` driven by the Tauri RF scene harness.
  *
  * Injectable so Vitest can drive every one of the 18 RF scene flows deterministically
  * against an in-memory mock client without opening a WebView or touching a radio.

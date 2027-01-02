@@ -1,4 +1,4 @@
-# `@blengine/react-native-bleng` — type reference
+# `@blengine/react-native` — type reference
 
 This site is **generated** from the package's public TypeScript types and entry point by TypeDoc, so
 every signature, union arm and field is exactly what the compiler sees. Nothing here is hand-edited,

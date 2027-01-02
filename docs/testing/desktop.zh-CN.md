@@ -21,7 +21,7 @@ flowchart LR
 |---|---|---|---|
 | **桌面 CLI 与守护进程** | [`apps/bleng-cli`](../../apps/bleng-cli/README.zh-CN.md) | `bleng-desktop`（`launchd`: `dev.blengine.desktop`） | [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) |
 | **浏览器消费者 E2E** | [`tests/consumers/desktop`](../../tests/consumers/desktop/README.zh-CN.md) | Playwright Chrome 测试套件 | 连接 `bleng-desktop serve` |
-| **Tauri 2 插件与前端包** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.zh-CN.md) | `tauri-plugin-bleng` + `@blengine/tauri-bleng` | 无（纯适配层） |
+| **Tauri 2 插件与前端包** | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.zh-CN.md) | `tauri-plugin-bleng` + `@blengine/tauri` | 无（纯适配层） |
 | **Tauri 快速开始示例** | [`examples/tauri-quickstart`](../../examples/tauri-quickstart/README.zh-CN.md) | `bleng-tauri-quickstart`（`dev.blengine.quickstart`） | 独立极简 `ui/dist` |
 | **Tauri 自动化工作台** | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md) | `bleng-desktop-window`（`dev.blengine.workbench`） | [`frontends/dashboard`](../../frontends/dashboard/README.zh-CN.md) |
 

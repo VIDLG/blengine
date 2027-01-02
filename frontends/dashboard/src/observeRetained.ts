@@ -1,4 +1,4 @@
-import { isBlengTimeout } from "@blengine/tauri-bleng";
+import { isBlengTimeout } from "@blengine/tauri";
 
 // Idle periods are unlimited. Bound only consecutive premature timeouts from a broken host.
 const MAX_EARLY_TIMEOUTS = 3;

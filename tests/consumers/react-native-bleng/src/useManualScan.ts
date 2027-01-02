@@ -3,7 +3,7 @@ import type { RefObject } from 'react'
 import {
   BlengOperationError,
   isBlengTimeout,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import type {
   BlengCentral,
   BlengConnection,
@@ -16,7 +16,7 @@ import type {
   BlengScan,
   BlengSubscription,
   BlengWriteType,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import {
   projectGatt, gattCharacteristicText, resolveGattTarget,
 } from './gattProjection'
@@ -702,7 +702,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     const submission = record('gatt-discover')
     publish(run, { gattPhase: 'discovering', gattError: undefined, gattResult: undefined })
     try {
-      let operation: BlengOperation<import('@blengine/react-native-bleng').BlengGattSession>
+      let operation: BlengOperation<import('@blengine/react-native').BlengGattSession>
       try {
         operation = link.connection.beginDiscoverGatt()
         settle(submission, 'succeeded')
@@ -1126,7 +1126,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
       deviceQueryPhase: isNotSupported(failure) ? 'unsupported' : 'failed',
       error: detail,
     })
-    let operation: BlengOperation<import('@blengine/react-native-bleng').BlengDeviceInfo[]>
+    let operation: BlengOperation<import('@blengine/react-native').BlengDeviceInfo[]>
     try {
       // The declared service filter is the inventory request itself: Apple requires at least
       // one UUID, and Android reads its own system inventory. An unusable filter is still sent
@@ -1426,7 +1426,7 @@ export function useManualScan({ centralRef, centralReady, controlsEnabled, recor
     })
     publish(run, { bondPhase: creating ? 'creating' : 'removing', error: undefined })
     try {
-      let operation: import('@blengine/react-native-bleng').BlengBond
+      let operation: import('@blengine/react-native').BlengBond
       try {
         operation = creating ? link.connection.beginBond() : link.connection.beginRemoveBond()
         settle(submission, 'succeeded')

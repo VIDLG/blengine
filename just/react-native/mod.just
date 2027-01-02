@@ -14,7 +14,7 @@ formal-host-install:
 [working-directory("tests/consumers/react-native-bleng")]
 formal-host-check:
     npm run typecheck
-    node -e 'const {execFileSync}=require("node:child_process"); const config=JSON.parse(execFileSync("./node_modules/.bin/react-native",["config","--platform","android"],{encoding:"utf8"})); const dependency=config.dependencies["@blengine/react-native-bleng"]; if (!dependency?.platforms?.android) throw new Error("RN Test Host Android dependency was not autolinked"); if (config.dependencies["@blehub/react-native-internal"]) throw new Error("transitional internal dependency leaked into formal host"); console.log("BLEngine RN Test Host autolinking passed")'
+    node -e 'const {execFileSync}=require("node:child_process"); const config=JSON.parse(execFileSync("./node_modules/.bin/react-native",["config","--platform","android"],{encoding:"utf8"})); const dependency=config.dependencies["@blengine/react-native"]; if (!dependency?.platforms?.android) throw new Error("RN Test Host Android dependency was not autolinked"); if (config.dependencies["@blehub/react-native-internal"]) throw new Error("transitional internal dependency leaked into formal host"); console.log("BLEngine RN Test Host autolinking passed")'
 
 # Fetch and build the pinned `ubrn` JSI generator under `.work/ubrn-port`.
 ubrn-build-port:

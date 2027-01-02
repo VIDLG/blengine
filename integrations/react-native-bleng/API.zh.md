@@ -1,10 +1,10 @@
-# `@blengine/react-native-bleng` — API 参考
+# `@blengine/react-native` — API 参考
 
 [English](API.md) · [简体中文](API.zh.md)
 
 面向 React Native 的强类型 BLE Central 集成包。底层由唯一的 Rust 引擎驱动，本包通过
 ubrn（`uniffi-bindgen-react-native`）JSI 桥接将其投影到 TypeScript，并与 `flutter_bleng`、
-`@blengine/tauri-bleng` 保持完全一致的“直接返回能力 + 失败抛错”心智模型。
+`@blengine/tauri` 保持完全一致的“直接返回能力 + 失败抛错”心智模型。
 
 > 本文是 [`API.md`](API.md) 的简体中文镜像。两份文档均由 `tools/tests/react_native/test_api_docs.py`
 > 门禁校验：任意一边漏掉公开能力或契约说明都会导致测试失败。
@@ -53,7 +53,7 @@ ubrn（`uniffi-bindgen-react-native`）JSI 桥接将其投影到 TypeScript，�
 六步跑通完整链路，零冗余拆包辅助函数，无隐式状态：
 
 ```ts
-import { createBlengCentral, isBlengError, isBlengTimeout } from '@blengine/react-native-bleng'
+import { createBlengCentral, isBlengError, isBlengTimeout } from '@blengine/react-native'
 
 const HEART_RATE = '180d' // 支持 16-bit、32-bit 与完整 128-bit UUID
 
@@ -229,7 +229,7 @@ function upsertAdvertisement(ad: BlengScanAdvertisement) {
 **重新执行 `beginDiscoverGatt()` 与 `beginSubscription()`**：
 
 ```ts
-import { isBlengTimeout, run } from '@blengine/react-native-bleng'
+import { isBlengTimeout, run } from '@blengine/react-native'
 
 async function maintainLink(
   peripheral: BlengPeripheral,
@@ -432,7 +432,7 @@ flowchart TD
 ### React 与 Fast Refresh
 
 ```tsx
-import { BlengProvider, useBlengCentral } from '@blengine/react-native-bleng'
+import { BlengProvider, useBlengCentral } from '@blengine/react-native'
 
 <BlengProvider>
   <Screen />
@@ -451,7 +451,7 @@ import {
   useBlengCentral,
   type BlengScan,
   type BlengScanAdvertisement,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 
 function ScanScreen() {
   const central = useBlengCentral()
@@ -686,7 +686,7 @@ await notifications.beginDisable().wait(5_000)    // 停用回执，不是游标
 触发中止时才提交取消请求。丢弃 Promise 不会取消原生在途蓝牙工作。
 
 ```ts
-import { BlengOperationError, isBlengError, isBlengTimeout, run } from '@blengine/react-native-bleng'
+import { BlengOperationError, isBlengError, isBlengTimeout, run } from '@blengine/react-native'
 
 // 1. 最常见写法：直接 wait
 const value = await characteristic.beginRead().wait(5_000)
@@ -696,7 +696,7 @@ const op = connection.beginDiscoverGatt()
 setTimeout(() => void op.cancel(), 3_000)
 const session = await op.wait(10_000)
 
-// 3. 绑定 AbortSignal（与 `@blengine/tauri-bleng` 完全一致）：
+// 3. 绑定 AbortSignal（与 `@blengine/tauri` 完全一致）：
 const controller = new AbortController()
 const conn = await run(peripheral.beginConnect(), {
   timeoutMs: 10_000,
@@ -764,7 +764,7 @@ if (outcome === 'requested') {
 ## 共享一条拉取流
 
 ```ts
-import { shareLane } from '@blengine/react-native-bleng'
+import { shareLane } from '@blengine/react-native'
 
 const shared = shareLane(scan, {
   timeoutMs: 5_000,
@@ -784,7 +784,7 @@ const unsubscribe = shared.subscribe((event) => {
 ## 回调风格辅助函数
 
 ```ts
-import { watchAdapter, watchEnd } from '@blengine/react-native-bleng'
+import { watchAdapter, watchEnd } from '@blengine/react-native'
 
 render(await central.initialize())
 const stopAdapter = watchAdapter(
@@ -847,14 +847,14 @@ const stopEnd = watchEnd(
 
 ## 从其他 React Native 蓝牙库迁移
 
-| 维度 | ble-plx / ble-manager / ble-nitro | `@blengine/react-native-bleng` |
+| 维度 | ble-plx / ble-manager / ble-nitro | `@blengine/react-native` |
 |---|---|---|
 | 扫描结果 | 回调 / EventEmitter | 有界拉取流（`nextEvent`，带 `kind` 标签） |
 | 单次命令 | 裸 Promise（无法显式取消） | `BlengOperation<T>`（`wait(ms?)` + `cancel()` + 可选 `run(op, { signal })`） |
 | 错误形态 | 散装错误 / 字符串 | 统一 `BlengOperationError`（`domain`、稳定 `code`、`platform?`） |
 | 超时预算 | 隐式 | 每次等待显式有界（默认 10 秒） |
 | 设备标识 | 字符串 `device.id` | 不透明、绑定 Owner 的能力句柄 `BlengPeripheral` |
-| 跨端一致性 | 仅 RN | 与 `flutter_bleng`、`@blengine/tauri-bleng` 100% 统一心智模型 |
+| 跨端一致性 | 仅 RN | 与 `flutter_bleng`、`@blengine/tauri` 100% 统一心智模型 |
 
 ## 本 API 刻意不包含的内容
 

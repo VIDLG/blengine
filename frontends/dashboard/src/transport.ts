@@ -93,7 +93,7 @@ export function webSocketTransport(token: string, events: TransportEvents): Tran
  *
  * `tauri.ts` folds typed results back into frames, because *this dashboard* speaks frames and
  * predates the typed adapter. That translation belongs to the sample: a real Tauri app calls
- * `@blengine/tauri-bleng` directly. The import is static and the branch is taken at call time, so a
+ * `@blengine/tauri` directly. The import is static and the branch is taken at call time, so a
  * browser page ships the module without ever executing it.
  */
 export function defaultTransport(token: string, events: TransportEvents): Transport {

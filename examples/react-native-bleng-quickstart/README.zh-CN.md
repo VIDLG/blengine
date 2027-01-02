@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-`@blengine/react-native-bleng` 的最小可用示例：扫描 → 连接 → 发现 GATT → 读取 → 订阅 → 断开 → 关闭，
+`@blengine/react-native` 的最小可用示例：扫描 → 连接 → 发现 GATT → 读取 → 订阅 → 断开 → 关闭，
 每一步都是 API 文档里的标准形状，不含重试、缓存或自动重连之类的业务策略。
 
 - API 参考：[`../../integrations/react-native-bleng/API.zh.md`](../../integrations/react-native-bleng/API.zh.md)

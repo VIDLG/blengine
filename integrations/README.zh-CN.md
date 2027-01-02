@@ -6,9 +6,9 @@
 
 | 适配器目录 | 支持平台 | 包名与技术路径 |
 |---|---|---|
-| [`react-native-bleng/`](react-native-bleng/README.zh-CN.md) | iOS + Android | `@blengine/react-native-bleng` — 基于 `ubrn` JSI 直连 `bleng-ffi` 原生镜像（API 手册：[`API.zh.md`](react-native-bleng/API.zh.md) · [English](react-native-bleng/API.md)） |
+| [`react-native-bleng/`](react-native-bleng/README.zh-CN.md) | iOS + Android | `@blengine/react-native` — 基于 `ubrn` JSI 直连 `bleng-ffi` 原生镜像（API 手册：[`API.zh.md`](react-native-bleng/API.zh.md) · [English](react-native-bleng/API.md)） |
 | [`flutter-bleng/`](flutter-bleng/README.zh-CN.md) | Android + iOS + macOS | `flutter_bleng` — 基于 `uniffi-dart` `dart:ffi` 直连同一份 `bleng-ffi` 原生镜像（API 手册：[`API.zh.md`](flutter-bleng/API.zh.md) · [English](flutter-bleng/API.md)） |
-| [`tauri-plugin-bleng/`](tauri-plugin-bleng/README.zh-CN.md) | macOS + iOS + Android | `tauri-plugin-bleng` + `@blengine/tauri-bleng` — 在 Rust 进程内直接装配并调用 `crates/bleng`（API 手册：[`API.zh.md`](tauri-plugin-bleng/API.zh.md) · [English](tauri-plugin-bleng/API.md)） |
+| [`tauri-plugin-bleng/`](tauri-plugin-bleng/README.zh-CN.md) | macOS + iOS + Android | `tauri-plugin-bleng` + `@blengine/tauri` — 在 Rust 进程内直接装配并调用 `crates/bleng`（API 手册：[`API.zh.md`](tauri-plugin-bleng/API.zh.md) · [English](tauri-plugin-bleng/API.md)） |
 
 ## 依赖方向与边界
 
@@ -42,9 +42,9 @@ flowchart TD
 
 ## 选型指南
 
-- **React Native 移动应用（iOS / Android）** → 选用 [`@blengine/react-native-bleng`](react-native-bleng/README.zh-CN.md)。
+- **React Native 移动应用（iOS / Android）** → 选用 [`@blengine/react-native`](react-native-bleng/README.zh-CN.md)。
 - **Flutter 跨端应用（Android / iOS / macOS）** → 选用 [`flutter_bleng`](flutter-bleng/README.zh-CN.md)。
-- **Tauri 2 桌面或移动应用（macOS / iOS / Android）** → 选用 [`tauri-plugin-bleng`](tauri-plugin-bleng/README.zh-CN.md) + `@blengine/tauri-bleng`。
+- **Tauri 2 桌面或移动应用（macOS / iOS / Android）** → 选用 [`tauri-plugin-bleng`](tauri-plugin-bleng/README.zh-CN.md) + `@blengine/tauri`。
 - **命令行脚本、编辑器插件或本地浏览器调试台** → 使用 [`bleng-desktop`](../apps/bleng-cli/README.zh-CN.md)。`serve` 运行使用 `bleng-wire` 的守护进程，`mcp` 通过 MCP stdio 提供限定授权范围的工具。
 
 ## 三端机械对齐的四大核心设计

@@ -42,14 +42,14 @@
 
 ### Rust / Tauri 插件
 
-- `tauri-bleng-<v>.tgz` 只提供 `@blengine/tauri-bleng` guest，内含生成类型。完整接入还需从同版本 Git 标签或本地路径引入 [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/Cargo.toml)，选定后端（Apple 启用 `apple-backend`，Android 自动链接）并授予所需的 Tauri ACL 权限。插件不使用移动端 UniFFI 二进制。
+- `bleng-tauri-<v>.tgz` 只提供 `@blengine/tauri` guest，内含生成类型。完整接入还需从同版本 Git 标签或本地路径引入 [`tauri-plugin-bleng`](../../../integrations/tauri-plugin-bleng/Cargo.toml)，选定后端（Apple 启用 `apple-backend`，Android 自动链接）并授予所需的 Tauri ACL 权限。插件不使用移动端 UniFFI 二进制。
 - **冻结后**，Rust 插件与 JS guest 在 crates.io 和 npm 的双源发布仍需独立评审。
 
 ## 4. `dist/` 当前交付形态
 
 `package::all` 生成 RN、Tauri guest 两个 npm 包和 `flutter_bleng`。`package::maven` 与 `package::apple` 分别准备 `bleng-android` 仓库和 `bleng-apple` 测试工程。`package::release` 从后者只导出 XCFramework ZIP。
 
-> **历史测量**　`0.0.1` 的 `@blengine/bleng-core`、`@blengine/react-native-bleng` 和 `@blengine/tauri-bleng` 分别约为 4.3 KB、201 KB 和 8.9 KB，`dev.blengine:bleng:0.0.1` AAR 约为 3.3 MB。
+> **历史测量**　`0.0.1` 的 `@blengine/bleng-core`、`@blengine/react-native` 和 `@blengine/tauri` 分别约为 4.3 KB、201 KB 和 8.9 KB，`dev.blengine:bleng:0.0.1` AAR 约为 3.3 MB。
 
 ## 5. 明确不做
 

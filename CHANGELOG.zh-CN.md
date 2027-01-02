@@ -12,6 +12,12 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+### 变更
+
+- 统一跨端 npm 包 ID 与 GitHub Release 发布归档命名：将 `@blengine/react-native-bleng` 重命名为 `@blengine/react-native`（发布归档 `bleng-react-native-<v>.tgz`），将 `@blengine/tauri-bleng` 重命名为 `@blengine/tauri`（发布归档 `bleng-tauri-<v>.tgz`），所有发布归档统一对齐 `<产品>-<平台>` 规范（`BlengFfiNative-<v>.xcframework.zip`、`bleng-android-maven-<v>.tar.gz`、`bleng-react-native-<v>.tgz`、`bleng-tauri-<v>.tgz`、`flutter_bleng-<v>.tar.gz`、`bleng-desktop-<v>-macos-arm64.tar.gz`）。
+
 ## [0.6.0] - 2026-12-31
 
 ### 新增

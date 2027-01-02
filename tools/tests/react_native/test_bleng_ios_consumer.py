@@ -17,13 +17,13 @@ from tools.react_native import ios_device_build
 def _seed_formal_tree(root: Path) -> dict[str, Path]:
     host = root / "tests/consumers/react-native-bleng"
     ios = host / "ios"
-    pkg = host / "node_modules/@blengine/react-native-bleng"
+    pkg = host / "node_modules/@blengine/react-native"
     staged = root / ".work/staged/apple-bleng"
     files = {
         ios / "BlengHost.xcodeproj/project.pbxproj": "// project\n",
         ios / "BlengHostNativeTests/BlengHostNativeTests.swift": "import XCTest\n",
         pkg / "package.json": json.dumps(
-            {"name": "@blengine/react-native-bleng", "version": "0.2.0"}
+            {"name": "@blengine/react-native", "version": "0.2.0"}
         ),
         pkg
         / "Package.swift": 'let package = Package(name: "BlengReactNative", targets: [.binaryTarget(name: "BlengFfiNative", path: "apple/BlengFfiNative.xcframework"), .target(name: "BlengReactNative", dependencies: [.product(name: "ReactHeaders", package: "ReactNative")])])\n',

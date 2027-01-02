@@ -120,8 +120,8 @@ BLEngine 是以 Rust 为核心的跨平台 BLE Central。应用使用统一的 a
 
 | 公开归档 | 包标识或目标 | 边界 |
 |---|---|---|
-| `react-native-bleng-<v>.tgz` | `@blengine/react-native-bleng` | TS API、ubrn 生成的 TS/C++ JSI 绑定、双端桥接和 SwiftPM 装配 |
-| `tauri-bleng-<v>.tgz` | `@blengine/tauri-bleng` | 仅含 JS guest 及随包生成类型，无 `@blengine/bleng-core` 传递依赖 |
+| `react-native-bleng-<v>.tgz` | `@blengine/react-native` | TS API、ubrn 生成的 TS/C++ JSI 绑定、双端桥接和 SwiftPM 装配 |
+| `tauri-bleng-<v>.tgz` | `@blengine/tauri` | 仅含 JS guest 及随包生成类型，无 `@blengine/bleng-core` 传递依赖 |
 | `flutter_bleng-<v>.tar.gz` | `flutter_bleng` | Dart FFI 插件、`uniffi-dart` 生成绑定及 `hook/build.dart`，覆盖 iOS、Android、macOS |
 | `bleng-android-maven-<v>.tar.gz` | `dev.blengine:bleng` | RN 与 Flutter 共用的 Maven 仓库，单个精简 AAR 含 Java 接缝、生命周期支持及 `libbleng_ffi.so` |
 | `BlengFfiNative-<v>.xcframework.zip` | `BlengFfiNative` | RN iOS 与 Flutter iOS、macOS 的 SwiftPM 清单引用同一静态二进制及校验和 |

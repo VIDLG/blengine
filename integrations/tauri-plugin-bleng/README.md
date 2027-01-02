@@ -21,7 +21,7 @@ The JavaScript surface (every command, lane, event, failure and type) is documen
 `tools/tests/tauri/test_api_docs.py`.
 
 ```ts
-import * as bleng from "@blengine/tauri-bleng";
+import * as bleng from "@blengine/tauri";
 
 await bleng.initialize();
 const scan = await bleng.beginScan();
@@ -61,7 +61,7 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 The published `v0.3.0` assets stay unchanged. Starting with the next release, use both parts
 from the same version.
 
-1. Install `tauri-bleng-<v>.tgz` in the frontend as `@blengine/tauri-bleng` alongside its
+1. Install `tauri-bleng-<v>.tgz` in the frontend as `@blengine/tauri` alongside its
    `@tauri-apps/api` peer. The archive contains only the guest and bundles its generated types.
    It has no transitive dependency on `@blengine/bleng-core`.
 2. Add `tauri-plugin-bleng` to the host's Cargo dependencies from the matching Git tag or the
@@ -73,7 +73,7 @@ from the same version.
    explicitly if the webview must shut down the owner.
 
 For development, `pixi run just package::tauri-guest` packs `guest-js/` into
-`dist/@blengine/tauri-bleng/<version>/blengine-tauri-bleng-<version>.tgz`. The dashboard uses
+`dist/@blengine/tauri/<version>/blengine-tauri-<version>.tgz`. The dashboard uses
 checkout source aliases. The [release layout](../../docs/research/integrations/packaging.md)
 keeps the package ID and drops the pnpm filename prefix on export.
 
@@ -132,7 +132,7 @@ lane, while a Tauri plugin is already inside the process.
 
 ```mermaid
 flowchart LR
-    Web["@blengine/tauri-bleng"] -->|"ACL commands"| Cmd["tauri-plugin-bleng"]
+    Web["@blengine/tauri"] -->|"ACL commands"| Cmd["tauri-plugin-bleng"]
     Cmd -->|"direct Rust calls"| Eng["L2: crates/bleng"]
     Cmd -.->|"Android setup"| Kt["BlengPlugin + Seam"]
     Eng --> Core["L0: bleng-core"]

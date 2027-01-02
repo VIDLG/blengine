@@ -44,7 +44,7 @@ Both platform backends depend strictly on L0 (`crates/bleng-core` and `crates/bl
 The three frameworks use these integration boundaries.
 
 - **Tauri (`integrations/tauri-plugin-bleng`):** `#[tauri::command]` + `bleng-core` DTOs (ts-rs
-  generated) + `@blengine/tauri-bleng`. Commands are scoped to the active window/session, expose
+  generated) + `@blengine/tauri`. Commands are scoped to the active window/session, expose
   batched pulls (`scan_next_batch`, `subscription_next_batch`) and explicit local `detach_*`, and
   separate `shutdown` into an opt-in admin permission (`bleng:allow-shutdown` / `bleng:admin`).
 - **React Native and Flutter** share the `bleng_core` and `bleng_ffi` UniFFI components. RN uses

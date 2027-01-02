@@ -16,9 +16,9 @@ class Archive:
 
 
 REACT_NATIVE = Archive(
-    "@blengine/react-native-bleng", "npm", "react-native-bleng-{version}.tgz"
+    "@blengine/react-native", "npm", "bleng-react-native-{version}.tgz"
 )
-TAURI = Archive("@blengine/tauri-bleng", "npm", "tauri-bleng-{version}.tgz")
+TAURI = Archive("@blengine/tauri", "npm", "bleng-tauri-{version}.tgz")
 FLUTTER = Archive("flutter_bleng", "pub", "flutter_bleng-{version}.tar.gz")
 ANDROID = Archive("bleng-android", "maven", "bleng-android-maven-{version}.tar.gz")
 APPLE = Archive(

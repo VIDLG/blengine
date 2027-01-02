@@ -310,7 +310,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
 
       <div id="tab-rn" class="tab-pane active">
         <div class="code-bar">
-          <span><code>@blengine/react-native-bleng</code> (ubrn JSI · iOS &amp; Android)</span>
+          <span><code>@blengine/react-native</code> (ubrn JSI · iOS &amp; Android)</span>
           <div class="code-links">
             <a href="{REPO_URL}/blob/main/integrations/react-native-bleng/API.md">API.md</a>
             <a href="{REPO_URL}/blob/main/integrations/react-native-bleng/API.zh.md">API.zh.md</a>
@@ -336,7 +336,7 @@ def render_index_html(version: str, *, has_typedoc: bool) -> str:
 
       <div id="tab-tauri" class="tab-pane">
         <div class="code-bar">
-          <span><code>@blengine/tauri-bleng</code> + <code>tauri-plugin-bleng</code> (macOS, iOS &amp; Android)</span>
+          <span><code>@blengine/tauri</code> + <code>tauri-plugin-bleng</code> (macOS, iOS &amp; Android)</span>
           <div class="code-links">
             <a href="{REPO_URL}/blob/main/integrations/tauri-plugin-bleng/API.md">API.md</a>
             <a href="{REPO_URL}/blob/main/integrations/tauri-plugin-bleng/API.zh.md">API.zh.md</a>

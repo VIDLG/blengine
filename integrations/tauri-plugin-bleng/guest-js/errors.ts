@@ -1,7 +1,7 @@
 import type { Failure, FailureDomain, PlatformErrorDetails } from "./types";
 
 /**
- * Structured error thrown by `@blengine/tauri-bleng` commands and validation.
+ * Structured error thrown by `@blengine/tauri` commands and validation.
  *
  * Extends `Error` so stack traces and error boundaries work out of the box while implementing
  * {@link Failure} (`domain`, `code`, `message`, optional `platform`).

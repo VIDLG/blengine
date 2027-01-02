@@ -2,12 +2,12 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-基于 [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.zh-CN.md) 与 `@blengine/tauri-bleng` 的最小 Tauri 2 示例应用：一个桌面窗口、一个进程内 `Bleng` Owner，以及位于 `ui/` 下短小易读的独立前端（仅演示初始化、扫描、连接、断开与退出时资源归零）。完整 JS 接口手册见 [`API.zh.md`](../../integrations/tauri-plugin-bleng/API.zh.md)。
+基于 [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.zh-CN.md) 与 `@blengine/tauri` 的最小 Tauri 2 示例应用：一个桌面窗口、一个进程内 `Bleng` Owner，以及位于 `ui/` 下短小易读的独立前端（仅演示初始化、扫描、连接、断开与退出时资源归零）。完整 JS 接口手册见 [`API.zh.md`](../../integrations/tauri-plugin-bleng/API.zh.md)。
 
 | 目录 | 职责区分 |
 |---|---|
 | `examples/tauri-quickstart`（本目录） | 面向接入者的最小用法示例（深色主题窗口，不含 `--scene` 参数，也不嵌入任何自动化测试计划） |
-| `examples/tauri-quickstart/ui` | 示例自有前端（React 19 + Astryx/StyleX + React Compiler，直接引用 `@blengine/tauri-bleng`） |
+| `examples/tauri-quickstart/ui` | 示例自有前端（React 19 + Astryx/StyleX + React Compiler，直接引用 `@blengine/tauri`） |
 | [`tests/consumers/tauri-bleng`](../../tests/consumers/tauri-bleng/README.zh-CN.md) | 自动化测试工作台（嵌入 `frontends/dashboard` 固定视口机器面，承载桌面与移动端自动化场景） |
 | [`integrations/tauri-plugin-bleng`](../../integrations/tauri-plugin-bleng/README.zh-CN.md) | 两个应用共同消费的 Tauri 2 插件与前端包 |
 

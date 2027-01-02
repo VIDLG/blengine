@@ -61,7 +61,7 @@ RN 与 Flutter 共用预编译二进制，集成方无需安装 Rust 或 NDK。�
 1. 每个 npm 包用 `files` 白名单排除维护者工具与缓存（例如 `integrations/react-native-bleng` 的 `scripts/`、`ubrn.config.yaml`、`ubrn.uniffi.toml`、`site/`、`android/.cxx`、`android/.gradle`、`apple/` symlink 均在白名单之外）。[RN 白名单](../../../integrations/react-native-bleng/package.json) 中的 `BlengReactNative.podspec` 仅供 CLI 自动链接发现，iOS 构建使用 SwiftPM。
 2. `tools/packaging/dist.py` 解包后检查构建文件（`Package.swift` / `.gradle` / `.kts` / `.json` / `.pom` / `.module` / `CMakeLists.txt`），拒绝指向开发机或仓库的路径。检查范围包括 `/Users/`、`/home/`、`/private/var/folders/`、`C:\Users\`、`.work/`、`/../../`。
 3. 打包 `maven` / `swiftpm` 时自动过滤 `.DS_Store`、`__MACOSX`、`.AppleDouble`、`.swiftpm`、`.build`、`build`，以及内部 staging 指纹/标记（`.bleng-fingerprint.json`、`*.flavor`）。
-4. `@blengine/bleng-core` 是 wire 与 dashboard 共用的内部 TS 源码。`@blengine/bleng-wire` 定义守护进程与 dashboard 间的协议。两个内部包都没有单独的打包任务。`pixi run just binding::shared-js-update` 从 `crates/bleng-core/ts/index.ts` 生成 `integrations/tauri-plugin-bleng/guest-js/core-types.ts`，由 `binding::shared-js-check` 检查。`@blengine/tauri-bleng` 随包携带该文件，无 core 传递依赖。
+4. `@blengine/bleng-core` 是 wire 与 dashboard 共用的内部 TS 源码。`@blengine/bleng-wire` 定义守护进程与 dashboard 间的协议。两个内部包都没有单独的打包任务。`pixi run just binding::shared-js-update` 从 `crates/bleng-core/ts/index.ts` 生成 `integrations/tauri-plugin-bleng/guest-js/core-types.ts`，由 `binding::shared-js-check` 检查。`@blengine/tauri` 随包携带该文件，无 core 传递依赖。
 
 ## 3. `dist/` 输出目录与交付物清单
 
@@ -69,11 +69,11 @@ RN 与 Flutter 共用预编译二进制，集成方无需安装 Rust 或 NDK。�
 
 ```text
 dist/
-  @blengine/react-native-bleng/<version>/  # kind: npm（RN ubrn JSI 桥，不含原生大二进制）
-    blengine-react-native-bleng-<version>.tgz
+  @blengine/react-native/<version>/  # kind: npm（RN ubrn JSI 桥，不含原生大二进制）
+    blengine-react-native-<version>.tgz
     manifest.json
-  @blengine/tauri-bleng/<version>/         # kind: npm（Tauri guest 与生成类型）
-    blengine-tauri-bleng-<version>.tgz
+  @blengine/tauri/<version>/         # kind: npm（Tauri guest 与生成类型）
+    blengine-tauri-<version>.tgz
     manifest.json
   flutter_bleng/<version>/                  # kind: pub（Flutter Dart FFI 插件）
     flutter_bleng-<version>.tar.gz
@@ -88,8 +88,8 @@ dist/
     bleng-desktop-<v>-macos-arm64.tar.gz
     manifest.json
   release/<version>/
-    react-native-bleng-<v>.tgz
-    tauri-bleng-<v>.tgz
+    bleng-react-native-<v>.tgz
+    bleng-tauri-<v>.tgz
     flutter_bleng-<v>.tar.gz
     bleng-android-maven-<v>.tar.gz
     BlengFfiNative-<v>.xcframework.zip
@@ -140,7 +140,7 @@ Tauri 归档只含 guest。宿主还需从同版本 Git 标签或对应源码路
 
 | 生态 | 社区官方标准形态 | BLEngine 当前状态与发布前收口项 |
 |---|---|---|
-| **Tauri v2 插件** | 1. Rust 侧 `tauri-plugin-<name>` 发到 **crates.io**（`build.rs` 经 `tauri_plugin::Builder::new(&commands).android_path("android").build()` 自动把 `android/` Gradle 子工程和 ACL 权限表随 crate 分发）。<br>2. JS 侧 `@scope/plugin-<name>` 发到 **npm**，通常发布编译后的 `dist/`（ESM + `.d.ts`）。 | 1. [Rust 插件](../../../integrations/tauri-plugin-bleng/Cargo.toml) 通过 `build.rs` 注册 `android/` 并根据 `commands.txt` 生成 ACL。[Android 子工程](../../../integrations/tauri-plugin-bleng/android/build.gradle.kts) 缺少 Java 接缝源码时会中止构建。<br>2. 冻结前维持 `publish = false`（按 git tag/path 消费）。发布到 crates.io 前需把内部 `crates/*` 与 `backends/*` 依赖补齐版本坐标。<br>3. JS 侧 `@blengine/tauri-bleng` 当前在 `dist/` 中以 TS 源码形式分发（由消费方打包器转译）。正式发 npm 前建议增加编译步骤输出 ESM + `.d.ts`。 |
+| **Tauri v2 插件** | 1. Rust 侧 `tauri-plugin-<name>` 发到 **crates.io**（`build.rs` 经 `tauri_plugin::Builder::new(&commands).android_path("android").build()` 自动把 `android/` Gradle 子工程和 ACL 权限表随 crate 分发）。<br>2. JS 侧 `@scope/plugin-<name>` 发到 **npm**，通常发布编译后的 `dist/`（ESM + `.d.ts`）。 | 1. [Rust 插件](../../../integrations/tauri-plugin-bleng/Cargo.toml) 通过 `build.rs` 注册 `android/` 并根据 `commands.txt` 生成 ACL。[Android 子工程](../../../integrations/tauri-plugin-bleng/android/build.gradle.kts) 缺少 Java 接缝源码时会中止构建。<br>2. 冻结前维持 `publish = false`（按 git tag/path 消费）。发布到 crates.io 前需把内部 `crates/*` 与 `backends/*` 依赖补齐版本坐标。<br>3. JS 侧 `@blengine/tauri` 当前在 `dist/` 中以 TS 源码形式分发（由消费方打包器转译）。正式发 npm 前建议增加编译步骤输出 ESM + `.d.ts`。 |
 | **React Native 原生/Rust 插件（`ubrn`）** | 1. **npm 包**携带 TS API + 生成的 `cpp/` JSI glue + `ios/` ObjC++ 桥 + `android/` Gradle/CMake 脚本 + `Package.swift`（RN 0.89+ SwiftPM autolinking），**不携带源码 Rust 工具链依赖**。<br>2. Android 通过 Maven 坐标 `dev.blengine:bleng` 解析预编译 AAR，iOS 通过 SwiftPM `.binaryTarget(url:, checksum:)` 引用 GitHub Release 上的 `.xcframework.zip`。 | 1. npm `files` 已干净收口（无缓存、无维护者脚本、无二进制），已补齐 `types` / `sideEffects` / `repository` 社区标准字段。`android/build.gradle` 自动从 `dev.blengine:bleng` AAR 解出 `jni/` 给 CMake 链接。<br>2. 发布清单与校验和的生成和核对见 §3.1。 |
 
 ## 5. `.work/` 本地缓存治理规则

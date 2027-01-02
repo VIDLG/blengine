@@ -69,7 +69,7 @@ def react_native_types() -> Path:
 # host's native RSD export because this paths map replaces the example's rather than merging it.
 def resolutions() -> dict[str, Path]:
     return {
-        "@blengine/react-native-bleng": PACKAGE_SOURCE,
+        "@blengine/react-native": PACKAGE_SOURCE,
         "react": HOST_NODE_MODULES / "@types/react/index.d.ts",
         "react-native": react_native_types(),
         "react-strict-dom": HOST_NODE_MODULES

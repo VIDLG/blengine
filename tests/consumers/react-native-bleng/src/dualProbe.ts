@@ -1,7 +1,7 @@
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { createBlengCentral } from '@blengine/react-native'
 import type {
   BlengConnection, BlengGattCharacteristic, BlengOperation, BlengPeripheral, BlengScan,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import { formatPlainHex, resolveDeclaredGattTarget } from '@blengine/scene-contract'
 import type { DualProbeTarget } from './probeTarget'
 import type { HarnessPlan } from './sceneRunner'

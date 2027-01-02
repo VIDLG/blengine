@@ -4,8 +4,8 @@ import {
   type NotificationEvent,
   type ScanEvent,
   type StartView,
-} from "@blengine/tauri-bleng";
-import * as bleng from "@blengine/tauri-bleng";
+} from "@blengine/tauri";
+import * as bleng from "@blengine/tauri";
 
 import { acceptsGatt, invalidateGatt, newerResourceId, type GattEpoch } from "@/gattEpoch";
 import {
@@ -35,11 +35,11 @@ function decodeBase64(encoded: string): Uint8Array {
 /**
  * The Tauri carrier for **this sample's frame-based dashboard**.
  *
- * The plugin's public surface is typed (`@blengine/tauri-bleng`): a promise per BLE fact and a callback
+ * The plugin's public surface is typed (`@blengine/tauri`): a promise per BLE fact and a callback
  * per lane. The dashboard predates it and speaks the daemon's frames, so this file is the only
  * place that translates one into the other — and it exists *here*, in the sample, precisely
  * because it is not part of the adapter's contract. A real Tauri app built on the plugin would
- * call `@blengine/tauri-bleng` directly and never synthesise a frame.
+ * call `@blengine/tauri` directly and never synthesise a frame.
  *
  * It also demonstrates that the two carriers are one product: the browser talks to the daemon
  * over a WebSocket, the window talks to the plugin, and the components see the same reducer.

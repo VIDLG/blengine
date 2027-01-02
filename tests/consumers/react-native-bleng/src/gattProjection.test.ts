@@ -1,6 +1,6 @@
 import type {
   BlengCharacteristicProperties, BlengGattCharacteristic, BlengGattService, BlengGattSession,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import { GATT_ADDRESSABLE_LIMIT, projectGatt } from './gattProjection'
 import { mockGattSession } from './mockGattSession'
 

@@ -14,7 +14,7 @@ report:
 - `react-native-ble-plx` 3.5.1
 - `react-native-ble-manager` 12.5.3
 - `react-native-ble-nitro` 1.15.1
-- `@blengine/react-native-bleng`: current `ubrn` API; use [`API.md`](../../../integrations/react-native-bleng/API.md)
+- `@blengine/react-native`: current `ubrn` API; use [`API.md`](../../../integrations/react-native-bleng/API.md)
   for the authoritative signatures.
 
 The competitor blocks are representative TypeScript call shapes, not copied application recipes. Check

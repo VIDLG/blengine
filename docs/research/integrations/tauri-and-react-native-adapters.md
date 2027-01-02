@@ -22,8 +22,8 @@ Both JS APIs pull events through `nextEvent` or `events()` and expose `isBlengEr
 `FailureDomain` and `OperationFailure`. The [engine](../../../crates/bleng/src/failure.rs) maps
 errors to those records for both adapters and [Flutter](../../../integrations/flutter-bleng/API.md).
 
-Starting with the release after `v0.3.0`, `tauri-bleng-<v>.tgz` bundles the generated types
-for `@blengine/tauri-bleng`. `binding::shared-js-update` generates the guest's `core-types.ts`
+Starting with the release after `v0.3.0`, `bleng-tauri-<v>.tgz` bundles the generated types
+for `@blengine/tauri`. `binding::shared-js-update` generates the guest's `core-types.ts`
 from `crates/bleng-core/ts/index.ts`. This keeps `@blengine/bleng-core` internal to the wire
 schema and dashboard, with no transitive guest dependency. The published `v0.3.0` assets stay
 unchanged.

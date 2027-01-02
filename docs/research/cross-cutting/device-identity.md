@@ -122,7 +122,7 @@ const { connection } = await requireAccepted(peripheral.beginConnect()).wait(5_0
 
 - **ABI 变更**：`BleHub` 的 `DeviceRecord`（`crates/blehub/src/contract/commands.rs`）→ supervisor 的
   foreign record → 三个投影：RN（Nitro spec + 生成 types）、Tauri（plugin 的 `devices_query` 记录 +
-  `@blengine/tauri-bleng` TS）、desktop（daemon 的 `ClientRequest`/`ServerFrame` + `bleng-protocol` 的
+  `@blengine/tauri` TS）、desktop（daemon 的 `ClientRequest`/`ServerFrame` + `bleng-protocol` 的
   `ts/`）。桌面线现在直接用契约的 `DeviceRecord`（`blehub` 的 `wire` feature 给 serde），没有
   第二份 `DeviceDto` 要同步；新增字段会自动出现在 `ts/` 生成物里。
   9 份快照与 `ts/` 生成物都会变；按仓库规则这是一次**已评审的 ABI 变更**，不能为了过门禁直接

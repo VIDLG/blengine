@@ -21,7 +21,7 @@
       "react": ["./node_modules/@types/react/index.d.ts"],
       "react/*": ["./node_modules/@types/react/*"],
       "react-strict-dom": ["./node_modules/react-strict-dom/dist/web/index.d.ts"],
-      "@blengine/tauri-bleng": ["../../integrations/tauri-plugin-bleng/guest-js/index.ts"],
+      "@blengine/tauri": ["../../integrations/tauri-plugin-bleng/guest-js/index.ts"],
       "@blengine/bleng-core": ["../../crates/bleng-core/ts/index.ts"],
       "@blengine/bleng-wire": ["../../crates/bleng-wire/ts/index.ts"],
       "@blengine/scene-contract": ["../scene-contract/index.ts"],

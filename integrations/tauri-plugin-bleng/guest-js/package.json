@@ -1,6 +1,6 @@
 {
-  "name": "@blengine/tauri-bleng",
-  "version": "0.6.0",
+  "name": "@blengine/tauri",
+  "version": "0.7.0",
   "license": "MIT",
   "private": true,
   "type": "module",

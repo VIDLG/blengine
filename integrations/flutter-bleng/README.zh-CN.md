@@ -43,7 +43,7 @@ flowchart TD
     FFI --> SEAM
 ```
 
-`flutter_bleng` 与 `@blengine/react-native-bleng` 共享**完全相同的 Rust 内核与单一跨语言原生镜像（`crates/bleng-ffi`）**，不在 Dart 或原生插件层维护第二套蓝牙状态机，也不通过 `MethodChannel` 转发任何蓝牙业务字节：
+`flutter_bleng` 与 `@blengine/react-native` 共享**完全相同的 Rust 内核与单一跨语言原生镜像（`crates/bleng-ffi`）**，不在 Dart 或原生插件层维护第二套蓝牙状态机，也不通过 `MethodChannel` 转发任何蓝牙业务字节：
 
 - **单一原生 FFI 镜像（`crates/bleng-ffi`）**：通过 UniFFI `0.32.2` 严格导出 `bleng_core`（纯值 DTO）与 `bleng_ffi`（`Central` 会话门面及各域能力句柄）。
 - **`dart:ffi` 零通道直连**：所有 BLE 命令提交、GATT 特征/描述符读写以及批量流拉取（`nextObservations`，单次跨越最多拉取 64 条缓存广播或通知以抵御 UI Isolate 短暂繁忙）均在 Dart 内直接通过 `dart:ffi` 调用 `libbleng_ffi`，绑定代码由锁定的 [`VIDLG/uniffi-dart`](../../tools/uniffi-dart/README.zh-CN.md) 生成并检入 `lib/src/generated/`。
@@ -59,7 +59,7 @@ flowchart TD
 
 | 目标平台 | 消费的原生产物 | 本地仓库前置构建命令 |
 |---|---|---|
-| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.6.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
+| **Android** (minSdk 31) | 本地 Maven 仓库中的 `dev.blengine:bleng:0.7.0` AAR（`.work/staged/android-bleng-maven`） | `pixi run just ffi::android-bleng-build` |
 | **iOS 与 macOS** | SwiftPM 二进制目标 `apple/BlengFfiNative.xcframework`，相对于各自的 `Package.swift` | `pixi run just ffi::apple-bleng-package && pixi run python -m tools.react_native.stage_apple` |
 
 > Apple 侧（iOS / macOS）全面采用 **Swift Package Manager**（`ios/flutter_bleng/Package.swift` 与 `macos/flutter_bleng/Package.swift`，要求 Flutter `>= 3.44.0`），已彻底移除 CocoaPods。发布态可通过 `just package::flutter-spm-manifest` 渲染 `url:` + `checksum:` 清单。

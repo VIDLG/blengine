@@ -5,11 +5,11 @@ set working-directory := "../.."
 dist_root := env_var_or_default("BLENG_DIST", justfile_directory() + "/dist")
 default_tag := "v" + trim(read(justfile_directory() + "/VERSION"))
 
-# Pack `@blengine/react-native-bleng` into `dist/` and verify it.
+# Pack `@blengine/react-native` into `dist/` and verify it.
 rn:
     python -m tools.packaging.dist npm integrations/react-native-bleng --dist {{ quote(dist_root) }}
 
-# Pack `@blengine/tauri-bleng` guest with its verified package-local TypeScript projection.
+# Pack `@blengine/tauri` guest with its verified package-local TypeScript projection.
 tauri-guest:
     python -m tools.abi.shared_js check
     python -m tools.packaging.dist npm integrations/tauri-plugin-bleng/guest-js --dist {{ quote(dist_root) }}

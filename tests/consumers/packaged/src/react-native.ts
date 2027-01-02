@@ -7,12 +7,12 @@ import {
   isBlengError,
   isBlengTimeout,
   run,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import type {
   BlengAdapterState,
   BlengOperation,
   BlengScanOptions,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 
 const adapterState: BlengAdapterState = 'poweredOn'
 const scanOptions: BlengScanOptions = { serviceUuids: [], allowDuplicates: false }

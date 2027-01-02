@@ -3,7 +3,7 @@
 [English](README.md) · [简体中文](README.zh-CN.md)
 
 Self-contained downstream test workbench and physical-device RF host for
-[`@blengine/react-native-bleng`](../../../integrations/react-native-bleng/README.md). It consumes
+[`@blengine/react-native`](../../../integrations/react-native-bleng/README.md). It consumes
 the formal package boundary and staged native binary channels (`BlengFfiNative.xcframework` on iOS,
 `dev.blengine:bleng` AAR on Android) without touching internal Rust crates or retired probes.
 

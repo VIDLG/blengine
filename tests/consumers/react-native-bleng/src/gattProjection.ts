@@ -4,7 +4,7 @@ import type {
   BlengGattDescriptor,
   BlengGattSession,
   BlengServiceKind,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 import {
   GATT_ADDRESSABLE_LIMIT,
   GATT_DESCRIPTOR_LIMIT,

@@ -304,7 +304,7 @@ def render() -> str:
             lines.append("- 联合/别名：" + "、".join(f"`{alias}`" for alias in aliases))
         lines.append("")
     lines += [
-        "入口标识（D9）：包名 `@blengine/react-native-bleng`、`createBlengCentral()`、",
+        "入口标识（D9）：包名 `@blengine/react-native`、`createBlengCentral()`、",
         "`getBlengCentral()`、`BlengProvider`、`BlengCentral`。",
         "JS 便利面（`src/index.ts` 的非规格再导出，冻结时一并算）：",
     ]

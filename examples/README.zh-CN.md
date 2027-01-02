@@ -8,8 +8,8 @@
 |---|---|---|---|
 | [`mcp/`](mcp/README.zh-CN.md) | [DeepSeek Harness](mcp/deepseek-harness/README.zh-CN.md) · [Zed Agent](mcp/zed/README.zh-CN.md) | MCP stdio | 启动 `bleng-desktop mcp`，进行被动扫描、限定服务的 GATT 操作或显式选择离线演示。 |
 | [`rust-client/`](rust-client/README.zh-CN.md) | `bleng-client` | Unix | 通过 Socket 查询已有守护进程，不另开 BLE owner。 |
-| [`tauri-quickstart/`](tauri-quickstart/README.zh-CN.md) | `@blengine/tauri-bleng` + `tauri-plugin-bleng` | macOS + iOS + Android | 最小单窗口 Tauri 2 应用，自带精简独立前端 `ui/`（扫描、连接、断开与退出资源归零检查） |
-| [`react-native-bleng-quickstart/`](react-native-bleng-quickstart/README.zh-CN.md) | `@blengine/react-native-bleng` | iOS + Android | 符合 React Compiler 规范的最小 React Native 示例页（扫描 → 连接 → 发现 GATT → 读取 → 订阅 → 断开 → 关闭） |
+| [`tauri-quickstart/`](tauri-quickstart/README.zh-CN.md) | `@blengine/tauri` + `tauri-plugin-bleng` | macOS + iOS + Android | 最小单窗口 Tauri 2 应用，自带精简独立前端 `ui/`（扫描、连接、断开与退出资源归零检查） |
+| [`react-native-bleng-quickstart/`](react-native-bleng-quickstart/README.zh-CN.md) | `@blengine/react-native` | iOS + Android | 符合 React Compiler 规范的最小 React Native 示例页（扫描 → 连接 → 发现 GATT → 读取 → 订阅 → 断开 → 关闭） |
 | [`flutter-bleng-quickstart/`](flutter-bleng-quickstart/README.zh-CN.md) | `flutter_bleng` | Android + iOS + macOS | 最小 Flutter 应用，演示通过 `createBlengCentral()` 直接走 `dart:ffi` 完成初始化、有界扫描拉取、停止与会话关闭 |
 
 ## 分层与边界约束

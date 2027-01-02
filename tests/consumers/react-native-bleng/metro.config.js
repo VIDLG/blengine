@@ -11,7 +11,7 @@ module.exports = mergeConfig(getDefaultConfig(__dirname), {
   resolver: {
     blockList: [moduleRoot, workbenchRoot].map(root => new RegExp(`${root}/node_modules/.*`)),
     extraNodeModules: {
-      '@blengine/react-native-bleng': moduleRoot,
+      '@blengine/react-native': moduleRoot,
       '@blengine/scene-contract': sceneContractRoot,
       '@blengine/workbench-ui': workbenchRoot,
       'react-strict-dom': path.join(hostNodeModules, 'react-strict-dom'),

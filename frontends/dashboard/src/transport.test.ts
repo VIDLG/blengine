@@ -8,7 +8,7 @@ import { defaultTransport, isTauri, webSocketTransport } from "./transport";
 /**
  * The Tauri half of the sample's transport contract.
  *
- * The plugin's own surface is typed (`@blengine/tauri-bleng`); `src/tauri.ts` is the sample-level
+ * The plugin's own surface is typed (`@blengine/tauri`); `src/tauri.ts` is the sample-level
  * adapter that folds typed answers back into this dashboard's frames. These tests drive it
  * through a stubbed `window.__TAURI_INTERNALS__`, so the real `@tauri-apps/api` code path runs
  * (command name composition, argument shape, channel plumbing) without a webview.

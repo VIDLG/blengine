@@ -13,7 +13,7 @@ module.exports = {
     }],
   },
   moduleNameMapper: {
-    '^@blengine/tauri-bleng$': '<rootDir>/../../../integrations/tauri-plugin-bleng/guest-js/index.ts',
+    '^@blengine/tauri$': '<rootDir>/../../../integrations/tauri-plugin-bleng/guest-js/index.ts',
     '^@tauri-apps/api/core$': '<rootDir>/../packaged/src/native/tauri-api.mock.ts',
   },
 }

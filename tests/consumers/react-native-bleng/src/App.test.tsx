@@ -2,15 +2,15 @@ import React from 'react'
 import { act, fireEvent, render, screen, userEvent, within } from '@testing-library/react-native'
 import { Keyboard } from 'react-native'
 import * as safeAreaContext from 'react-native-safe-area-context'
-import { BlengOperationError, createBlengCentral } from '@blengine/react-native-bleng'
-import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native-bleng'
+import { BlengOperationError, createBlengCentral } from '@blengine/react-native'
+import type { BlengAdapterSnapshot, BlengCentral } from '@blengine/react-native'
 import App from './App'
 import { clearHarnessRegistry } from './sceneHarnessRegistry'
 
 // Only the native factory is replaced: the pure-JS operation/error layer is the real one,
 // so the App's own error and ledger text is exercised exactly as it ships.
-jest.mock('@blengine/react-native-bleng', () => ({
-  ...jest.requireActual('@blengine/react-native-bleng'),
+jest.mock('@blengine/react-native', () => ({
+  ...jest.requireActual('@blengine/react-native'),
   createBlengCentral: jest.fn(),
 }))
 

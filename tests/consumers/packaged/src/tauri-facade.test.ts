@@ -7,8 +7,8 @@ import {
   beginSubscription,
   isBlengTimeout,
   run,
-} from '@blengine/tauri-bleng'
-import type { Failure, ScanFiltersInput } from '@blengine/tauri-bleng'
+} from '@blengine/tauri'
+import type { Failure, ScanFiltersInput } from '@blengine/tauri'
 import contract from '../../../../testkits/facade-contract.json'
 
 jest.mock('@tauri-apps/api/core', () => ({ invoke: jest.fn() }))

@@ -1,4 +1,4 @@
-//! Wire/IPC projection helpers shared by Tauri (`@blengine/tauri-bleng`), front ends, and the
+//! Wire/IPC projection helpers shared by Tauri (`@blengine/tauri`), front ends, and the
 //! local daemon wire (`bleng-wire`), without pulling in daemon conversation frames.
 
 use base64::Engine as _;

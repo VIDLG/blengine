@@ -1,6 +1,6 @@
 # ubrn 桥：分层、时序与关键点
 
-本文说明 `@blengine/react-native-bleng` 的原生面：React Native 的 TurboModule 体系如何把它拉起，胶水文件各自负责什么，以及哪些边界不能挪。Android 与 iOS 用的是同一条 ubrn 路径：相同的生成 C++、相同的 Rust owner，只有“把 JSI host object 写进运行时”和“引擎销毁”这两件事是平台代码（Android 的 JNI、iOS 的 ObjC++）。
+本文说明 `@blengine/react-native` 的原生面：React Native 的 TurboModule 体系如何把它拉起，胶水文件各自负责什么，以及哪些边界不能挪。Android 与 iOS 用的是同一条 ubrn 路径：相同的生成 C++、相同的 Rust owner，只有“把 JSI host object 写进运行时”和“引擎销毁”这两件事是平台代码（Android 的 JNI、iOS 的 ObjC++）。
 
 ## 1. 先建立心智模型
 

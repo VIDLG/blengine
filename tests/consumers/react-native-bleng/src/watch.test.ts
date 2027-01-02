@@ -1,4 +1,4 @@
-import type { BlengAdapterEvent, BlengEnd } from '@blengine/react-native-bleng'
+import type { BlengAdapterEvent, BlengEnd } from '@blengine/react-native'
 
 // The package barrel imports react-native at module load. Only that boundary is
 // stubbed; `watchAdapter` / `watchEnd` are the real pure-JS loops.
@@ -11,13 +11,13 @@ const resolveModule = (require as typeof require & {
 }).resolve
 const { dirname } = require('node:path') as { dirname(path: string): string }
 const consumerDirectory = dirname(resolveModule('../package.json'))
-const packageSourceDirectory = dirname(resolveModule('@blengine/react-native-bleng'))
+const packageSourceDirectory = dirname(resolveModule('@blengine/react-native'))
 for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
 }
 const { BlengOperationError, watchAdapter, watchEnd } = jest.requireActual<
-  typeof import('@blengine/react-native-bleng')
->('@blengine/react-native-bleng')
+  typeof import('@blengine/react-native')
+>('@blengine/react-native')
 
 type Step<T> = { ok: T } | { err: Error }
 

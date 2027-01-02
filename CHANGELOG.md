@@ -12,6 +12,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+### Changed
+
+- Unified npm package IDs and GitHub Release archive filenames across platforms: renamed `@blengine/react-native-bleng` to `@blengine/react-native` (`bleng-react-native-<v>.tgz`) and `@blengine/tauri-bleng` to `@blengine/tauri` (`bleng-tauri-<v>.tgz`), aligning all release deliverables to `<product>-<platform>` naming (`BlengFfiNative-<v>.xcframework.zip`, `bleng-android-maven-<v>.tar.gz`, `bleng-react-native-<v>.tgz`, `bleng-tauri-<v>.tgz`, `flutter_bleng-<v>.tar.gz`, `bleng-desktop-<v>-macos-arm64.tar.gz`).
+
 ## [0.6.0] - 2026-12-31
 
 ### Added

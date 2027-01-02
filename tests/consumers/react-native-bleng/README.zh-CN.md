@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-面向 [`@blengine/react-native-bleng`](../../../integrations/react-native-bleng/README.zh-CN.md) 的唯一自包含下游测试工作台与真机射频（RF）宿主。它严格通过公开包边界与预编译原生二进制通道（iOS `BlengFfiNative.xcframework`、Android `dev.blengine:bleng` AAR）接入，不依赖任何内部 Rust crate 或已退役的过渡探针。
+面向 [`@blengine/react-native`](../../../integrations/react-native-bleng/README.zh-CN.md) 的唯一自包含下游测试工作台与真机射频（RF）宿主。它严格通过公开包边界与预编译原生二进制通道（iOS `BlengFfiNative.xcframework`、Android `dev.blengine:bleng` AAR）接入，不依赖任何内部 Rust crate 或已退役的过渡探针。
 
 ## 架构与四层验证职责
 

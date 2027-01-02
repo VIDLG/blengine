@@ -515,7 +515,7 @@ APP_JS = """\
 """
 
 RN_SNIPPET = """\
-import { createBlengCentral } from '@blengine/react-native-bleng'
+import { createBlengCentral } from '@blengine/react-native'
 
 const central = createBlengCentral()
 const snapshot = await central.initialize()
@@ -558,7 +558,7 @@ try {
 }"""
 
 TAURI_SNIPPET = """\
-import * as bleng from '@blengine/tauri-bleng'
+import * as bleng from '@blengine/tauri'
 
 const start = await bleng.initialize()
 const scan = await bleng.beginScan({ filters: { services: ['180d'] } })

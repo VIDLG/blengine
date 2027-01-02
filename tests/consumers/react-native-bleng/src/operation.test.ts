@@ -4,7 +4,7 @@ import type {
   BlengFailureInfo,
   BlengOperation,
   BlengOperationError as RaisedOperationError,
-} from '@blengine/react-native-bleng'
+} from '@blengine/react-native'
 
 // This file is about a pure-JS layer, so the react-native boundary is stubbed the same way
 // `EngineBinding.test.ts` does it: the real package source is loaded, nothing native is.
@@ -17,7 +17,7 @@ const resolveModule = (require as typeof require & {
 }).resolve
 const { dirname } = require('node:path') as { dirname(path: string): string }
 const consumerDirectory = dirname(resolveModule('../package.json'))
-const packageSourceDirectory = dirname(resolveModule('@blengine/react-native-bleng'))
+const packageSourceDirectory = dirname(resolveModule('@blengine/react-native'))
 for (const directory of [consumerDirectory, packageSourceDirectory]) {
   jest.doMock(resolveModule('react-native', { paths: [directory] }), () => reactNativeMock)
 }
@@ -27,7 +27,7 @@ const {
   isBlengError,
   isBlengTimeout,
   run,
-} = jest.requireActual<typeof import('@blengine/react-native-bleng')>('@blengine/react-native-bleng')
+} = jest.requireActual<typeof import('@blengine/react-native')>('@blengine/react-native')
 
 const cancelled: BlengFailureInfo = {
   domain: 'operation',
