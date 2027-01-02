@@ -16,14 +16,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ### Added
 
-- Unified cross-platform `BlengCentral` TypeScript surface (`createBlengCentral`, `getBlengCentral`, `closeBlengCentral`, `BlengOperationError`, `BLENG_ERROR_CODES`, `BlengErrorCode`, `failureReason`, `shareLane`, `watchAdapter`, `watchEnd`, `run`, and all `Bleng*` contract types) across both `@blengine/react-native` and `@blengine/tauri`, verified by compile-time mutual assignability and runtime consumer tests.
-- Added `Symbol.asyncDispose` (`BlengCentral`) and `Symbol.dispose` (`BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence`) with Hermes-safe runtime attachment, plus the `@blengine/react-native/react` subpath and optional `react` peer metadata.
+- Unified cross-platform `BlengCentral` TypeScript surface (`createBlengCentral`, `getBlengCentral`, `closeBlengCentral`, `BlengOperationError`, `BLENG_ERROR_CODES`, `BlengErrorCode`, `failureReason`, `shareLane`, `watchAdapter`, `watchEnd`, `run`, and all `Bleng*` contract types) across both `@blengine/react-native` and `@blengine/tauri`, verified by compile-time mutual assignability (`exactOptionalPropertyTypes: true` and `skipLibCheck: false`) and runtime consumer tests.
+- Added `Symbol.asyncDispose` (`BlengCentral`) and `Symbol.dispose` (`BlengScan`, `BlengSubscription`, `BlengAdapterObservation`, `BlengCompanionPresence`) with `Symbol.for` fallback for Hermes and older WebViews, plus the `@blengine/react-native/react` subpath and optional `react` peer metadata.
 - Added downstream integration skill [`skills/blengine/SKILL.md`](skills/blengine/SKILL.md).
 
 ### Changed
 
-- Precompiled both `@blengine/react-native` and `@blengine/tauri` to standard ESM `dist/*.js` + `dist/*.d.ts` declarations with explicit package `exports`, retiring raw TypeScript source distribution.
+- Precompiled both `@blengine/react-native` and `@blengine/tauri` to standard ESM `dist/*.js` + `dist/*.d.ts` declarations with `"types"`-first `exports` (and zero dangling `.js.map` files), retiring raw TypeScript source distribution.
+- Moved `BlengProvider` and `useBlengCentral` exclusively to `@blengine/react-native/react` so root `@blengine/react-native` has zero runtime or type dependency on `react` and matches `@blengine/tauri` 1:1 on every root export.
 - Scoped `@blengine/tauri` primary exports exclusively to the unified cross-platform `BlengCentral` surface and moved low-level Tauri IPC commands (`COMMANDS`, `PLUGIN_NAME`, `checkPermissions`, `requestPermissions`, string-handle operations) to `@blengine/tauri/commands`.
+- Mechanically aligned `BLENG_ERROR_CODES` and `BlengErrorCode` to the exact Rust wire codes in `crates/bleng/src/failure.rs` (`bleng.operation.*`, `bleng.not_ready.*`, `bleng.busy.*`, `bleng.dispatch_rejected.*`, `delivery.*`, `central.*`).
 
 ## [0.7.0] - 2027-01-02
 

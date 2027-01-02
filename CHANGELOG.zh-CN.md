@@ -16,14 +16,16 @@
 
 ### 新增
 
-- 在 `@blengine/react-native` 与 `@blengine/tauri` 之间完全统一跨端 `BlengCentral` TypeScript 契约（`createBlengCentral`、`getBlengCentral`、`closeBlengCentral`、`BlengOperationError`、`BLENG_ERROR_CODES`、`BlengErrorCode`、`failureReason`、`shareLane`、`watchAdapter`、`watchEnd`、`run` 及全套 `Bleng*` 类型），并在隔离消费端通过编译期双向可赋值性与运行时测试验证。
-- 为 `BlengCentral` 补充 `Symbol.asyncDispose`，为各拉取流补充 `Symbol.dispose`（兼容 Hermes），并新增 `@blengine/react-native/react` 子入口与可选 `react` peer 声明。
+- 在 `@blengine/react-native` 与 `@blengine/tauri` 之间完全统一跨端 `BlengCentral` TypeScript 契约（`createBlengCentral`、`getBlengCentral`、`closeBlengCentral`、`BlengOperationError`、`BLENG_ERROR_CODES`、`BlengErrorCode`、`failureReason`、`shareLane`、`watchAdapter`、`watchEnd`、`run` 及全套 `Bleng*` 类型），并在隔离消费端通过编译期双向可赋值性（含 `exactOptionalPropertyTypes: true` 与 `skipLibCheck: false`）与运行时测试验证。
+- 为 `BlengCentral` 补充 `Symbol.asyncDispose`，为各拉取流补充 `Symbol.dispose`（带 `Symbol.for` 回退以兼容 Hermes 与旧版 WebView），并新增 `@blengine/react-native/react` 子入口与可选 `react` peer 声明。
 - 新增面向下游开发者与 AI Agent 的接入指南 [`skills/blengine/SKILL.md`](skills/blengine/SKILL.md)。
 
 ### 变更
 
-- 将 `@blengine/react-native` 与 `@blengine/tauri` 全面改为预编译标准 ESM `dist/*.js` + `dist/*.d.ts` 产物及规范 `exports` 声明，不再直接分发未编译的 `.ts` 源码。
+- 将 `@blengine/react-native` 与 `@blengine/tauri` 全面改为预编译标准 ESM `dist/*.js` + `dist/*.d.ts` 产物及 `"types"` 优先的 `exports` 声明（不再附带悬空 `.js.map`），不再直接分发未编译的 `.ts` 源码。
+- 将 `BlengProvider` 与 `useBlengCentral` 收口至 `@blengine/react-native/react` 子入口，使 `@blengine/react-native` 根入口实现零 `react` 运行时/类型依赖，并与 `@blengine/tauri` 根入口保持 1:1 导出一致。
 - 将 `@blengine/tauri` 主入口收口为纯粹的跨端 `BlengCentral` 表面，原有底层 Tauri IPC 命令（`COMMANDS`、`PLUGIN_NAME`、`checkPermissions`、`requestPermissions` 及字符串句柄命令）移至 `@blengine/tauri/commands` 子入口。
+- 将 `BLENG_ERROR_CODES` 与 `BlengErrorCode` 机械对齐至 `crates/bleng/src/failure.rs` 的真实线协议错误码（`bleng.operation.*`、`bleng.not_ready.*`、`bleng.busy.*`、`bleng.dispatch_rejected.*`、`delivery.*`、`central.*`）。
 
 ## [0.7.0] - 2027-01-02
 

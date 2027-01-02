@@ -152,12 +152,14 @@ jobs:
           npm --prefix integrations/tauri-plugin-bleng/guest-js ci --ignore-scripts --no-audit --no-fund
           npm --prefix tests/consumers/react-native-bleng ci --ignore-scripts --no-audit --no-fund
 
-      - name: Package Typecheck, Build, Host Autolinking & Jest Suite
+      - name: Package Typecheck, Build, Dist Declarations, Host Autolinking & Jest Suite
         run: |
           npm --prefix integrations/react-native-bleng run typecheck
           npm --prefix integrations/react-native-bleng run build
           npm --prefix integrations/tauri-plugin-bleng/guest-js run typecheck
           npm --prefix integrations/tauri-plugin-bleng/guest-js run build
+          integrations/react-native-bleng/node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --exactOptionalPropertyTypes true --module nodenext --moduleResolution nodenext --target es2022 --lib es2022,dom --typeRoots /nonexistent integrations/react-native-bleng/dist/index.d.ts
+          integrations/tauri-plugin-bleng/guest-js/node_modules/.bin/tsc --noEmit --strict --skipLibCheck false --exactOptionalPropertyTypes true --module nodenext --moduleResolution nodenext --target es2022 --lib es2022 --typeRoots /nonexistent integrations/tauri-plugin-bleng/guest-js/dist/index.d.ts integrations/tauri-plugin-bleng/guest-js/dist/commands.d.ts
           npm --prefix tests/consumers/react-native-bleng run typecheck
           npm --prefix tests/consumers/react-native-bleng test -- --ci
 

@@ -41,13 +41,20 @@ import {
   beginScan as tauriBeginScan,
   beginSubscription as tauriBeginSubscription,
 } from "./lanes";
-import { attachSymbolDispose, pullEvents, validateOptionalDuration } from "./shared-js";
+import {
+  attachSymbolDispose,
+  pullEvents,
+  validateMtu,
+  validateOptionalDuration,
+  validatePhyPreference,
+} from "./shared-js";
 import {
   WATCH_TIMEOUT_MS,
   call,
   cancelOperation,
   capability,
   validateScanFilters,
+  type Command,
 } from "./transport";
 import type {
   GattCharacteristic,
@@ -121,34 +128,125 @@ function toBlengEnd(end: ConnectionEndedView): BlengEnd {
   return out;
 }
 
+const CENTRAL_BATCH_SIZE = 64;
+
+function toBridgeError(error: unknown): BlengError {
+  if (error instanceof BlengError) return error;
+  if (isFailure(error)) return new BlengError(error);
+  return new BlengError({
+    domain: "delivery",
+    code: "bridge_failure",
+    message: error instanceof Error ? error.message : String(error),
+  });
+}
+
+async function centralCall<T>(command: Command, args: Record<string, unknown> = {}): Promise<T> {
+  try {
+    return await call<T>(command, args);
+  } catch (error) {
+    throw toBridgeError(error);
+  }
+}
+
+function isOwnerRetiredCode(code: string): boolean {
+  return (
+    code === "bleng.closed" ||
+    code === "delivery.owner_retired" ||
+    code === "central.closed" ||
+    code === "adapter.owner_retired" ||
+    code === "companion.presence_owner_retired"
+  );
+}
+
+function isOverflowCode(code: string): boolean {
+  return (
+    code === "delivery.advertisement_overflow" ||
+    code === "delivery.byte_overflow" ||
+    code === "delivery.value_overflow" ||
+    code === "delivery.snapshot_overflow" ||
+    code === "delivery.presence_overflow" ||
+    code === "delivery.stop_data_overflow" ||
+    code === "delivery.pending_event_overflow"
+  );
+}
+
 function toWireNotificationMode(
   mode: BlengNotificationModeRequest | undefined,
 ): NotificationModeRequest {
+  if (mode === undefined || mode === "platformDefault") return "platformDefault";
   if (mode === "requireNotification") return "notification";
   if (mode === "requireIndication") return "indication";
-  return "platformDefault";
+  throw new BlengError({
+    domain: "input",
+    code: "invalid_notification_mode",
+    message: `invalid notification mode: ${String(mode)}`,
+  });
+}
+
+function isUint8ArrayLike(value: unknown): value is Uint8Array {
+  return (
+    value instanceof Uint8Array || Object.prototype.toString.call(value) === "[object Uint8Array]"
+  );
 }
 
 function toTauriScanFilters(options: BlengScanOptions | undefined): ScanFiltersInput | undefined {
   if (options === undefined) return undefined;
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    throw new BlengError({
+      domain: "input",
+      code: "invalid_scan_options",
+      message: "scan options must be an object",
+    });
+  }
   const filters: ScanFiltersInput = {};
-  if (options.serviceUuids !== undefined) filters.serviceUuids = options.serviceUuids;
+  if (options.serviceUuids !== undefined) {
+    if (
+      !Array.isArray(options.serviceUuids) ||
+      options.serviceUuids.some((uuid) => typeof uuid !== "string")
+    ) {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_scan_options",
+        message: "serviceUuids must be an array of strings",
+      });
+    }
+    filters.serviceUuids = options.serviceUuids;
+  }
   if (options.namePrefix !== undefined) filters.namePrefix = options.namePrefix;
   if (options.exactName !== undefined) filters.exactName = options.exactName;
   if (options.companyId !== undefined) filters.companyId = options.companyId;
   if (options.minRssi !== undefined) filters.minRssi = options.minRssi;
   if (options.allowDuplicates !== undefined) filters.allowDuplicates = options.allowDuplicates;
   if (options.manufacturerData !== undefined) {
+    const mf = options.manufacturerData;
+    if (mf === null || typeof mf !== "object" || !isUint8ArrayLike(mf.data)) {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_scan_options",
+        message: "manufacturerData.data must be a Uint8Array",
+      });
+    }
+    if (mf.mask !== undefined && !isUint8ArrayLike(mf.mask)) {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_scan_options",
+        message: "manufacturerData.mask must be a Uint8Array",
+      });
+    }
     filters.manufacturerData = {
-      companyId: options.manufacturerData.companyId,
-      data: encodeBase64(options.manufacturerData.data),
-      mask:
-        options.manufacturerData.mask !== undefined
-          ? encodeBase64(options.manufacturerData.mask)
-          : null,
+      companyId: mf.companyId,
+      data: encodeBase64(mf.data),
+      mask: mf.mask !== undefined ? encodeBase64(mf.mask) : null,
     };
   }
   if (options.android !== undefined) {
+    if (options.android === null || typeof options.android !== "object") {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_scan_options",
+        message: "android scan options must be an object",
+      });
+    }
     const android: NonNullable<ScanFiltersInput["android"]> = {};
     if (options.android.scanMode !== undefined) android.scanMode = options.android.scanMode;
     if (options.android.phy !== undefined) android.phy = options.android.phy;
@@ -169,12 +267,20 @@ function deferredOperation<Raw, Out>(
   submit.catch(() => undefined);
   return {
     async wait(timeoutMs?: number): Promise<Out> {
-      const cap = await submit;
-      return map(await cap.wait(timeoutMs));
+      try {
+        const cap = await submit;
+        return map(await cap.wait(timeoutMs));
+      } catch (error) {
+        throw toBridgeError(error);
+      }
     },
     async cancel(): Promise<BlengCancelOutcome> {
-      const cap = await submit;
-      return cap.cancel();
+      try {
+        const cap = await submit;
+        return await cap.cancel();
+      } catch (error) {
+        throw toBridgeError(error);
+      }
     },
   };
 }
@@ -183,26 +289,35 @@ function deferredBond(submit: Promise<BondCapability>): BlengBond {
   submit.catch(() => undefined);
   return {
     async wait(timeoutMs?: number): Promise<BlengBondState> {
-      const cap = await submit;
-      return (await cap.wait(timeoutMs)).state;
+      try {
+        const cap = await submit;
+        return (await cap.wait(timeoutMs)).state;
+      } catch (error) {
+        throw toBridgeError(error);
+      }
     },
     async cancel(): Promise<BlengCancelOutcome> {
-      const cap = await submit;
-      return cap.cancel();
+      try {
+        const cap = await submit;
+        return await cap.cancel();
+      } catch (error) {
+        throw toBridgeError(error);
+      }
     },
     async nextState(timeoutMs?: number): Promise<BlengBondProgress> {
-      const cap = await submit;
-      const progress: BondProgress = await cap.nextState(timeoutMs);
-      return progress;
+      try {
+        const cap = await submit;
+        const progress: BondProgress = await cap.nextState(timeoutMs);
+        return progress;
+      } catch (error) {
+        throw toBridgeError(error);
+      }
     },
   };
 }
 
 function assertUint8Array(value: Uint8Array, message: string): void {
-  if (
-    !(value instanceof Uint8Array) &&
-    Object.prototype.toString.call(value) !== "[object Uint8Array]"
-  ) {
+  if (!isUint8ArrayLike(value)) {
     throw new BlengError({
       domain: "input",
       code: "invalid_value",
@@ -232,17 +347,19 @@ const connectionIdentities = new WeakMap<BlengConnection, ConnectionIdentity>();
 const sessionIdentities = new WeakMap<BlengGattSession, SessionIdentity>();
 
 function createEventsIterable<TEvent>(
-  nextEvent: (timeoutMs: number) => Promise<TEvent>,
+  nextEvent: (timeoutMs: number, token: symbol) => Promise<TEvent>,
   isTerminal: (event: TEvent) => boolean,
   detach: () => void,
+  ownsPull: (token: symbol) => boolean,
   options: BlengEventsOptions = {},
 ): AsyncIterable<TEvent> {
   const pollTimeoutMs =
     validateOptionalDuration(options.timeoutMs, "timeoutMs", BlengError) ?? WATCH_TIMEOUT_MS;
   return {
     [Symbol.asyncIterator](): AsyncIterator<TEvent> {
+      const token = Symbol();
       return pullEvents(
-        () => nextEvent(pollTimeoutMs),
+        () => nextEvent(pollTimeoutMs, token),
         isTerminal,
         () => {
           try {
@@ -252,6 +369,7 @@ function createEventsIterable<TEvent>(
           }
         },
         isFailure,
+        () => ownsPull(token),
       )[Symbol.asyncIterator]();
     },
   };
@@ -262,6 +380,9 @@ type CentralState = "idle" | "starting" | "running" | "closing" | "closed";
 class TauriCentralOwner implements BlengCentral {
   private state: CentralState = "idle";
   private adapterVersion = 0;
+  private adapterSnapshot: BlengAdapterSnapshot | undefined;
+  private startingPromise: Promise<BlengAdapterSnapshot> | undefined;
+  private closeRequested = false;
   private closePromise: Promise<void> | undefined;
   private closeFailure: BlengError | undefined;
   private startupFailure: BlengError | undefined;
@@ -272,7 +393,7 @@ class TauriCentralOwner implements BlengCentral {
 
   private assertRunning(): void {
     if (this.state === "running") return;
-    if (this.state === "closed" || this.state === "closing") {
+    if (this.state === "closed" || this.state === "closing" || this.closeRequested) {
       throw new BlengError({
         domain: "lifecycle",
         code: "central.closed",
@@ -290,41 +411,50 @@ class TauriCentralOwner implements BlengCentral {
   }
 
   async initialize(): Promise<BlengAdapterSnapshot> {
-    if (this.state === "closed" || this.state === "closing") {
+    if (this.state === "closed" || this.state === "closing" || this.closeRequested) {
       throw new BlengError({
         domain: "lifecycle",
         code: "central.closed",
         message: "The central is closed; create and initialize a new owner to use Bluetooth again.",
       });
     }
-    if (this.state === "starting") {
-      throw new BlengError({
-        domain: "lifecycle",
-        code: "central.busy",
-        message: "Another lifecycle operation is already in progress on this central.",
-      });
+    if (this.state === "running" && this.adapterSnapshot !== undefined) {
+      return { ...this.adapterSnapshot };
     }
-    if (this.state === "running") {
-      throw new BlengError({
-        domain: "lifecycle",
-        code: "central.already_started",
-        message: "This central is already initialized.",
-      });
+    if (this.startingPromise !== undefined) {
+      return this.startingPromise;
     }
     this.state = "starting";
-    try {
-      const start = await call<StartView>("initialize");
-      this.adapterVersion = start.adapterVersion;
-      this.state = "running";
-      this.startupFailure = undefined;
-      return toBlengAdapterSnapshot(start.adapter);
-    } catch (error) {
-      this.state = "idle";
-      if (error instanceof BlengError) {
-        this.startupFailure = error;
+    const pending = (async () => {
+      try {
+        const start = await centralCall<StartView>("initialize");
+        const snapshot = toBlengAdapterSnapshot(start.adapter);
+        this.adapterVersion = start.adapterVersion;
+        this.adapterSnapshot = snapshot;
+        this.startupFailure = undefined;
+        if (this.closeRequested) {
+          throw new BlengError({
+            domain: "lifecycle",
+            code: "central.closed",
+            message:
+              "The central is closed; create and initialize a new owner to use Bluetooth again.",
+          });
+        }
+        this.state = "running";
+        return { ...snapshot };
+      } catch (error) {
+        const bridged = toBridgeError(error);
+        if (!this.closeRequested) {
+          this.state = "idle";
+          this.startupFailure = bridged;
+        }
+        throw bridged;
+      } finally {
+        this.startingPromise = undefined;
       }
-      throw error;
-    }
+    })();
+    this.startingPromise = pending;
+    return pending;
   }
 
   async close(): Promise<void> {
@@ -337,14 +467,33 @@ class TauriCentralOwner implements BlengCentral {
     if (this.closePromise !== undefined) {
       return this.closePromise;
     }
-    if (this.state === "idle") {
+    if (this.state === "idle" && this.startingPromise === undefined) {
+      this.closeRequested = true;
       this.state = "closed";
       return;
     }
+    this.closeRequested = true;
+    const inFlightStart = this.startingPromise;
     this.state = "closing";
     const retiring = (async () => {
+      let startSucceeded = inFlightStart === undefined;
+      if (inFlightStart !== undefined) {
+        try {
+          await inFlightStart;
+          startSucceeded = true;
+        } catch (error) {
+          // If initialize itself failed (not because closeRequested aborted it after native init),
+          // native host was never initialized and shutdown does not need to run.
+          startSucceeded = this.adapterSnapshot !== undefined;
+          void error;
+        }
+      }
+      if (!startSucceeded) {
+        this.state = "closed";
+        return;
+      }
       try {
-        const receipt = await call<CloseView>("shutdown");
+        const receipt = await centralCall<CloseView>("shutdown");
         const remaining = Object.entries(receipt).filter(([, count]) => count > 0);
         this.state = "closed";
         if (remaining.length > 0) {
@@ -358,11 +507,10 @@ class TauriCentralOwner implements BlengCentral {
           throw err;
         }
       } catch (error) {
+        const bridged = toBridgeError(error);
+        this.closeFailure = bridged;
         this.state = "closed";
-        if (error instanceof BlengError) {
-          this.closeFailure = error;
-        }
-        throw error;
+        throw bridged;
       } finally {
         this.closePromise = undefined;
       }
@@ -373,6 +521,7 @@ class TauriCentralOwner implements BlengCentral {
 
   beginScan(options?: BlengScanOptions): BlengScan {
     this.assertRunning();
+    const owner = this;
     const filters = toTauriScanFilters(options);
     if (filters !== undefined) {
       validateScanFilters(filters);
@@ -383,7 +532,10 @@ class TauriCentralOwner implements BlengCentral {
     lanePromise.catch(() => undefined);
 
     let scanning = false;
+    let started = false;
     let detached = false;
+    let pendingToken: symbol | undefined;
+    const queued: BlengScanEvent[] = [];
 
     const projectScanEvent = (raw: ScanEvent): BlengScanEvent => {
       if (raw.kind === "ended") {
@@ -411,56 +563,127 @@ class TauriCentralOwner implements BlengCentral {
       return { kind: "advertisement", advertisement };
     };
 
+    const pullNext = async (timeoutMs?: number, token?: symbol): Promise<BlengScanEvent> => {
+      validateOptionalDuration(timeoutMs, "timeoutMs", BlengError);
+      if (detached) {
+        return { kind: "ended", ended: { reason: "detached" } };
+      }
+      if (owner.state === "closed" || owner.state === "closing" || owner.closeRequested) {
+        scanning = false;
+        queued.length = 0;
+        return { kind: "ended", ended: { reason: "ownerClosed" } };
+      }
+      if (queued.length > 0) {
+        return queued.shift()!;
+      }
+      if (pendingToken !== undefined) {
+        throw new BlengError({
+          domain: "delivery",
+          code: "delivery.pull_busy",
+          message: "another scan pull is pending",
+        });
+      }
+      const activeToken = token ?? Symbol();
+      pendingToken = activeToken;
+      try {
+        const lane = await lanePromise;
+        if (detached) {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        const batch = await lane.nextEvents(CENTRAL_BATCH_SIZE, timeoutMs);
+        if (detached) {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        for (const item of batch) {
+          queued.push(projectScanEvent(item));
+        }
+        return queued.shift()!;
+      } catch (error) {
+        if (detached) {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        const bridged = toBridgeError(error);
+        if (bridged.code === "delivery.detached") {
+          scanning = false;
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        if (isOwnerRetiredCode(bridged.code)) {
+          scanning = false;
+          return { kind: "ended", ended: { reason: "ownerClosed" } };
+        }
+        if (isOverflowCode(bridged.code)) {
+          scanning = false;
+          return { kind: "ended", ended: { reason: "overflowed" } };
+        }
+        if (
+          bridged.code !== "bleng.timeout" &&
+          bridged.code !== "invalid_timeout" &&
+          bridged.code !== "delivery.pull_busy"
+        ) {
+          scanning = false;
+        }
+        throw bridged;
+      } finally {
+        if (pendingToken === activeToken) {
+          pendingToken = undefined;
+        }
+      }
+    };
+
     const scan: BlengScan = {
       get isScanning(): boolean {
-        return scanning;
+        return scanning && !detached && !owner.isClosed;
       },
       async waitUntilStarted(timeoutMs?: number): Promise<void> {
-        const lane = await lanePromise;
-        await lane.waitUntilStarted(timeoutMs);
-        if (!detached) {
-          scanning = true;
+        try {
+          const lane = await lanePromise;
+          await lane.waitUntilStarted(timeoutMs);
+          started = true;
+          if (detached) {
+            void lane.detach().catch(() => undefined);
+          } else {
+            scanning = true;
+          }
+        } catch (error) {
+          throw toBridgeError(error);
         }
       },
       async cancelStart(): Promise<BlengCancelOutcome> {
-        const lane = await lanePromise;
-        return lane.cancelStart();
-      },
-      async nextEvent(timeoutMs?: number): Promise<BlengScanEvent> {
-        const lane = await lanePromise;
         try {
-          const event = await lane.nextEvent(timeoutMs);
-          return projectScanEvent(event);
+          const lane = await lanePromise;
+          return await lane.cancelStart();
         } catch (error) {
-          if (
-            isFailure(error) &&
-            error.code !== "bleng.timeout" &&
-            error.code !== "invalid_timeout" &&
-            error.code !== "delivery.pull_busy"
-          ) {
-            scanning = false;
-          }
-          throw error;
+          throw toBridgeError(error);
         }
+      },
+      nextEvent(timeoutMs?: number): Promise<BlengScanEvent> {
+        return pullNext(timeoutMs);
       },
       events(eventsOptions?: BlengEventsOptions): AsyncIterable<BlengScanEvent> {
         return createEventsIterable(
-          (timeoutMs) => scan.nextEvent(timeoutMs),
+          (timeoutMs, token) => pullNext(timeoutMs, token),
           (event) => event.kind === "ended",
           () => scan.detach(),
+          (token) => pendingToken === token,
           eventsOptions,
         );
       },
       beginStop(): BlengOperation<void> {
         return deferredOperation(
           lanePromise.then((lane) => lane.beginStop()),
-          () => undefined,
+          () => {
+            scanning = false;
+            return undefined;
+          },
         );
       },
       detach(): void {
         detached = true;
         scanning = false;
-        void lanePromise.then((lane) => lane.detach()).catch(() => undefined);
+        queued.length = 0;
+        if (started) {
+          void lanePromise.then((lane) => lane.detach()).catch(() => undefined);
+        }
       },
     } as BlengScan;
     return attachSymbolDispose(scan, "sync", "detach");
@@ -471,7 +694,21 @@ class TauriCentralOwner implements BlengCentral {
     serviceUuids: string[] = [],
   ): BlengOperation<BlengDeviceInfo[]> {
     this.assertRunning();
-    const submit = call<Operation>("begin_device_query", { kind, services: serviceUuids }).then(
+    if (kind !== "connected" && kind !== "bonded" && kind !== "companion") {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_value",
+        message: `device query kind must be "connected", "bonded", or "companion", got ${String(kind)}`,
+      });
+    }
+    if (!Array.isArray(serviceUuids) || serviceUuids.some((u) => typeof u !== "string")) {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_value",
+        message: "serviceUuids must be an array of strings",
+      });
+    }
+    const submit = centralCall<Operation>("begin_device_query", { kind, services: serviceUuids }).then(
       (op) => capability<DeviceRecord[]>(op.operation),
     );
     return deferredOperation(submit, (records) => records.map(toBlengDeviceInfo));
@@ -479,21 +716,30 @@ class TauriCentralOwner implements BlengCentral {
 
   adoptPeripheral(key: string): BlengPeripheral {
     this.assertRunning();
-    if (typeof key !== "string" || key.length === 0) {
+    if (typeof key !== "string" || key.trim().length === 0) {
       throw new BlengError({
         domain: "input",
         code: "invalid_id",
         message: "peripheral key must be a non-empty string",
       });
     }
-    const adopted = call<PeripheralView>("adopt_peripheral", { key }).then((v) => v.peripheral);
+    const adopted = centralCall<PeripheralView>("adopt_peripheral", { key }).then(
+      (v) => v.peripheral,
+    );
     adopted.catch(() => undefined);
     return this.makePeripheral(key, undefined, adopted);
   }
 
   beginAdoptPlatform(platformId: string): BlengOperation<BlengPeripheral> {
     this.assertRunning();
-    const submit = call<Operation>("begin_adopt_platform", { platformId }).then((op) =>
+    if (typeof platformId !== "string" || platformId.trim().length === 0) {
+      throw new BlengError({
+        domain: "input",
+        code: "invalid_id",
+        message: "platformId must be a non-empty string",
+      });
+    }
+    const submit = centralCall<Operation>("begin_adopt_platform", { platformId }).then((op) =>
       capability<PeripheralView>(op.operation),
     );
     return deferredOperation(submit, (view) =>
@@ -506,64 +752,84 @@ class TauriCentralOwner implements BlengCentral {
     const owner = this;
     let version = owner.adapterVersion;
     let detached = false;
-    let pending = false;
+    let pendingToken: symbol | undefined;
+    let resolveDetach!: () => void;
+    const detachSignal = new Promise<"detached">((resolve) => {
+      resolveDetach = () => resolve("detached");
+    });
 
-    const observation: BlengAdapterObservation = {
-      async nextEvent(timeoutMs?: number): Promise<BlengAdapterEvent> {
-        validateOptionalDuration(timeoutMs, "timeoutMs", BlengError);
+    const pullNext = async (timeoutMs?: number, token?: symbol): Promise<BlengAdapterEvent> => {
+      validateOptionalDuration(timeoutMs, "timeoutMs", BlengError);
+      if (detached) {
+        return { kind: "ended", ended: { reason: "detached" } };
+      }
+      if (owner.state === "closed" || owner.state === "closing" || owner.closeRequested) {
+        return { kind: "ended", ended: { reason: "ownerClosed" } };
+      }
+      if (pendingToken !== undefined) {
+        throw new BlengError({
+          domain: "delivery",
+          code: "delivery.pull_busy",
+          message: "another adapter observation pull is pending",
+        });
+      }
+      const activeToken = token ?? Symbol();
+      pendingToken = activeToken;
+      try {
+        const ipcCall = centralCall<AdapterNextView>("adapter_next", {
+          after: version,
+          timeoutMs,
+        });
+        // Prevent late unhandled rejection if detach() wakes this pull before IPC settles.
+        ipcCall.catch(() => undefined);
+        const raced = await Promise.race([ipcCall, detachSignal]);
+        if (detached || raced === "detached") {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        version = raced.version;
+        owner.adapterVersion = Math.max(owner.adapterVersion, raced.version);
+        return {
+          kind: "snapshot",
+          snapshot: toBlengAdapterSnapshot(raced.adapter),
+        };
+      } catch (error) {
         if (detached) {
           return { kind: "ended", ended: { reason: "detached" } };
         }
-        if (owner.state === "closed" || owner.state === "closing") {
+        const bridged = toBridgeError(error);
+        if (bridged.code === "delivery.detached") {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        if (isOwnerRetiredCode(bridged.code)) {
           return { kind: "ended", ended: { reason: "ownerClosed" } };
         }
-        if (pending) {
-          throw new BlengError({
-            domain: "delivery",
-            code: "delivery.pull_busy",
-            message: "another adapter observation pull is pending",
-          });
+        if (isOverflowCode(bridged.code)) {
+          return { kind: "ended", ended: { reason: "overflowed" } };
         }
-        pending = true;
-        try {
-          const next = await call<AdapterNextView>("adapter_next", {
-            after: version,
-            timeoutMs,
-          });
-          if (detached) {
-            return { kind: "ended", ended: { reason: "detached" } };
-          }
-          version = next.version;
-          owner.adapterVersion = Math.max(owner.adapterVersion, next.version);
-          return {
-            kind: "snapshot",
-            snapshot: toBlengAdapterSnapshot(next.adapter),
-          };
-        } catch (error) {
-          if (detached) {
-            return { kind: "ended", ended: { reason: "detached" } };
-          }
-          if (
-            isFailure(error) &&
-            (error.code === "adapter.owner_retired" || error.code === "central.closed")
-          ) {
-            return { kind: "ended", ended: { reason: "ownerClosed" } };
-          }
-          throw error;
-        } finally {
-          pending = false;
+        throw bridged;
+      } finally {
+        if (pendingToken === activeToken) {
+          pendingToken = undefined;
         }
+      }
+    };
+
+    const observation: BlengAdapterObservation = {
+      nextEvent(timeoutMs?: number): Promise<BlengAdapterEvent> {
+        return pullNext(timeoutMs);
       },
       events(options?: BlengEventsOptions): AsyncIterable<BlengAdapterEvent> {
         return createEventsIterable(
-          (timeoutMs) => observation.nextEvent(timeoutMs),
+          (timeoutMs, token) => pullNext(timeoutMs, token),
           (event) => event.kind === "ended",
           () => observation.detach(),
+          (token) => pendingToken === token,
           options,
         );
       },
       detach(): void {
         detached = true;
+        resolveDetach();
       },
     } as BlengAdapterObservation;
     return attachSymbolDispose(observation, "sync", "detach");
@@ -574,44 +840,75 @@ class TauriCentralOwner implements BlengCentral {
     const lanePromise = tauriBeginCompanionPresence();
     lanePromise.catch(() => undefined);
     let detached = false;
+    let pendingToken: symbol | undefined;
 
-    const presence: BlengCompanionPresence = {
-      async nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent> {
+    const pullNext = async (
+      timeoutMs?: number,
+      token?: symbol,
+    ): Promise<BlengCompanionPresenceEvent> => {
+      validateOptionalDuration(timeoutMs, "timeoutMs", BlengError);
+      if (detached) {
+        return { kind: "ended", ended: { reason: "detached" } };
+      }
+      if (pendingToken !== undefined) {
+        throw new BlengError({
+          domain: "delivery",
+          code: "delivery.pull_busy",
+          message: "another companion presence pull is pending",
+        });
+      }
+      const activeToken = token ?? Symbol();
+      pendingToken = activeToken;
+      try {
+        const lane = await lanePromise;
         if (detached) {
           return { kind: "ended", ended: { reason: "detached" } };
         }
-        const lane = await lanePromise;
-        try {
-          const event: CompanionPresence = await lane.nextEvent(timeoutMs);
-          const out: BlengCompanionPresenceEvent = {
-            kind: "presence",
-            present: event.present,
-            key: event.key,
-          };
-          if (event.localName != null) {
-            out.localName = event.localName;
-          }
-          return out;
-        } catch (error) {
-          if (isFailure(error)) {
-            if (error.code === "delivery.detached" || detached) {
-              return { kind: "ended", ended: { reason: "detached" } };
-            }
-            if (
-              error.code === "companion.presence_owner_retired" ||
-              error.code === "central.closed"
-            ) {
-              return { kind: "ended", ended: { reason: "ownerClosed" } };
-            }
-          }
-          throw error;
+        const event: CompanionPresence = await lane.nextEvent(timeoutMs);
+        if (detached) {
+          return { kind: "ended", ended: { reason: "detached" } };
         }
+        const out: BlengCompanionPresenceEvent = {
+          kind: "presence",
+          present: event.present,
+          key: event.key,
+        };
+        if (event.localName != null) {
+          out.localName = event.localName;
+        }
+        return out;
+      } catch (error) {
+        if (detached) {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        const bridged = toBridgeError(error);
+        if (bridged.code === "delivery.detached") {
+          return { kind: "ended", ended: { reason: "detached" } };
+        }
+        if (isOwnerRetiredCode(bridged.code)) {
+          return { kind: "ended", ended: { reason: "ownerClosed" } };
+        }
+        if (isOverflowCode(bridged.code)) {
+          return { kind: "ended", ended: { reason: "overflowed" } };
+        }
+        throw bridged;
+      } finally {
+        if (pendingToken === activeToken) {
+          pendingToken = undefined;
+        }
+      }
+    };
+
+    const presence: BlengCompanionPresence = {
+      nextEvent(timeoutMs?: number): Promise<BlengCompanionPresenceEvent> {
+        return pullNext(timeoutMs);
       },
       events(options?: BlengEventsOptions): AsyncIterable<BlengCompanionPresenceEvent> {
         return createEventsIterable(
-          (timeoutMs) => presence.nextEvent(timeoutMs),
+          (timeoutMs, token) => pullNext(timeoutMs, token),
           (event) => event.kind === "ended",
           () => presence.detach(),
+          (token) => pendingToken === token,
           options,
         );
       },
@@ -729,6 +1026,7 @@ class TauriCentralOwner implements BlengCentral {
         return submitSimple<number>("begin_read_rssi", {}, (rssi) => rssi);
       },
       beginRequestMtu(mtu: number): BlengOperation<BlengMtuInfo> {
+        validateMtu(mtu, BlengError);
         return submitSimple<MtuInfo, BlengMtuInfo>("begin_request_mtu", { mtu }, toBlengMtuInfo);
       },
       beginQueryMtu(): BlengOperation<BlengMtuInfo> {
@@ -738,9 +1036,17 @@ class TauriCentralOwner implements BlengCentral {
         return submitSimple<BlengPhyInfo>("begin_query_phy", {}, (phy) => phy);
       },
       beginRequestPhy(preference: BlengPhyPreference): BlengOperation<BlengPhyInfo> {
+        validatePhyPreference(preference, BlengError);
         return submitSimple<BlengPhyInfo>("begin_request_phy", { preference }, (phy) => phy);
       },
       beginSetConnectionPriority(priority: BlengConnectionPriority): BlengOperation<void> {
+        if (priority !== "balanced" && priority !== "high" && priority !== "lowPower") {
+          throw new BlengError({
+            domain: "input",
+            code: "invalid_value",
+            message: `connection priority must be "balanced", "high", or "lowPower", got ${String(priority)}`,
+          });
+        }
         return submitSimple<unknown, void>(
           "begin_set_connection_priority",
           { priority },
@@ -757,12 +1063,21 @@ class TauriCentralOwner implements BlengCentral {
         return submitSimple<unknown, void>("begin_gatt_cache_refresh", {}, () => undefined);
       },
       async awaitEnd(timeoutMs?: number): Promise<BlengEnd> {
-        const end = await call<ConnectionEndedView>("connection_end", {
-          connection: connectionId,
-          timeoutMs,
-        });
-        connected = false;
-        return toBlengEnd(end);
+        try {
+          const end = await centralCall<ConnectionEndedView>("connection_end", {
+            connection: connectionId,
+            timeoutMs,
+          });
+          connected = false;
+          return toBlengEnd(end);
+        } catch (error) {
+          const bridged = toBridgeError(error);
+          if (isOwnerRetiredCode(bridged.code)) {
+            connected = false;
+            return { reason: "ownerClosed" };
+          }
+          throw bridged;
+        }
       },
     };
     connectionIdentities.set(connection, { owner, id: connectionId });
@@ -787,7 +1102,7 @@ class TauriCentralOwner implements BlengCentral {
         );
       },
       async awaitInvalidated(timeoutMs?: number): Promise<void> {
-        await call<void>("gatt_invalidated", {
+        await centralCall<void>("gatt_invalidated", {
           connection: connectionId,
           session: sessionId,
           timeoutMs,
@@ -840,7 +1155,14 @@ class TauriCentralOwner implements BlengCentral {
       beginWrite(value: Uint8Array, writeType: BlengWriteType): BlengOperation<void> {
         owner.assertRunning();
         assertUint8Array(value, "write value must be a Uint8Array");
-        const submit = call<Operation>("begin_write_characteristic", {
+        if (writeType !== "withResponse" && writeType !== "withoutResponse") {
+          throw new BlengError({
+            domain: "input",
+            code: "invalid_value",
+            message: `writeType must be "withResponse" or "withoutResponse", got ${String(writeType)}`,
+          });
+        }
+        const submit = centralCall<Operation>("begin_write_characteristic", {
           ...where,
           value: encodeBase64(value),
           writeType,
@@ -849,40 +1171,119 @@ class TauriCentralOwner implements BlengCentral {
       },
       beginSubscription(mode?: BlengNotificationModeRequest): BlengSubscription {
         owner.assertRunning();
-        const lanePromise: Promise<SubscriptionLane> = tauriBeginSubscription(
-          where,
-          toWireNotificationMode(mode),
-        );
+        const wireMode = toWireNotificationMode(mode);
+        const lanePromise: Promise<SubscriptionLane> = tauriBeginSubscription(where, wireMode);
         lanePromise.catch(() => undefined);
+
+        let enabled = false;
+        let detached = false;
+        let pendingToken: symbol | undefined;
+        const queued: BlengSubscriptionEvent[] = [];
+
+        const projectNotification = (
+          event: Awaited<ReturnType<SubscriptionLane["nextEvent"]>>,
+        ): BlengSubscriptionEvent => {
+          if (event.kind === "value") {
+            return { kind: "value", value: event.value };
+          }
+          return {
+            kind: "ended",
+            ended: {
+              reason: event.reason === "disabled" ? "requested" : event.reason,
+            },
+          };
+        };
+
+        const pullNext = async (
+          timeoutMs?: number,
+          token?: symbol,
+        ): Promise<BlengSubscriptionEvent> => {
+          validateOptionalDuration(timeoutMs, "timeoutMs", BlengError);
+          if (detached) {
+            return { kind: "ended", ended: { reason: "detached" } };
+          }
+          if (owner.state === "closed" || owner.state === "closing" || owner.closeRequested) {
+            queued.length = 0;
+            return { kind: "ended", ended: { reason: "ownerClosed" } };
+          }
+          if (queued.length > 0) {
+            return queued.shift()!;
+          }
+          if (pendingToken !== undefined) {
+            throw new BlengError({
+              domain: "delivery",
+              code: "delivery.pull_busy",
+              message: "another notification pull is pending",
+            });
+          }
+          const activeToken = token ?? Symbol();
+          pendingToken = activeToken;
+          try {
+            const lane = await lanePromise;
+            if (detached) {
+              return { kind: "ended", ended: { reason: "detached" } };
+            }
+            const batch = await lane.nextEvents(CENTRAL_BATCH_SIZE, timeoutMs);
+            if (detached) {
+              return { kind: "ended", ended: { reason: "detached" } };
+            }
+            for (const item of batch) {
+              queued.push(projectNotification(item));
+            }
+            return queued.shift()!;
+          } catch (error) {
+            if (detached) {
+              return { kind: "ended", ended: { reason: "detached" } };
+            }
+            const bridged = toBridgeError(error);
+            if (bridged.code === "delivery.detached") {
+              return { kind: "ended", ended: { reason: "detached" } };
+            }
+            if (isOwnerRetiredCode(bridged.code)) {
+              return { kind: "ended", ended: { reason: "ownerClosed" } };
+            }
+            if (isOverflowCode(bridged.code)) {
+              return { kind: "ended", ended: { reason: "overflowed" } };
+            }
+            throw bridged;
+          } finally {
+            if (pendingToken === activeToken) {
+              pendingToken = undefined;
+            }
+          }
+        };
 
         const subscription: BlengSubscription = {
           async waitUntilEnabled(timeoutMs?: number): Promise<BlengNotificationMode | undefined> {
-            const lane = await lanePromise;
-            const confirmed = await lane.waitUntilEnabled(timeoutMs);
-            return confirmed.actualMode ?? undefined;
+            try {
+              const lane = await lanePromise;
+              const confirmed = await lane.waitUntilEnabled(timeoutMs);
+              enabled = true;
+              if (detached) {
+                void lane.detach().catch(() => undefined);
+              }
+              return confirmed.actualMode ?? undefined;
+            } catch (error) {
+              throw toBridgeError(error);
+            }
           },
           async cancelEnable(): Promise<BlengCancelOutcome> {
-            const lane = await lanePromise;
-            return lane.cancelEnable();
-          },
-          async nextEvent(timeoutMs?: number): Promise<BlengSubscriptionEvent> {
-            const lane = await lanePromise;
-            const event = await lane.nextEvent(timeoutMs);
-            if (event.kind === "value") {
-              return { kind: "value", value: event.value };
+            try {
+              const lane = await lanePromise;
+              return await lane.cancelEnable();
+            } catch (error) {
+              throw toBridgeError(error);
             }
-            return {
-              kind: "ended",
-              ended: {
-                reason: event.reason === "disabled" ? "requested" : event.reason,
-              },
-            };
+          },
+          nextEvent(timeoutMs?: number): Promise<BlengSubscriptionEvent> {
+            return pullNext(timeoutMs);
           },
           events(options?: BlengEventsOptions): AsyncIterable<BlengSubscriptionEvent> {
             return createEventsIterable(
-              (timeoutMs) => subscription.nextEvent(timeoutMs),
+              (timeoutMs, token) => pullNext(timeoutMs, token),
               (event) => event.kind === "ended",
               () => subscription.detach(),
+              (token) => pendingToken === token,
               options,
             );
           },
@@ -893,7 +1294,11 @@ class TauriCentralOwner implements BlengCentral {
             );
           },
           detach(): void {
-            void lanePromise.then((lane) => lane.detach()).catch(() => undefined);
+            detached = true;
+            queued.length = 0;
+            if (enabled) {
+              void lanePromise.then((lane) => lane.detach()).catch(() => undefined);
+            }
           },
         } as BlengSubscription;
         return attachSymbolDispose(subscription, "sync", "detach");

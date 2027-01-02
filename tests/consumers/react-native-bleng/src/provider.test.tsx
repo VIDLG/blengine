@@ -1,7 +1,7 @@
 import { Text } from 'react-native'
 import { render } from '@testing-library/react-native'
 import type { BlengCentral } from '@blengine/react-native'
-import { BlengProvider, useBlengCentral } from '@blengine/react-native'
+import { BlengProvider, useBlengCentral } from '@blengine/react-native/react'
 
 const central = {} as BlengCentral
 

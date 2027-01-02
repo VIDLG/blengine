@@ -17,14 +17,14 @@
   "react-native": "./dist/index.js",
   "exports": {
     ".": {
-      "react-native": "./dist/index.js",
       "types": "./dist/index.d.ts",
+      "react-native": "./dist/index.js",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
     "./react": {
-      "react-native": "./dist/provider.js",
       "types": "./dist/provider.d.ts",
+      "react-native": "./dist/provider.js",
       "import": "./dist/provider.js",
       "default": "./dist/provider.js"
     }

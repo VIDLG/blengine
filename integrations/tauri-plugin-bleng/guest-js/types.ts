@@ -292,9 +292,10 @@ export interface CompanionPresenceLane {
 }
 
 /** Options for {@link run}. */
+import type { AbortSignalLike } from "./transport";
 export interface RunOptions {
-  timeoutMs?: number;
-  signal?: AbortSignal;
+  timeoutMs?: number | undefined;
+  signal?: AbortSignalLike | undefined;
 }
 
 /** One adopted inventory key. Nothing is connected until `beginConnect`. */

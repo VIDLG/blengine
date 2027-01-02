@@ -10,11 +10,22 @@ the `bleng-desktop` CLI uses for both one-shot commands and `serve`.
 > `tools/tests/tauri/test_api_docs.py`: every command in [`commands.txt`](commands.txt) must
 > appear in both copies, and the section shape must match, so neither can rot silently.
 
-**TL;DR** — the same three shapes as `@blengine/react-native`: a **capability**
+**TL;DR** — `@blengine/tauri` exposes two entrypoints:
+
+- **`@blengine/tauri` (primary, recommended)**: the unified cross-platform `BlengCentral` facade
+  (`createBlengCentral()`, `getBlengCentral()`, `closeBlengCentral()`, `Bleng*` types,
+  `BlengOperationError`, `BLENG_ERROR_CODES`, `failureReason`, `run`, `shareLane`, `watchAdapter`,
+  `watchEnd`), matching `@blengine/react-native` 1:1.
+- **`@blengine/tauri/commands` (low-level IPC commands)**: the direct command-per-function Tauri
+  bindings documented in detail below (`initialize`, `status`, `checkPermissions`,
+  `requestPermissions`, string-handle `begin*` commands, `COMMANDS`, `PLUGIN_NAME`, `BlengError`).
+
+Both share the same three shapes as `@blengine/react-native`: a **capability**
 (`begin*()` → `{ wait, cancel }`), a **cursor** (a lane you pull with `nextEvent`), and a
 **retained pull** (the adapter snapshot with its version, and a link's retained end). One
-difference, and only one: a webview cannot hold a Rust handle across an `invoke`, so a capability
-travels as `{ operation }` and the guest wrappers below turn it back into `{ wait, cancel }`.
+difference on `@blengine/tauri/commands`: a webview cannot hold a Rust handle across an `invoke`, so
+a capability travels as `{ operation }` and the guest wrappers below turn it back into
+`{ wait, cancel }`.
 
 ## Contents
 
@@ -36,7 +47,7 @@ This example waits for each submitted operation to settle. A `bleng.timeout` on 
 retries the same wait. Each event pull gets one ten-second window.
 
 ```ts
-import * as bleng from "@blengine/tauri";
+import * as bleng from "@blengine/tauri/commands";
 
 async function receipt<T>(wait: () => Promise<T>): Promise<T> {
   for (;;) {

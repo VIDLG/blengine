@@ -90,7 +90,7 @@ sequenceDiagram
 | **轻量 `AbortSignal` 辅助（`run`）** | `run(op, { timeoutMs?, signal? })` 仅将 `AbortSignal` 绑定到 `op.cancel()` 并等待 `op.wait(timeoutMs)`，**不新增任何第二套执行模型**；丢弃 Promise 不会取消底层在途蓝牙操作。 |
 | **有界扫描游标（`BlengScan`）** | 基于 `nextEvent(timeoutMs)` 单挂起拉取，底层维护 64 条 / 256 KiB 有界队列；消费过慢触发溢出时以 `reason: 'overflowed'` 显式终结该流，不隐式停扫或关闭会话。 |
 | **能力句柄树（无裸 ID 暴露）** | `BlengPeripheral` → `BlengConnection` → `BlengGattSession` → `BlengGattService` → `BlengGattCharacteristic` / `BlengGattDescriptor` 在 Rust 内绑定精确的会话与拓扑代次；重新执行 `beginDiscoverGatt()` 后，旧拓扑句柄会被准入层以 `bleng.not_ready.gatt_not_ready` 安全拒绝。 |
-| **有界通知订阅流（`BlengSubscription`）** | 提交启用请求前挂载观察通道。`waitUntilEnabled` 返回实际协商的 `{ mode? }`。原生队列最多容纳 512 条或 128 KiB，`nextEvent` 每次从原生层最多拉取 64 项。 |
+| **有界通知订阅流（`BlengSubscription`）** | 提交启用请求前挂载观察通道。`waitUntilEnabled` 返回实际协商的 `BlengNotificationMode \| undefined`。原生队列最多容纳 512 条或 128 KiB，`nextEvent` 每次从原生层最多拉取 64 项。 |
 
 ## 绑定重生成与离线门禁命令
 

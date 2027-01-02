@@ -93,7 +93,6 @@ export {
 } from './operation'
 export type { AbortSignalLike, BlengRunOptions } from './operation'
 export { BLENG_ERROR_CODES, failureReason } from './reason'
-export { BlengProvider, useBlengCentral } from './provider'
 export { closeBlengCentral, createBlengCentral, getBlengCentral } from './central'
 export { shareLane } from './share'
 export type { ShareableLane, SharedLane, ShareLaneOptions } from './share'

@@ -9,27 +9,29 @@
 完整 JavaScript/TypeScript 调用接口详见 [`API.zh.md`](API.zh.md)（[English](API.md)），并由 `tools/tests/tauri/test_api_docs.py` 与 `commands.txt` 自动锁定校验。
 
 ```ts
-import * as bleng from "@blengine/tauri";
+import { createBlengCentral, isBlengTimeout, run } from "@blengine/tauri";
 
-await bleng.initialize();
-const scan = await bleng.beginScan();
+const central = createBlengCentral();
+await central.initialize();
+const scan = central.beginScan();
 await scan.waitUntilStarted(5_000);
-let event: bleng.ScanEvent | undefined;
+let ended = false;
 try {
-  event = await scan.nextEvent(5_000);
-  if (event.kind === "advertisement") console.log(event.peripheral);
-  else if (event.reason === "failed") throw new bleng.BlengError(event.failure);
+  const event = await scan.nextEvent(5_000);
+  if (event.kind === "advertisement") console.log(event.advertisement.peripheral.key);
+  else ended = true;
 } catch (error) {
-  if (!bleng.isBlengTimeout(error)) throw error;
+  if (!isBlengTimeout(error)) throw error;
   console.log("五秒内未收到广播");
 } finally {
-  if (event?.kind !== "ended") {
-    const stop = await scan.beginStop();
-    await stop.wait(5_000);
-    await scan.detach();
+  if (!ended) {
+    await run(scan.beginStop(), { timeoutMs: 5_000 }).catch(() => undefined);
+    scan.detach();
   }
 }
 ```
+
+如需底层 Tauri 命令封装（`initialize`、`checkPermissions`、`requestPermissions` 及原始字符串句柄命令），请从 `@blengine/tauri/commands` 导入。
 
 等待启动或停止回执超时后，操作仍然有效。请保留句柄并再次等待，详见[快速开始](API.zh.md#快速开始)。
 
@@ -43,7 +45,7 @@ try {
 
 已发布的 `v0.3.0` 附件保持原样。从下一次发布起，按以下步骤配套使用同一版本的两部分。
 
-1. 在前端安装 `tauri-bleng-<v>.tgz`（包名 `@blengine/tauri`）及其对等依赖 `@tauri-apps/api`。归档仅含 guest，随附生成的类型，无 `@blengine/bleng-core` 传递依赖。
+1. 在前端安装 `bleng-tauri-<v>.tgz`（包名 `@blengine/tauri`）及其对等依赖 `@tauri-apps/api`。归档仅含预编译 ESM 前端包（`dist/`）与完整类型声明，无 `@blengine/bleng-core` 传递依赖。
 2. 在宿主的 Cargo 依赖中从同版本 Git 标签或对应源码树的 `integrations/tauri-plugin-bleng` 路径引入 `tauri-plugin-bleng`。macOS 和 iOS 启用 `apple-backend`，Android 目标自动链接后端。按下文的宿主装配示例，将 `BackendChoice` 传给 `tauri_plugin_bleng::init` 注册插件。Tauri 不使用移动端 UniFFI 二进制。
 3. 在调用插件的 WebView 对应的 Tauri capability 中授予所需的 `bleng` ACL 权限。`bleng:default` 覆盖常规命令。若需从前端关闭引擎，还须显式授予 `bleng:allow-shutdown` 或 `bleng:admin`。
 

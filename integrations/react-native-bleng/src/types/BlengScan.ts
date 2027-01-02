@@ -5,19 +5,19 @@ import type { BlengCancelOutcome } from './BlengFailure'
 import type { BlengEventsOptions, BlengOperation } from './BlengOperation'
 
 export interface BlengScanOptions {
-  serviceUuids?: string[]
-  namePrefix?: string
-  exactName?: string
-  companyId?: number
-  minRssi?: number
+  serviceUuids?: string[] | undefined
+  namePrefix?: string | undefined
+  exactName?: string | undefined
+  companyId?: number | undefined
+  minRssi?: number | undefined
   /** Match one manufacturer payload by prefix, or byte-for-byte under `mask`. */
-  manufacturerData?: BlengManufacturerDataFilter
+  manufacturerData?: BlengManufacturerDataFilter | undefined
   /**
    * Android-only native scanner tuning. Apple refuses a scan that sets it with
    * `bleng.dispatch_rejected.not_supported` instead of scanning with different behaviour.
    */
-  android?: BlengAndroidScanOptions
-  allowDuplicates?: boolean
+  android?: BlengAndroidScanOptions | undefined
+  allowDuplicates?: boolean | undefined
 }
 
 export type BlengAndroidScanMode =
@@ -30,19 +30,19 @@ export type BlengAndroidScanPhy = 'le1m' | 'le2m' | 'leCoded'
 
 /** Scanner hints, not match filters: they change how Android scans, never what matches. */
 export interface BlengAndroidScanOptions {
-  scanMode?: BlengAndroidScanMode
+  scanMode?: BlengAndroidScanMode | undefined
   /** Requires API 26. */
-  phy?: BlengAndroidScanPhy
+  phy?: BlengAndroidScanPhy | undefined
   /** Batch delay in ms; `0` reports every result immediately. */
-  reportDelayMs?: number
+  reportDelayMs?: number | undefined
   /** Requires API 27. */
-  legacy?: boolean
+  legacy?: boolean | undefined
 }
 
 export interface BlengManufacturerDataFilter {
   companyId: number
   data: Uint8Array
-  mask?: Uint8Array
+  mask?: Uint8Array | undefined
 }
 
 export interface BlengManufacturerData {

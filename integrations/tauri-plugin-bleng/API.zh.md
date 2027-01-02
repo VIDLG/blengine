@@ -10,10 +10,21 @@ JavaScript 门面，每个命令都落在 `bleng::Bleng` 上——与 `bleng-des
 > 钉住：[`commands.txt`](commands.txt) 里的每个命令都必须出现在两份副本里，章节结构也必须一致，
 > 所以任何一份都无法静默腐坏。
 
-**TL;DR** — 与 `@blengine/react-native` 相同的三种形状：**capability**（`begin*()` →
+**TL;DR** — `@blengine/tauri` 提供两个入口：
+
+- **`@blengine/tauri`（主入口，推荐）**：与 `@blengine/react-native` 1:1 对齐的跨平台统一
+  `BlengCentral` 门面（`createBlengCentral()`、`getBlengCentral()`、`closeBlengCentral()`、全部
+  `Bleng*` 类型、`BlengOperationError`、`BLENG_ERROR_CODES`、`failureReason`、`run`、`shareLane`、
+  `watchAdapter`、`watchEnd`）。
+- **`@blengine/tauri/commands`（底层 IPC 命令入口）**：下文逐命令详述的 Tauri 直接命令封装
+  （`initialize`、`status`、`checkPermissions`、`requestPermissions`、字符串句柄 `begin*` 命令、
+  `COMMANDS`、`PLUGIN_NAME`、`BlengError`）。
+
+两者共享与 `@blengine/react-native` 相同的三种形状：**capability**（`begin*()` →
 `{ wait, cancel }`）、**cursor（游标，lane）**（用 `nextEvent` 拉取）、**保留型拉取**（带版本的
-adapter 快照，以及链路的保留终点）。只有一处不同：webview 无法跨 `invoke` 持有 Rust handle，
-所以 capability 以 `{ operation }` 传递，本包的 guest 包装把它们还原成 `{ wait, cancel }`。
+adapter 快照，以及链路的保留终点）。`@blengine/tauri/commands` 只有一处不同：webview 无法跨
+`invoke` 持有 Rust handle，所以 capability 以 `{ operation }` 传递，底层封装把它们还原成
+`{ wait, cancel }`。
 
 ## 目录
 
@@ -34,7 +45,7 @@ adapter 快照，以及链路的保留终点）。只有一处不同：webview �
 等待回执遇到 `bleng.timeout` 时，继续等待同一个操作。每次拉取事件只等十秒。
 
 ```ts
-import * as bleng from "@blengine/tauri";
+import * as bleng from "@blengine/tauri/commands";
 
 async function receipt<T>(wait: () => Promise<T>): Promise<T> {
   for (;;) {

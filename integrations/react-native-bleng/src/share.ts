@@ -15,14 +15,14 @@ import { validateOptionalDuration } from './shared-js'
 
 export interface ShareableLane<TEvent> {
   nextEvent(timeoutMs?: number): Promise<TEvent>
-  detach?(): void
+  detach?(): void | Promise<void>
 }
 
 export interface ShareLaneOptions {
   /** Idle pull budget in milliseconds (defaults to 30 000 ms). */
-  timeoutMs?: number
+  timeoutMs?: number | undefined
   /** Invoked once if the pull loop terminates due to a non-timeout error. */
-  onError?: (error: unknown) => void
+  onError?: ((error: unknown) => void) | undefined
 }
 
 export interface SharedLane<TEvent> {
@@ -134,7 +134,7 @@ export function shareLane<TEvent>(
       terminal = null
       listeners.clear()
       try {
-        lane.detach?.()
+        void Promise.resolve(lane.detach?.()).catch(() => undefined)
       } catch {
         // Detach is best-effort observation cleanup.
       }

@@ -8,7 +8,7 @@ import type { BlengCancelOutcome } from './BlengFailure'
  */
 export interface BlengEventsOptions {
   /** Per-pull idle poll budget in milliseconds (defaults to 30 000 ms). */
-  timeoutMs?: number
+  timeoutMs?: number | undefined
 }
 
 /**

@@ -21,27 +21,30 @@ The JavaScript surface (every command, lane, event, failure and type) is documen
 `tools/tests/tauri/test_api_docs.py`.
 
 ```ts
-import * as bleng from "@blengine/tauri";
+import { createBlengCentral, isBlengTimeout, run } from "@blengine/tauri";
 
-await bleng.initialize();
-const scan = await bleng.beginScan();
+const central = createBlengCentral();
+await central.initialize();
+const scan = central.beginScan();
 await scan.waitUntilStarted(5_000);
-let event: bleng.ScanEvent | undefined;
+let ended = false;
 try {
-  event = await scan.nextEvent(5_000);
-  if (event.kind === "advertisement") console.log(event.peripheral);
-  else if (event.reason === "failed") throw new bleng.BlengError(event.failure);
+  const event = await scan.nextEvent(5_000);
+  if (event.kind === "advertisement") console.log(event.advertisement.peripheral.key);
+  else ended = true;
 } catch (error) {
-  if (!bleng.isBlengTimeout(error)) throw error;
+  if (!isBlengTimeout(error)) throw error;
   console.log("No advertisement in five seconds");
 } finally {
-  if (event?.kind !== "ended") {
-    const stop = await scan.beginStop();
-    await stop.wait(5_000);
-    await scan.detach();
+  if (!ended) {
+    await run(scan.beginStop(), { timeoutMs: 5_000 }).catch(() => undefined);
+    scan.detach();
   }
 }
 ```
+
+For low-level Tauri command wrappers (`initialize`, `checkPermissions`, `requestPermissions`, raw
+string-handle operations), import from `@blengine/tauri/commands`.
 
 A timeout while waiting for a start or stop receipt leaves the operation pending. Keep its
 handle and wait again as shown in the [quick start](API.md#quick-start).
@@ -61,9 +64,9 @@ answers typed (a promise per terminal) and the streams bounded (: `begin*` retur
 The published `v0.3.0` assets stay unchanged. Starting with the next release, use both parts
 from the same version.
 
-1. Install `tauri-bleng-<v>.tgz` in the frontend as `@blengine/tauri` alongside its
-   `@tauri-apps/api` peer. The archive contains only the guest and bundles its generated types.
-   It has no transitive dependency on `@blengine/bleng-core`.
+1. Install `bleng-tauri-<v>.tgz` in the frontend as `@blengine/tauri` alongside its
+   `@tauri-apps/api` peer. The archive contains only the compiled ESM guest (`dist/`) and bundles
+   its generated types. It has no transitive dependency on `@blengine/bleng-core`.
 2. Add `tauri-plugin-bleng` to the host's Cargo dependencies from the matching Git tag or the
    `integrations/tauri-plugin-bleng` path in that checkout. Enable `apple-backend` on macOS and
    iOS. Android targets link their backend automatically. Register the chosen `BackendChoice`

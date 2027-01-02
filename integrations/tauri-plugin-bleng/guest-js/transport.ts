@@ -27,8 +27,8 @@ export interface AbortSignalLike {
 
 /** Options accepted by {@link run}. */
 export interface BlengRunOptions {
-  timeoutMs?: number;
-  signal?: AbortSignalLike;
+  timeoutMs?: number | undefined;
+  signal?: AbortSignalLike | undefined;
 }
 
 /** The plugin name, which is also its ACL key. Pinned by the Rust side and by tests. */

@@ -44,7 +44,7 @@ export class BlengError extends Error {
 
   constructor(failure: Failure | BlengFailureInfo) {
     super(failure.message);
-    this.name = "BlengError";
+    this.name = "BlengOperationError";
     this.domain = failure.domain;
     this.code = failure.code;
     this.failure = toBlengFailureInfo(failure);

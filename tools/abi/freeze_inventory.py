@@ -172,13 +172,24 @@ def operation_exports() -> list[str]:
 
 
 def index_convenience_exports() -> dict[str, list[str]]:
-    """Non-spec re-exports in `src/index.ts`, grouped by source module, in file order."""
+    """Non-spec re-exports in `src/index.ts` plus the `./react` subpath (`provider.ts`), grouped by module."""
     modules: dict[str, list[str]] = {}
     text = INDEX_SOURCE.read_text(encoding="utf-8")
     for found in _INDEX_CONVENIENCE.finditer(text):
         module = found.group(2)
         names = [name.strip() for name in found.group(1).split(",") if name.strip()]
         modules.setdefault(module, []).extend(names)
+    provider_path = INDEX_SOURCE.parent / "provider.ts"
+    if provider_path.is_file():
+        provider_names: list[str] = []
+        for line in provider_path.read_text(encoding="utf-8").splitlines():
+            found = _JS_EXPORT_DECL.match(line)
+            if found is not None and found.group(1) not in provider_names:
+                provider_names.append(found.group(1))
+        if provider_names:
+            modules.setdefault("provider", []).extend(
+                n for n in provider_names if n not in modules.get("provider", [])
+            )
     return modules
 
 

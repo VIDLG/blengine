@@ -487,7 +487,7 @@ canonicalized to lowercase hyphenated 128-bit form.
 ### React and Fast Refresh
 
 ```tsx
-import { BlengProvider, useBlengCentral } from '@blengine/react-native'
+import { BlengProvider, useBlengCentral } from '@blengine/react-native/react'
 
 <BlengProvider>
   <Screen />
@@ -512,10 +512,10 @@ function Screen() {
 import { useEffect, useState } from 'react'
 import {
   isBlengTimeout,
-  useBlengCentral,
   type BlengScan,
   type BlengScanAdvertisement,
 } from '@blengine/react-native'
+import { useBlengCentral } from '@blengine/react-native/react'
 
 function ScanScreen() {
   const central = useBlengCentral()

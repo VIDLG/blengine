@@ -391,32 +391,53 @@ export interface BlengPlatformDetails {
 /**
  * Canonical dotted failure codes emitted by BLEngine across Rust, React Native, and Tauri.
  *
+ * Derived directly from `crates/bleng/src/failure.rs` and the JS facade input/bridge boundary.
  * Open union preserving IDE autocomplete for every known stable code while staying
  * forward-compatible with codes introduced in newer native releases.
  */
 export type BlengErrorCode =
   | 'bleng.timeout'
   | 'bleng.cancelled'
-  | 'bleng.permission'
-  | 'bleng.adapter_unavailable'
-  | 'bleng.not_found'
-  | 'bleng.connection'
-  | 'bleng.gatt'
-  | 'bleng.protocol'
-  | 'bleng.invalid_state'
-  | 'bleng.invalid_request'
-  | 'bleng.operation_aborted'
   | 'bleng.closed'
-  | 'bleng.resource_exhausted'
-  | 'bleng.resource_busy'
-  | 'bleng.backend'
-  | 'bleng.internal'
+  | 'bleng.disconnected'
+  | 'bleng.operation_result_consumed'
+  | 'bleng.transport_fault'
+  | 'bleng.worker_stopped'
+  | 'bleng.operation.permission'
+  | 'bleng.operation.adapter_unavailable'
+  | 'bleng.operation.invalid_state'
+  | 'bleng.operation.not_found'
+  | 'bleng.operation.timeout'
+  | 'bleng.operation.cancelled'
+  | 'bleng.operation.operation_aborted'
+  | 'bleng.operation.connection'
+  | 'bleng.operation.gatt'
+  | 'bleng.operation.protocol'
+  | 'bleng.operation.not_supported'
+  | 'bleng.operation.backend'
+  | 'bleng.operation.internal'
+  | 'bleng.not_ready.backend_not_assembled'
+  | 'bleng.not_ready.not_initialized'
+  | 'bleng.not_ready.scan_not_active'
+  | 'bleng.not_ready.connection_not_active'
+  | 'bleng.not_ready.gatt_not_ready'
+  | 'bleng.not_ready.subscription_not_active'
+  | 'bleng.busy.scan'
+  | 'bleng.busy.peripheral'
   | 'bleng.busy.gatt'
+  | 'bleng.busy.operation'
+  | 'bleng.busy.backend_slot_occupied'
+  | 'bleng.resource_exhausted.pending_waiters'
+  | 'bleng.resource_exhausted.submission_queue'
+  | 'bleng.resource_exhausted.identifiers'
   | 'bleng.dispatch_rejected.not_supported'
   | 'bleng.dispatch_rejected.invalid_request'
   | 'bleng.dispatch_rejected.invalid_state'
+  | 'bleng.dispatch_rejected.resource_exhausted'
   | 'bleng.dispatch_rejected.backend_unavailable'
   | 'bleng.dispatch_rejected.closed'
+  | 'bleng.assembly.resource_busy'
+  | 'bleng.cleanup.resource_busy'
   | 'central.already_started'
   | 'central.busy'
   | 'central.closed'
@@ -429,6 +450,7 @@ export type BlengErrorCode =
   | 'delivery.pull_busy'
   | 'delivery.busy'
   | 'delivery.detached'
+  | 'delivery.start_failed'
   | 'delivery.owner_retired'
   | 'delivery.unavailable'
   | 'delivery.advertisement_overflow'
@@ -436,11 +458,20 @@ export type BlengErrorCode =
   | 'delivery.value_overflow'
   | 'delivery.snapshot_overflow'
   | 'delivery.presence_overflow'
+  | 'delivery.stop_data_overflow'
+  | 'delivery.pending_event_overflow'
   | 'adapter.owner_retired'
   | 'companion.presence_owner_retired'
   | 'bond_progress.overflow'
+  | 'bond_progress.owner_retired'
+  | 'bond_progress.connection_lost'
   | 'owner_uninitialized'
   | 'invalid_timeout'
+  | 'invalid_mtu'
+  | 'invalid_phy'
+  | 'invalid_scan_options'
+  | 'invalid_notification_mode'
+  | 'invalid_value'
   | 'bridge_failure'
   | (string & {})
 
@@ -576,7 +607,7 @@ export interface BlengPhyInfo {
  */
 export interface BlengEventsOptions {
   /** Per-pull idle poll budget in milliseconds (defaults to 30 000 ms). */
-  timeoutMs?: number
+  timeoutMs?: number | undefined
 }
 
 /**
@@ -608,19 +639,19 @@ export interface BlengOperation<T> {
 }
 
 export interface BlengScanOptions {
-  serviceUuids?: string[]
-  namePrefix?: string
-  exactName?: string
-  companyId?: number
-  minRssi?: number
+  serviceUuids?: string[] | undefined
+  namePrefix?: string | undefined
+  exactName?: string | undefined
+  companyId?: number | undefined
+  minRssi?: number | undefined
   /** Match one manufacturer payload by prefix, or byte-for-byte under `mask`. */
-  manufacturerData?: BlengManufacturerDataFilter
+  manufacturerData?: BlengManufacturerDataFilter | undefined
   /**
    * Android-only native scanner tuning. Apple refuses a scan that sets it with
    * `bleng.dispatch_rejected.not_supported` instead of scanning with different behaviour.
    */
-  android?: BlengAndroidScanOptions
-  allowDuplicates?: boolean
+  android?: BlengAndroidScanOptions | undefined
+  allowDuplicates?: boolean | undefined
 }
 
 export type BlengAndroidScanMode =
@@ -633,19 +664,19 @@ export type BlengAndroidScanPhy = 'le1m' | 'le2m' | 'leCoded'
 
 /** Scanner hints, not match filters: they change how Android scans, never what matches. */
 export interface BlengAndroidScanOptions {
-  scanMode?: BlengAndroidScanMode
+  scanMode?: BlengAndroidScanMode | undefined
   /** Requires API 26. */
-  phy?: BlengAndroidScanPhy
+  phy?: BlengAndroidScanPhy | undefined
   /** Batch delay in ms; `0` reports every result immediately. */
-  reportDelayMs?: number
+  reportDelayMs?: number | undefined
   /** Requires API 27. */
-  legacy?: boolean
+  legacy?: boolean | undefined
 }
 
 export interface BlengManufacturerDataFilter {
   companyId: number
   data: Uint8Array
-  mask?: Uint8Array
+  mask?: Uint8Array | undefined
 }
 
 export interface BlengManufacturerData {

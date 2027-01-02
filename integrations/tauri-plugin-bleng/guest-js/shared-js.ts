@@ -183,16 +183,20 @@ export function pullEvents<T>(
 }
 
 /**
- * Installs `[Symbol.dispose]` or `[Symbol.asyncDispose]` on a prototype or object instance when
- * the host JS runtime defines the standard disposable symbol, enabling TypeScript `using` /
- * `await using` without breaking Hermes or older WebView runtimes.
+ * Installs `[Symbol.dispose]` or `[Symbol.asyncDispose]` on a prototype or object instance,
+ * falling back to `Symbol.for('Symbol.dispose')` / `Symbol.for('Symbol.asyncDispose')` so both
+ * native and TypeScript-downleveled `using` / `await using` work on Hermes and older WebViews
+ * without mutating global `Symbol`.
  */
 export function attachSymbolDispose<T extends object>(
   target: T,
   mode: 'sync' | 'async',
   method: 'detach' | 'close',
 ): T {
-  const sym = mode === 'sync' ? Symbol.dispose : Symbol.asyncDispose
+  const sym =
+    mode === 'sync'
+      ? (Symbol.dispose ?? Symbol.for('Symbol.dispose'))
+      : (Symbol.asyncDispose ?? Symbol.for('Symbol.asyncDispose'))
   if (typeof sym === 'symbol') {
     Object.defineProperty(target, sym, {
       value(this: { detach?: () => void; close?: () => Promise<void> }) {

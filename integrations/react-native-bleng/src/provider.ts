@@ -15,7 +15,7 @@ export function BlengProvider({
   central,
   children,
 }: {
-  central?: BlengCentral
+  central?: BlengCentral | undefined
   children?: ReactNode
 }) {
   const value = useMemo(() => central ?? getBlengCentral(), [central])

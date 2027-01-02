@@ -14,9 +14,9 @@ export interface ShareableLane<TEvent> {
 
 export interface ShareLaneOptions {
   /** Idle pull budget in milliseconds (defaults to 30 000 ms). */
-  timeoutMs?: number;
+  timeoutMs?: number | undefined;
   /** Invoked once if the pull loop terminates due to a non-timeout error. */
-  onError?: (error: unknown) => void;
+  onError?: ((error: unknown) => void) | undefined;
 }
 
 export interface SharedLane<TEvent> {

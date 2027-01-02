@@ -122,7 +122,7 @@ Full signatures, usage recipes, and error codes live in [`API.md`](API.md). Key 
 | **Thin `AbortSignal` helper (`run`)** | `run(op, { timeoutMs?, signal? })` forwards an `AbortSignal` to `op.cancel()` and awaits `op.wait(timeoutMs)` without adding a second execution model; dropping the promise never cancels in-flight BLE work. |
 | **Bounded scan lane (`BlengScan`)** | Pull cursor (`nextEvent(timeoutMs)`) backed by a 64-advertisement / 256-KiB Rust buffer. Overflow ends the lane explicitly with `reason: 'overflowed'` without stopping the radio or closing the owner. |
 | **Capabilities, not raw IDs** | `BlengPeripheral` → `BlengConnection` → `BlengGattSession` → `BlengGattService` → `BlengGattCharacteristic` / `BlengGattDescriptor` carry exact owner + session context in Rust. Re-running `beginDiscoverGatt()` mints a new session generation; stale capabilities fail closed with `bleng.not_ready.gatt_not_ready`. |
-| **Bounded notification lane (`BlengSubscription`)** | Registered before enable submission. `waitUntilEnabled` returns the negotiated `{ mode? }`. The native queue holds up to 512 values or 128 KiB. `nextEvent` drains up to 64 items per native pull. |
+| **Bounded notification lane (`BlengSubscription`)** | Registered before enable submission. `waitUntilEnabled` returns the negotiated `BlengNotificationMode \| undefined`. The native queue holds up to 512 values or 128 KiB. `nextEvent` drains up to 64 items per native pull. |
 
 ## Regenerating bindings & running checks
 

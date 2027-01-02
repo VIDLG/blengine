@@ -52,17 +52,19 @@ describe('@blengine/tauri unified BlengCentral surface', () => {
           return { operation: 10 }
         case 'plugin:bleng|wait_scan_started':
           return { session: 'scan-1' }
-        case 'plugin:bleng|scan_next':
-          return {
-            kind: 'advertisement',
-            peripheral: 'periph-1',
-            rssi: -48,
-            name: 'ViLight',
-            services: ['0000180d-0000-1000-8000-00805f9b34fb'],
-            manufacturerData: [{ companyId: 0x004c, payload: toBase64(new Uint8Array([1, 2])) }],
-            serviceData: [],
-            connectable: true,
-          }
+        case 'plugin:bleng|scan_next_batch':
+          return [
+            {
+              kind: 'advertisement',
+              peripheral: 'periph-1',
+              rssi: -48,
+              name: 'ViLight',
+              services: ['0000180d-0000-1000-8000-00805f9b34fb'],
+              manufacturerData: [{ companyId: 0x004c, payload: toBase64(new Uint8Array([1, 2])) }],
+              serviceData: [],
+              connectable: true,
+            },
+          ]
         case 'plugin:bleng|begin_scan_stop':
           return { operation: 11 }
         case 'plugin:bleng|begin_connect':
@@ -79,15 +81,17 @@ describe('@blengine/tauri unified BlengCentral surface', () => {
           return { operation: 16 }
         case 'plugin:bleng|wait_subscription_enabled':
           return { subscription: 'sub-1', actualMode: 'notification' }
-        case 'plugin:bleng|subscription_next':
-          return {
-            kind: 'value',
-            connection: 'conn-1',
-            session: 'gatt-1',
-            subscription: 'sub-1',
-            characteristic: 'ch-1',
-            value: toBase64(new Uint8Array([0xaa, 0xbb])),
-          }
+        case 'plugin:bleng|subscription_next_batch':
+          return [
+            {
+              kind: 'value',
+              connection: 'conn-1',
+              session: 'gatt-1',
+              subscription: 'sub-1',
+              characteristic: 'ch-1',
+              value: toBase64(new Uint8Array([0xaa, 0xbb])),
+            },
+          ]
         case 'plugin:bleng|begin_disable_subscription':
           return { operation: 17 }
         case 'plugin:bleng|begin_bond':
@@ -319,5 +323,88 @@ describe('@blengine/tauri unified BlengCentral surface', () => {
       await central.close()
     }
     expect(central.isClosed).toBe(true)
+  })
+
+  it('handles idempotent initialize, ACL bridge errors, owner retirement, overflow, and sync validation', async () => {
+    let initCalls = 0
+    ipc.mockImplementation(async (command: string) => {
+      switch (command) {
+        case 'plugin:bleng|initialize':
+          initCalls += 1
+          return {
+            platform: 'apple',
+            contractVersion: 1,
+            adapter: {
+              state: 'poweredOn',
+              scanAuthorization: 'authorized',
+              connectionAuthorization: 'authorized',
+              name: null,
+            },
+            adapterVersion: 1,
+            scan: { kind: 'idle' },
+            connections: [],
+            subscriptions: [],
+          }
+        case 'plugin:bleng|begin_scan':
+          return { operation: 31 }
+        case 'plugin:bleng|wait_scan_started':
+          return { session: 'scan-31' }
+        case 'plugin:bleng|scan_next_batch':
+          throw {
+            domain: 'delivery',
+            code: 'delivery.advertisement_overflow',
+            message: 'overflow',
+          }
+        case 'plugin:bleng|begin_device_query':
+          return { operation: 32 }
+        case 'plugin:bleng|wait_operation':
+          return [{ key: 'comp-1', connected: false, bonded: true }]
+        case 'plugin:bleng|adapter_next':
+          return new Promise(() => {})
+        case 'plugin:bleng|shutdown':
+          throw 'bleng.shutdown not allowed by ACL'
+        default:
+          throw new Error(`unexpected command ${command}`)
+      }
+    })
+
+    const central = createBlengCentral()
+    const [a, b] = await Promise.all([central.initialize(), central.initialize()])
+    expect(a.state).toBe('poweredOn')
+    expect(b.state).toBe('poweredOn')
+    expect((await central.initialize()).state).toBe('poweredOn')
+    expect(initCalls).toBe(1)
+
+    const companionDevices = await run(central.beginDeviceQuery('companion'), { timeoutMs: 2_000 })
+    expect(companionDevices).toEqual([{ key: 'comp-1', connected: false, bonded: true }])
+
+    const scan = central.beginScan()
+    await scan.waitUntilStarted(2_000)
+    expect(await scan.nextEvent(2_000)).toEqual({
+      kind: 'ended',
+      ended: { reason: 'overflowed' },
+    })
+
+    // Detaching an adapter observation wakes a parked adapter_next pull immediately.
+    const obs = central.beginAdapterObservation()
+    const parked = obs.nextEvent(30_000)
+    obs.detach()
+    expect(await parked).toEqual({
+      kind: 'ended',
+      ended: { reason: 'detached' },
+    })
+
+    // Invalid scan options throw synchronously with BlengOperationError.
+    expect(() => central.beginScan(null as never)).toThrow(BlengOperationError)
+    expect(() => central.beginDeviceQuery('invalid' as never)).toThrow(BlengOperationError)
+
+    // Raw Tauri ACL rejection is wrapped into BlengOperationError(bridge_failure) and retained across retries.
+    await expect(central.close()).rejects.toMatchObject({
+      name: 'BlengOperationError',
+      code: BLENG_ERROR_CODES.BRIDGE_FAILURE,
+    })
+    await expect(central.close()).rejects.toMatchObject({
+      code: BLENG_ERROR_CODES.BRIDGE_FAILURE,
+    })
   })
 })

@@ -5,6 +5,7 @@
     "moduleResolution": "Bundler",
     "paths": {
       "@blengine/react-native": ["../../../integrations/react-native-bleng/src/index.ts"],
+      "@blengine/react-native/react": ["../../../integrations/react-native-bleng/src/provider.ts"],
       "@blengine/react-native/*": ["../../../integrations/react-native-bleng/*"],
       "@blengine/scene-contract": ["../../../frontends/scene-contract/index.ts"],
       "@blengine/workbench-ui": ["../../../frontends/workbench-ui/src/index.ts"],

@@ -26,12 +26,12 @@ export interface AbortSignalLike {
 /** Options accepted by {@link run}. */
 export interface BlengRunOptions {
   /** Bounded wait budget in milliseconds (defaults to {@link DEFAULT_OPERATION_TIMEOUT_MS}). */
-  timeoutMs?: number
+  timeoutMs?: number | undefined
   /**
    * Optional cancellation signal. Aborting submits `operation.cancel()` once; it is a request, not
    * local rollback, so `run()` still settles from the native outcome.
    */
-  signal?: AbortSignalLike
+  signal?: AbortSignalLike | undefined
 }
 
 /**

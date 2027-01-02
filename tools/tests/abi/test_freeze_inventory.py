@@ -157,6 +157,53 @@ class FreezeInventoryTests(unittest.TestCase):
         ):
             self.assertNotIn(prefixed_only, verbatim)
 
+    def test_bleng_error_codes_constant_matches_real_wire_or_js_codes(self) -> None:
+        import re
+
+        shapes = {
+            shape: set(literals)
+            for shape, _, literals in freeze_inventory.failure_code_groups()
+        }
+        valid_wire: set[str] = set(shapes["原样"])
+        valid_wire.update(f"bleng.{code}" for code in shapes["bleng.<code>"])
+        valid_wire.update(
+            f"bleng.dispatch_rejected.{code}"
+            for code in shapes["bleng.dispatch_rejected.<code>"]
+        )
+        for path in freeze_inventory.FAILURE_PATHS:
+            valid_wire.update(f"{path}.{code}" for code in shapes["<path>.<code>"])
+        # Additional JS-side input/bridge codes validated in the TS facades.
+        valid_wire.update(
+            {
+                "owner_uninitialized",
+                "invalid_timeout",
+                "invalid_mtu",
+                "invalid_phy",
+                "invalid_scan_options",
+                "invalid_notification_mode",
+                "invalid_value",
+                "bridge_failure",
+            }
+        )
+        reason_ts = (
+            ROOT / "integrations" / "react-native-bleng" / "src" / "reason.ts"
+        ).read_text(encoding="utf-8")
+        block = re.search(
+            r"export const BLENG_ERROR_CODES = \{(.*?)\} as const",
+            reason_ts,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(block, "BLENG_ERROR_CODES block not found in reason.ts")
+        assert block is not None
+        entries = re.findall(r"([A-Z0-9_]+):\s*'([^']+)'", block.group(1))
+        self.assertGreater(len(entries), 40)
+        invented = [(k, v) for k, v in entries if v not in valid_wire]
+        self.assertEqual(
+            invented,
+            [],
+            f"BLENG_ERROR_CODES contains invented codes never emitted by Rust/JS: {invented}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

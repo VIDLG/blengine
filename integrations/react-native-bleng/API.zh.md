@@ -432,7 +432,7 @@ flowchart TD
 ### React 与 Fast Refresh
 
 ```tsx
-import { BlengProvider, useBlengCentral } from '@blengine/react-native'
+import { BlengProvider, useBlengCentral } from '@blengine/react-native/react'
 
 <BlengProvider>
   <Screen />
@@ -448,10 +448,10 @@ import { BlengProvider, useBlengCentral } from '@blengine/react-native'
 import { useEffect, useState } from 'react'
 import {
   isBlengTimeout,
-  useBlengCentral,
   type BlengScan,
   type BlengScanAdvertisement,
 } from '@blengine/react-native'
+import { useBlengCentral } from '@blengine/react-native/react'
 
 function ScanScreen() {
   const central = useBlengCentral()
